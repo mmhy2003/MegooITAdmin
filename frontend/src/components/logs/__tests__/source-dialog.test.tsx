@@ -5,6 +5,7 @@ import { server } from "@/components/dashboard/__tests__/fixtures";
 import { SourceDialog } from "@/components/logs/source-dialog";
 import { apiFetch } from "@/lib/api";
 import type { Container } from "@/lib/checks";
+import type { FilesListing } from "@/lib/logs/listing";
 import type { LogSource } from "@/lib/logs/sources";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
@@ -20,6 +21,7 @@ const BLIND = server("blind-01", null, { id: "s-blind", can_view_logs: false, gr
 const SERVERS = [WEB_01, DB_01, WIN_01, BLIND];
 
 const pattern = (id: string, text: string) => ({ id, pattern: text, created_at: "2026-11-01T00:00:00Z" });
+let files: FilesListing = { status: "worker_unavailable", files: [], truncated: false };
 let allowlist = { can_manage: true, patterns: [pattern("p1", "/var/log/nginx/*.log"), pattern("p2", "/var/log/syslog")] };
 
 function listed(container_id: string, name: string, project: string | null, state = "running"): Container {
@@ -37,6 +39,7 @@ const CONTAINERS = [
 
 beforeEach(() => {
   vi.mocked(apiFetch).mockReset();
+  files = { status: "worker_unavailable", files: [], truncated: false };
   allowlist = { can_manage: true, patterns: [pattern("p1", "/var/log/nginx/*.log"), pattern("p2", "/var/log/syslog")] };
   vi.mocked(apiFetch).mockImplementation(async (path: string) => {
     if (path === "/server-groups/g1/log-allowlist") return allowlist;
@@ -47,6 +50,7 @@ beforeEach(() => {
         truncated: false,
       };
     }
+    if (path === `/servers/${A}/log-files`) return files;
     throw new Error(`unexpected ${path}`);
   });
 });
@@ -174,10 +178,34 @@ describe("SourceDialog", () => {
       const { user, onAdd } = renderDialog();
       await user.click(screen.getByRole("radio", { name: "File" }));
       await screen.findByRole("list", { name: "Patterns of Production" });
+      expect(
+        await screen.findByText("The logs worker is not answering. You can still type a path."),
+      ).toBeInTheDocument();
       await user.type(screen.getByLabelText("Path"), "/var/log/s");
       expect(screen.queryByRole("button", { name: "/var/log/nginx/*.log" })).not.toBeInTheDocument();
       await user.click(screen.getByRole("button", { name: "/var/log/syslog" }));
       expect(screen.getByLabelText("Path")).toHaveValue("/var/log/syslog");
+      await user.click(add());
+      expect(onAdd).toHaveBeenCalledWith([{ kind: "file", server_id: A, path: "/var/log/syslog" }]);
+    });
+
+    it("adds a file picked from the list", async () => {
+      files = { status: "ok", files: ["/var/log/nginx/access.log"], truncated: false };
+      const { user, onAdd } = renderDialog();
+      await user.click(screen.getByRole("radio", { name: "File" }));
+      const list = within(await screen.findByRole("listbox", { name: "Path" }));
+      await user.click(list.getByRole("option", { name: /access\.log/ }));
+      expect(screen.getByRole("combobox", { name: "Path" })).toHaveValue("/var/log/nginx/access.log");
+      await user.click(add());
+      expect(onAdd).toHaveBeenCalledWith([{ kind: "file", server_id: A, path: "/var/log/nginx/access.log" }]);
+    });
+
+    it("still adds a typed path that is not listed", async () => {
+      files = { status: "ok", files: ["/var/log/nginx/access.log"], truncated: false };
+      const { user, onAdd } = renderDialog();
+      await user.click(screen.getByRole("radio", { name: "File" }));
+      await screen.findByRole("listbox", { name: "Path" });
+      await user.type(screen.getByRole("combobox", { name: "Path" }), "/var/log/syslog");
       await user.click(add());
       expect(onAdd).toHaveBeenCalledWith([{ kind: "file", server_id: A, path: "/var/log/syslog" }]);
     });

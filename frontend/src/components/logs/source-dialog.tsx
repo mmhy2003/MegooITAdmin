@@ -1,15 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
+import { type Allowlist, FilePicker } from "@/components/logs/file-picker";
 import { UnitPicker } from "@/components/logs/unit-picker";
-import { AllowlistDialog } from "@/components/settings/allowlist-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import {
@@ -24,7 +23,6 @@ import {
 import type { Server } from "@/lib/servers";
 
 type Kind = "journal" | "file" | "containers";
-type Allowlist = { can_manage: boolean; patterns: { id: string; pattern: string }[] };
 
 const KINDS: [Kind, string][] = [["journal", "Journal"], ["file", "File"], ["containers", "Containers"]];
 /** The value of the priority choice that sets none: Radix keeps "" for "no value". */
@@ -170,8 +168,10 @@ function SourceForm({ servers, serverId, current, onAdd }: Pick<Props, "servers"
           </div>
         )}
         {kind === "file" && target && (
-          <FilePicker key={target.group_id} group={{ id: target.group_id, name: target.group_name }} path={path} onPath={setPath}
-            invalid={problem !== null && path !== ""} allowlist={allowlist} onAllowlist={setAllowlist} />
+          <FilePicker key={target.group_id} server={{ id: target.id, name: target.name }}
+            group={{ id: target.group_id, name: target.group_name }} path={path} onPath={setPath}
+            invalid={problem !== null && path !== ""} allowlist={allowlist} onAllowlist={setAllowlist}
+            isHeld={(p) => isHeld({ kind: "file", server_id: target.id, path: p })} />
         )}
         {kind === "containers" && target && (
           <ContainerPicker key={target.id} serverId={target.id} ticked={ticked} onTicked={setTicked}
@@ -183,71 +183,6 @@ function SourceForm({ servers, serverId, current, onAdd }: Pick<Props, "servers"
         <Button disabled={problem !== null || added.length === 0 || !fits} onClick={() => onAdd(added)}>Add</Button>
       </DialogFooter>
     </>
-  );
-}
-
-/** A path on the server, checked against its group's patterns, with the patterns' door for those who manage them. */
-function FilePicker({ group, path, onPath, invalid, allowlist, onAllowlist }: {
-  group: { id: string; name: string };
-  path: string;
-  onPath: (path: string) => void;
-  invalid: boolean;
-  allowlist: Allowlist | null;
-  onAllowlist: (allowlist: Allowlist | null) => void;
-}) {
-  const id = useId();
-  const [managing, setManaging] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const reload = useCallback(
-    () => apiFetch<Allowlist>(`/server-groups/${group.id}/log-allowlist`).then(onAllowlist, () => setFailed(true)),
-    [group.id, onAllowlist],
-  );
-  useEffect(() => {
-    void reload();
-  }, [reload]);
-
-  const patterns = allowlist?.patterns ?? [];
-  // A pattern without a wildcard names one file: offered while the path typed is the start of it.
-  const offered = path === "" ? [] : patterns.filter((p) => !/[*?]/.test(p.pattern) && p.pattern !== path &&
-    p.pattern.startsWith(path));
-
-  return (
-    <div className="grid gap-2">
-      <Label htmlFor={`${id}-path`}>Path</Label>
-      <Input id={`${id}-path`} maxLength={255} placeholder="/var/log/syslog" className="font-mono" value={path}
-        aria-invalid={invalid ? true : undefined} onChange={(e) => onPath(e.target.value)} />
-      {offered.length > 0 && (
-        <div className="flex flex-wrap gap-1">
-          {offered.map((p) => (
-            <Button key={p.id} size="xs" variant="outline" className="font-mono" onClick={() => onPath(p.pattern)}>
-              {p.pattern}
-            </Button>
-          ))}
-        </div>
-      )}
-      {failed && <p className="text-sm text-destructive">The group&apos;s patterns could not be read.</p>}
-      {allowlist && (
-        <div className="grid gap-1">
-          <div className="flex items-center justify-between gap-2">
-            <span id={`${id}-patterns`} className="text-sm text-muted-foreground">Patterns of {group.name}</span>
-            {allowlist.can_manage && (
-              <Button size="xs" variant="outline" onClick={() => setManaging(true)}>Manage patterns</Button>
-            )}
-          </div>
-          {patterns.length > 0 ? (
-            <ul aria-labelledby={`${id}-patterns`} className="font-mono text-sm break-all text-muted-foreground">
-              {patterns.map((p) => <li key={p.id}>{p.pattern}</li>)}
-            </ul>
-          ) : (
-            <p className="text-sm text-muted-foreground">This group has no patterns yet.</p>
-          )}
-        </div>
-      )}
-      <AllowlistDialog group={group} open={managing} onOpenChange={(next) => {
-        setManaging(next);
-        if (!next) void reload();
-      }} />
-    </div>
   );
 }
 
