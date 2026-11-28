@@ -35,6 +35,7 @@ _TAGS = re.compile(r"^(?:[A-Z_]+:\s*)+")
 _SCRIPT_ARG = re.compile(r"[A-Za-z0-9.-]{1,253}")  # a host name, a number or a word: nothing a shell reads
 FOLLOW_ERRORS = 4096  # bytes of error output kept for the reason of an end
 FOLLOW_MAX_ARGS = 32
+COMMAND_MAX_ARGS = 64
 FOLLOW_MAX_ARG = 4096  # characters of one argument
 # $0 is megoo-follow, "$@" the command. The command gets no stdin. A background cat reads the channel's stdin: when the
 # channel closes it gets EOF and ends the command, so nothing stays on the server, also for a quiet tail -F.
@@ -251,11 +252,43 @@ async def run_script(
         process = await conn.create_process(" ".join(["sh", "-s", *args]), encoding=None, stderr=asyncssh.DEVNULL)
     except asyncssh.Error as error:
         raise SshError() from error
+    try:
+        process.stdin.write(script)
+        process.stdin.write_eof()
+    except (asyncssh.Error, OSError) as error:
+        process.close()
+        raise SshError() from error
+    return await _bounded(process, timeout=timeout, max_output=max_output)
+
+
+async def run_command(conn: Connection, argv: Sequence[str], *, timeout: float, max_output: int) -> ScriptResult:
+    """Runs argv, each part shlex.quote'd, on a channel of its own, with no stdin and its errors discarded, and returns
+    at most `max_output` bytes of its output. ValueError for an empty argv, more than 64 arguments, or an argument that
+    is longer than 4096 or not printable (follow's rule). Raises ScriptTimeout after `timeout` seconds and SshError
+    when the channel cannot start or breaks. Closing the channel does not stop the command: bound it with `timeout`
+    on the server."""
+    if not 1 <= len(argv) <= COMMAND_MAX_ARGS:
+        raise ValueError(f"a command takes 1 to {COMMAND_MAX_ARGS} arguments, not {len(argv)}")
+    for position, arg in enumerate(argv):
+        if not isinstance(arg, str) or len(arg) > FOLLOW_MAX_ARG or not arg.isprintable():
+            raise ValueError(f"argument {position} is not printable text of at most {FOLLOW_MAX_ARG} characters")
+    try:
+        process = await conn.create_process(" ".join(map(shlex.quote, argv)), encoding=None, stderr=asyncssh.DEVNULL)
+    except asyncssh.Error as error:
+        raise SshError() from error
+    try:
+        process.stdin.write_eof()
+    except (asyncssh.Error, OSError) as error:
+        process.close()
+        raise SshError() from error
+    return await _bounded(process, timeout=timeout, max_output=max_output)
+
+
+async def _bounded(process: asyncssh.SSHClientProcess[bytes], *, timeout: float, max_output: int) -> ScriptResult:
+    """Reads at most `max_output` bytes of the process's output within `timeout` seconds, then closes its channel."""
     timed_out = False
     try:
         try:
-            process.stdin.write(script)
-            process.stdin.write_eof()
             output = b""
             truncated = False
             async with asyncio.timeout(timeout):

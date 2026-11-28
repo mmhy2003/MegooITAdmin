@@ -1,12 +1,14 @@
-"""The request and response bodies of /api/server-groups/{group_id}/log-allowlist and /api/log-views."""
+"""The request and response bodies of /api/server-groups/{group_id}/log-allowlist, /api/log-views, and
+/api/servers/{server_id}/log-units and /log-files."""
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.logs.allowlist import check_pattern
+from app.logs.listing import ListedUnit
 from app.logs.sources import CONTAINER, ContainerSource, FileSource, JournalSource
 
 LevelGroup = Literal["error", "warning", "info", "debug", "none"]
@@ -101,3 +103,24 @@ class LogViewOut(BaseModel):
     sources: list[ViewSource]
     settings: ViewSettings
     updated_at: datetime
+
+
+ListingStatus = Literal["ok", "host_key_not_pinned", "host_key_changed", "unreachable", "key_refused", "ssh_error",
+                        "timeout", "not_available", "failed", "worker_unavailable"]
+LISTING_STATUSES: tuple[str, ...] = get_args(ListingStatus)
+
+
+class UnitsOut(BaseModel):
+    # "ok", or why there is no list: then units is empty.
+    status: ListingStatus
+    # By name, at most 1,000.
+    units: list[ListedUnit]
+    truncated: bool
+
+
+class FilesOut(BaseModel):
+    # "ok", or why there is no list: then files is empty.
+    status: ListingStatus
+    # By path, at most 500, each matching one of the group's patterns.
+    files: list[str]
+    truncated: bool

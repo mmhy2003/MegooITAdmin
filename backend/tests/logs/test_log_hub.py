@@ -3,6 +3,7 @@ shares one source between its viewers, refuses what it must, closes a source wit
 and ends a source whose server or pattern went away."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
@@ -21,6 +22,7 @@ from app.logs.protocol import (
     Alive,
     Ended,
     Lines,
+    Listed,
     Opened,
     OpenRequest,
     Refused,
@@ -30,10 +32,12 @@ from app.logs.protocol import (
 )
 from app.logs.sources import source_key
 from app.logs.worker.hub import Hub, Timings
+from app.logs.worker.lister import Lister
 from auth_helpers import make_group, make_server
 from collector_helpers import eventually, pinned_server
 from conftest import owner_session
 from logs_helpers import add_pattern, log_file
+from test_log_lister import SERVICES, published, request, subscribed
 from test_log_running import source_of
 
 FAST = Timings(count_every=0.1, close_after=0.5, alive_every=0.2, recheck_every=0.3)
@@ -357,9 +361,72 @@ async def test_the_heartbeat_is_touched(clean_auth, logs_sessions, valkey, tmp_p
 async def test_a_bad_request_is_skipped(clean_auth, logs_sessions, fake_server, valkey, caplog):
     server = await pinned_server(fake_server, "hub-bad")
     source = source_of(server.id, kind="journal")
+    timers = {"type": "list", "request_id": uuid4().hex, "server_id": str(server.id), "what": "timers"}
 
     with fake_server.fixture("journalctl", ""):
         async with hub_running(logs_sessions, valkey), Viewer(valkey) as viewer:
+            await valkey.publish(REQUESTS, b"{}")
+            await valkey.publish(REQUESTS, json.dumps(timers))
             await valkey.publish(REQUESTS, '{"type": "open"}')
             assert isinstance(await viewer.open(source), Opened)
-    assert "open request" in caplog.text
+    assert caplog.text.count("Skipped a bad request") == 3
+
+
+async def test_a_list_request_is_answered_on_its_channel(clean_auth, logs_sessions, fake_server, valkey):
+    server = await pinned_server(fake_server, "hub-list")
+    req = request(server.id, "units")
+
+    async with hub_running(logs_sessions, valkey):
+        pubsub = await subscribed(valkey, req)
+        try:
+            await valkey.publish(REQUESTS, encode(req))
+            answer = await published(pubsub, timeout=15)
+        finally:
+            await pubsub.aclose()
+
+    assert isinstance(answer, Listed) and answer.request_id == req.request_id
+    assert [unit.unit for unit in answer.units] == SERVICES
+
+
+def blocked(monkeypatch) -> asyncio.Event:
+    """Makes every listing wait forever; the event is set once one started."""
+    started = asyncio.Event()
+
+    async def forever(self, *args):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(Lister, "_list", forever)
+    return started
+
+
+async def test_an_open_request_is_answered_while_a_listing_runs(clean_auth, logs_sessions, fake_server, valkey,
+                                                               monkeypatch):
+    started = blocked(monkeypatch)
+    server = await file_server(fake_server, "hub-list-open")
+    path = log_file("list-open")
+    fake_server.append(path, "first\n")
+
+    async with hub_running(logs_sessions, valkey), Viewer(valkey) as viewer:
+        await valkey.publish(REQUESTS, encode(request(server.id, "units")))
+        await asyncio.wait_for(started.wait(), 5)
+        assert isinstance(await viewer.open(source_of(server.id, kind="file", path=path)), Opened)
+
+
+async def test_stop_cancels_the_listings(clean_auth, logs_sessions, fake_server, valkey, monkeypatch):
+    started = blocked(monkeypatch)
+    server = await pinned_server(fake_server, "hub-list-stop")
+    hub = Hub(logs_sessions, valkey, timings=FAST)
+    task = asyncio.create_task(hub.run())
+    try:
+        await eventually(lambda: listened(valkey), timeout=5)
+        await valkey.publish(REQUESTS, encode(request(server.id, "units")))
+        await asyncio.wait_for(started.wait(), 5)
+        await eventually(lambda: any(not running.done() for running in hub._lister._tasks), timeout=5)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    await asyncio.wait_for(hub.stop(), 5)
+    assert hub._lister._tasks == set()

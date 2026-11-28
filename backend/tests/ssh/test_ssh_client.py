@@ -16,6 +16,7 @@ from app.ssh.client import (
     account_of,
     connect,
     fetch_host_key,
+    run_command,
     run_script,
     script_output,
     setup_of,
@@ -214,3 +215,57 @@ async def test_run_script_beside_a_running_loop(fake_server):
 
     assert result.output == b"hi\n"
     assert result.exit_status == 0
+
+
+async def test_run_command_passes_each_argument_as_one_word(fake_server):
+    async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+        argv = ["printf", "[%s]\\n", "a b", "it's", "*", "$HOME"]
+        result = await run_command(conn, argv, timeout=5, max_output=1000)
+
+    assert result.output == b"[a b]\n[it's]\n[*]\n[$HOME]\n"
+    assert result.exit_status == 0
+    assert result.truncated is False
+
+
+async def test_run_command_returns_the_exit_status(fake_server):
+    async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+        result = await run_command(conn, ["sh", "-c", "exit 3"], timeout=5, max_output=1000)
+
+    assert result.exit_status == 3
+
+
+async def test_run_command_discards_error_output(fake_server):
+    async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+        result = await run_command(conn, ["sh", "-c", "echo out; echo err >&2"], timeout=5, max_output=1000)
+
+    assert result.output == b"out\n"
+
+
+async def test_run_command_caps_the_output(fake_server):
+    async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+        result = await run_command(conn, ["head", "-c", "3000000", "/dev/zero"], timeout=10, max_output=1_000_000)
+
+    assert result.truncated is True
+    assert len(result.output) == 1_000_000
+
+
+async def test_run_command_times_out(fake_server):
+    async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+        started = time.monotonic()
+        with pytest.raises(ScriptTimeout):
+            await run_command(conn, ["sleep", "5"], timeout=0.5, max_output=100)
+
+    assert time.monotonic() - started < 1.5
+
+
+@pytest.mark.parametrize(
+    "argv", [[], ["true"] * 65, ["echo", "a" * 4097], ["echo", "a\nb"], ["echo", "a\x00b"]],
+    ids=["empty", "65 arguments", "4097 characters", "newline", "nul"],
+)
+async def test_run_command_refuses_a_bad_argv(argv):
+    class NoConnection:
+        async def create_process(self, *args, **kwargs):
+            raise AssertionError("a channel was opened")
+
+    with pytest.raises(ValueError):
+        await run_command(NoConnection(), argv, timeout=5, max_output=100)

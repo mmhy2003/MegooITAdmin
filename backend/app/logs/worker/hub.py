@@ -5,7 +5,8 @@ file's path against its group's patterns, a container. A source already running 
 lines it holds. Requests are handled one at a time, in order, so two requests for one new source start one channel.
 Every count_every seconds the hub asks Valkey how many subscribers each source's channel has; a source without one
 for close_after seconds stops. Every recheck_every seconds a source whose server is gone, or a file whose pattern is
-gone, ends. The hub says it is alive on WORKER with its run id, so sockets see a restart."""
+gone, ends. The hub says it is alive on WORKER with its run id, so sockets see a restart. A list request goes to the
+Lister, which answers in a task of its own, so open requests never wait for a listing."""
 
 import asyncio
 import logging
@@ -23,9 +24,11 @@ from app.checks.models import Container
 from app.inventory.models import Server
 from app.logs.allowlist import matches, patterns_of
 from app.logs.protocol import (
+    REQUEST,
     REQUESTS,
     WORKER,
     Alive,
+    ListRequest,
     Opened,
     OpenRequest,
     Refused,
@@ -35,6 +38,7 @@ from app.logs.protocol import (
 )
 from app.logs.sources import FileSource, Source, source_key
 from app.logs.worker.links import Links
+from app.logs.worker.lister import Lister
 from app.logs.worker.source import Limits, RunningSource
 
 logger = logging.getLogger(__name__)
@@ -57,6 +61,7 @@ class Hub:
         limits: Limits = Limits(),
         timings: Timings = Timings(),
         links: Links | None = None,
+        lister: Lister | None = None,
         run_id: str | None = None,
     ):
         self.run_id = run_id or uuid4().hex
@@ -66,6 +71,7 @@ class Hub:
         self._limits = limits
         self._timings = timings
         self._links = links or Links()
+        self._lister = lister or Lister(sessions, valkey, self._links)
 
     async def run(self, heartbeat: Path | None = None) -> None:
         """Listens, counts, says it is alive and rechecks until cancelled. A Valkey error ends it."""
@@ -94,10 +100,10 @@ class Hub:
         return answer
 
     async def stop(self) -> None:
-        """Stops every running source and waits until their channels have closed."""
+        """Stops every running source and listing and waits until their channels have closed."""
         stopping = list(self.running.values())
         self.running.clear()
-        await asyncio.gather(*(running.stop() for running in stopping))
+        await asyncio.gather(self._lister.stop(), *(running.stop() for running in stopping))
 
     async def _check(self, source: Source) -> Server | str:
         """The source's server when the source may open, after the database; otherwise why it may not."""
@@ -143,11 +149,15 @@ class Hub:
                 if message is None:
                     continue
                 try:
-                    request = OpenRequest.model_validate_json(message["data"])
+                    request = REQUEST.validate_json(message["data"])
                 except ValidationError as error:
-                    logger.warning("Skipped a bad open request: %s", error.errors(include_input=False))
+                    logger.warning("Skipped a bad request: %s", error.errors(include_input=False))
                     continue
-                await self.handle(request)
+                match request:
+                    case OpenRequest():
+                        await self.handle(request)
+                    case ListRequest():
+                        self._lister.submit(request)
         finally:
             await pubsub.aclose()
 
