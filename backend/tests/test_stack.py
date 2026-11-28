@@ -910,6 +910,34 @@ def test_two_sockets_through_caddy_share_one_follower_of_a_file(owner):
     _wait(lambda: _tails_on_fake_server() == 0, 30, "no tail -F on the fake server once both sockets closed")
 
 
+def test_the_dialog_lists_the_services_and_a_matching_file_through_caddy(owner):
+    public = _compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key")
+    assert public.returncode == 0, public.stderr
+    authorized = _compose_with_fake_server("exec", "-T", "fake-server", "authorize-key", input=public.stdout)
+    assert authorized.returncode == 0, authorized.stderr
+    # A new group gets the four starter patterns, /var/log/nginx/*.log among them.
+    group = owner.post("/api/server-groups", json={"name": "logs-listing-stack"}).json()["id"]
+    server = {"name": "fake-server-listing", "address": "fake-server", "group_id": group, "os": "linux", "port": 22}
+    server_id = owner.post("/api/servers", json=server).json()["id"]
+    fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+    assert fetched["ok"], fetched
+    assert owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]}).status_code == 200
+
+    path = f"/var/log/nginx/listing-{uuid4().hex[:8]}.log"
+    _append_on_fake_server(path, "one")
+
+    units = owner.get(f"/api/servers/{server_id}/log-units", timeout=40).json()
+    assert units["status"] == "ok", units
+    names = [unit["unit"] for unit in units["units"]]
+    assert names == ["cron.service", "nginx.service", "ssh.service", "systemd-tmpfiles-clean.service"], units
+    assert next(unit for unit in units["units"] if unit["unit"] == "nginx.service")["state"] == "failed"
+
+    files = owner.get(f"/api/servers/{server_id}/log-files", timeout=40).json()
+    assert files["status"] == "ok", files
+    assert path in files["files"], files
+    assert all(file.startswith("/var/log/") for file in files["files"]), files
+
+
 def test_after_sign_out_pages_redirect_to_login(owner):
     # Last in the file: it ends the session the `owner` fixture holds.
     response = owner.post("/api/auth/logout")

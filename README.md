@@ -195,6 +195,9 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   path segment, so `/var/log/*.log` does not reach `/var/log/nginx/access.log`. A group has at most 50 patterns.
   One dialog edits them, and it has two doors: Settings → Server groups → Log files (the Owner), and Manage
   patterns in the file picker (the Owner and the group's Admins).
+- The Add source dialog lists the server's systemd services and the files that match the group's patterns and that
+  the login account can read, searchable. The logs worker reads both when the dialog asks. A name that is not listed
+  can still be typed.
 - The viewer follows the newest lines. Scrolling up pauses it, and "Jump to latest" follows again. Each source
   keeps its last 10,000 lines.
 - Text and regex filters ignore case and highlight what they match. Five switches show or hide the levels, read

@@ -160,6 +160,18 @@ installed and no file is written.
   "ssh_error".
 - To see them on the server: `ps -u megoo -o pid,args`.
 
+While someone has the Add source dialog open, the worker also lists, once per dialog and at most every 15 seconds,
+on the same connection:
+
+| Listing | What it runs |
+|---|---|
+| Units | `timeout 10 systemctl list-units --type=service --all --plain --no-legend --no-pager` |
+| Files | `timeout 10 sh -c 'LC_ALL=C; export LC_ALL; IFS=; for p in "$@"; do for f in $p; do test -f "$f" && test -r "$f" && printf "%s\n" "$f"; done; done; exit 0' megoo-files <pattern>…`: the shell expands each of the group's patterns and prints the regular files `megoo` can read. |
+
+- Only the group's stored patterns reach the command, never typed text.
+- A server without `systemctl` or `timeout` lists nothing, and the person types the name.
+- A listing needs nothing installed and writes no file.
+
 ## Run it again
 
 Run the script again, with the same `--from` and `--key`:
