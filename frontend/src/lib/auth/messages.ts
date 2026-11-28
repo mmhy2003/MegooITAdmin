@@ -1,3 +1,4 @@
+import type { ListingStatus } from "@/lib/logs/listing";
 import type { ConnectionReason, MonitoringReason } from "@/lib/servers";
 
 const MESSAGES: Record<string, string> = {
@@ -162,4 +163,24 @@ export function monitoringText(reason: string | null): MonitoringText | null {
   return reason !== null && Object.hasOwn(MONITORING_REASONS, reason)
     ? MONITORING_REASONS[reason as MonitoringReason]
     : null;
+}
+
+/** Why a server's services or files could not be listed for the Add source dialog. */
+export const LISTING_REASONS: Record<Exclude<ListingStatus, "ok">, string> = {
+  host_key_not_pinned: "The server's host key is not pinned yet.",
+  host_key_changed: "The server's host key has changed. An Admin must review it.",
+  unreachable: "The server is not answering.",
+  key_refused: "The server refused the platform's key.",
+  ssh_error: "The SSH connection failed.",
+  timeout: "The server took too long to list them.",
+  not_available: "The server lacks systemctl or timeout, so nothing can be listed.",
+  failed: "The server could not list them.",
+  worker_unavailable: "The logs worker is not answering.",
+};
+
+/** The words for a listing that failed; an unknown status reads as failed. */
+export function listingText(status: string): string {
+  return Object.hasOwn(LISTING_REASONS, status)
+    ? LISTING_REASONS[status as Exclude<ListingStatus, "ok">]
+    : LISTING_REASONS.failed;
 }
