@@ -41,6 +41,12 @@ beforeEach(() => {
   vi.mocked(apiFetch).mockImplementation(async (path: string) => {
     if (path === "/server-groups/g1/log-allowlist") return allowlist;
     if (path === `/servers/${A}/containers`) return CONTAINERS;
+    if (path === `/servers/${A}/log-units`) {
+      return {
+        status: "ok", units: [{ unit: "ssh.service", description: "OpenBSD Secure Shell server", state: "running" }],
+        truncated: false,
+      };
+    }
     throw new Error(`unexpected ${path}`);
   });
 });
@@ -101,6 +107,23 @@ describe("SourceDialog", () => {
       expect(screen.getByLabelText("Unit")).toHaveAttribute("aria-invalid", "true");
       expect(add()).toBeDisabled();
       expect(onAdd).not.toHaveBeenCalled();
+    });
+
+    it("adds a unit picked from the list", async () => {
+      const { user, onAdd } = renderDialog();
+      const list = within(await screen.findByRole("listbox", { name: "Unit" }));
+      await user.click(list.getByRole("option", { name: /ssh\.service/ }));
+      expect(screen.getByRole("combobox", { name: "Unit" })).toHaveValue("ssh.service");
+      await user.click(add());
+      expect(onAdd).toHaveBeenCalledWith([journal({ unit: "ssh.service" })]);
+    });
+
+    it("adds a typed unit that is not listed", async () => {
+      const { user, onAdd } = renderDialog();
+      await screen.findByRole("listbox", { name: "Unit" });
+      await user.type(screen.getByRole("combobox", { name: "Unit" }), "cron.service");
+      await user.click(add());
+      expect(onAdd).toHaveBeenCalledWith([journal({ unit: "cron.service" })]);
     });
 
     it("adds the whole journal by default, and closes", async () => {

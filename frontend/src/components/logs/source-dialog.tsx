@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useState } from "react";
+import { UnitPicker } from "@/components/logs/unit-picker";
 import { AllowlistDialog } from "@/components/settings/allowlist-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -148,12 +149,8 @@ function SourceForm({ servers, serverId, current, onAdd }: Pick<Props, "servers"
         </RadioGroup>
         {kind === "journal" && (
           <div className="grid gap-4">
-            <div className="grid gap-2">
-              <Label htmlFor={`${id}-unit`}>Unit</Label>
-              <Input id={`${id}-unit`} maxLength={255} placeholder="Every unit" className="font-mono" value={unit}
-                aria-invalid={problem !== null && unit !== "" ? true : undefined}
-                onChange={(e) => setUnit(e.target.value)} />
-            </div>
+            <UnitPicker key={target?.id ?? "none"} id={`${id}-unit`}
+              server={target && { id: target.id, name: target.name }} unit={unit} onUnit={setUnit} invalid={problem !== null && unit !== ""} />
             <div className="grid gap-2">
               <Label htmlFor={`${id}-priority`}>Priority</Label>
               <Select value={priority ?? ANY} onValueChange={(v) => setPriority(v === ANY ? null : (v as Priority))}>
