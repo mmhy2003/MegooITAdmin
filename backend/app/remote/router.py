@@ -1,4 +1,5 @@
-"""The routes of remote access: the Owner sets each group's policy, and a person gives a group's second factor."""
+"""The routes of remote access: the Owner sets each group's policy, a person reads what a server's terminal needs, and
+gives a group's second factor."""
 
 from uuid import UUID
 
@@ -10,18 +11,48 @@ from app.access.deps import require_grant, require_owner
 from app.access.permissions import Permission
 from app.audit import Target, audited, changes, record
 from app.auth import actions as auth_actions
+from app.auth import clock
 from app.auth.deps import CurrentSession, CurrentUser
 from app.auth.router import refused
 from app.auth.service import Refusal, actor_of, auth_event
 from app.core.db import DbSession
 from app.inventory import service as inventory_service
-from app.inventory.models import ServerGroup
+from app.inventory.deps import group_of_server
+from app.inventory.models import Server, ServerGroup
 from app.inventory.schemas import ServerGroupOut
+from app.inventory.server_schemas import ConnectionSettings
 from app.remote import actions, verification
-from app.remote.policy import SessionPolicy, apply_policy, hours_problem, policy_of
-from app.remote.schemas import SecondFactorIn, SecondFactorOut
+from app.remote.policy import SessionPolicy, allowed_at, apply_policy, hours_problem, local_time, policy_of
+from app.remote.schemas import SecondFactorIn, SecondFactorOut, TerminalAccessOut
 
 router = APIRouter()
+
+
+@router.get(
+    "/servers/{server_id}/terminal-access",
+    dependencies=[Depends(require_grant(Permission.CONNECT_SSH, group=group_of_server))],
+)
+async def read_terminal_access(server_id: UUID, db: DbSession, session: CurrentSession) -> TerminalAccessOut:
+    """The accounts a terminal may sign in as and the group's policy, as it stands now for this browser. Not audited:
+    it only reads. A Windows server: 409 not_an_ssh_server."""
+    server = await db.get(Server, server_id)
+    if server is None:  # removed since the guard looked
+        raise HTTPException(404, "not_found")
+    if server.os != "linux":
+        raise HTTPException(409, "not_an_ssh_server")
+    group = await db.get(ServerGroup, server.server_group_id)
+    policy = policy_of(group)
+    now = clock.now()
+    return TerminalAccessOut(
+        accounts=ConnectionSettings.model_validate(server.connection_settings).terminal_accounts,
+        require_reason=policy.require_reason,
+        require_second_factor=policy.require_second_factor,
+        second_factor_fresh_until=await verification.fresh_until(db, session.id, group.id),
+        hours=policy.hours,
+        hours_allow_now=allowed_at(policy.hours, now),
+        local_time=local_time(policy.hours, now) if policy.hours else None,
+        idle_minutes=policy.idle_minutes,
+    )
 
 
 @router.put(
