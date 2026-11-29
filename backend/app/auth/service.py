@@ -123,20 +123,32 @@ async def fail_attempt(
     reason: str,
     mfa: bool,
     method: str | None = None,
+    context: dict[str, str] | None = None,
 ) -> bool:
-    """Counts the failure and records it, and the lock when it locks. Returns True when the account is now locked."""
+    """Counts the failure and records it, and the lock when it locks. Returns True when the account is now locked.
+    `context` goes on both events."""
     locked = register_failure(user, clock.now())
     await db.flush()
     detail = {"reason": reason} if method is None else {"reason": reason, "method": method}
     await record(
         db,
         auth_event(
-            request, action, actor_of(user), target=target_of(user), mfa=mfa, result=Result.FAILURE, detail=detail
+            request,
+            action,
+            actor_of(user),
+            target=target_of(user),
+            mfa=mfa,
+            result=Result.FAILURE,
+            detail=detail,
+            context=context,
         ),
     )
     if locked:
         await record(
-            db, auth_event(request, actions.ACCOUNT_LOCKED, actor_of(user), target=target_of(user), mfa=mfa)
+            db,
+            auth_event(
+                request, actions.ACCOUNT_LOCKED, actor_of(user), target=target_of(user), mfa=mfa, context=context
+            ),
         )
     return locked
 
@@ -381,7 +393,14 @@ async def verify_second_factor(
 
 
 async def _record_mfa_failed(
-    db: AsyncSession, request: Request, user: User, *, reason: str, mfa: bool, method: str | None = None
+    db: AsyncSession,
+    request: Request,
+    user: User,
+    *,
+    reason: str,
+    mfa: bool,
+    method: str | None = None,
+    context: dict[str, str] | None = None,
 ) -> None:
     """Records a refused second factor that is not counted: a lock already in place, or a secret that no longer
     decrypts."""
@@ -396,6 +415,7 @@ async def _record_mfa_failed(
             mfa=mfa,
             result=Result.FAILURE,
             detail=detail,
+            context=context,
         ),
     )
 
