@@ -4,10 +4,11 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { AccessForm } from "@/components/settings/access-form";
 import { type AccessValue, PERMISSION_LABELS, PERMISSIONS, type ServerGroup } from "@/lib/access";
+import { DEFAULT_POLICY } from "@/lib/terminal/policy";
 
 const GROUPS: ServerGroup[] = [
-  { id: "g-staging", name: "staging", description: null, created_at: "2026-11-01T00:00:00Z", member_count: 0, server_count: 0, can_manage: true },
-  { id: "g-production", name: "production", description: null, created_at: "2026-11-01T00:00:00Z", member_count: 0, server_count: 0, can_manage: true },
+  { id: "g-staging", name: "staging", description: null, created_at: "2026-11-01T00:00:00Z", member_count: 0, server_count: 0, can_manage: true, session_policy: DEFAULT_POLICY },
+  { id: "g-production", name: "production", description: null, created_at: "2026-11-01T00:00:00Z", member_count: 0, server_count: 0, can_manage: true, session_policy: DEFAULT_POLICY },
 ];
 
 const NOBODY: AccessValue = { platform_role: null, grants: [] };

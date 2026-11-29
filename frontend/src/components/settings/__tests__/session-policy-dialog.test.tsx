@@ -1,0 +1,176 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SessionPolicyDialog } from "@/components/settings/session-policy-dialog";
+import type { ServerGroup } from "@/lib/access";
+import { ApiError, apiFetch } from "@/lib/api";
+import { DEFAULT_POLICY } from "@/lib/terminal/policy";
+
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
+vi.mock("@/lib/auth/navigate");
+
+const STAGING: ServerGroup = {
+  id: "g-staging",
+  name: "staging",
+  description: null,
+  created_at: "2026-11-01T00:00:00Z",
+  member_count: 0,
+  server_count: 0,
+  can_manage: true,
+  session_policy: DEFAULT_POLICY,
+};
+const PRODUCTION: ServerGroup = {
+  ...STAGING,
+  id: "g-production",
+  name: "production",
+  session_policy: {
+    require_reason: true,
+    require_second_factor: false,
+    hours: { days: [1, 2, 3, 4, 5], from: "08:00", to: "18:00", time_zone: "Africa/Cairo" },
+    idle_minutes: 30,
+  },
+};
+
+beforeEach(() => {
+  vi.mocked(apiFetch).mockReset();
+});
+
+function renderDialog(group: ServerGroup) {
+  const onSaved = vi.fn();
+  const onOpenChange = vi.fn();
+  render(<SessionPolicyDialog group={group} open onOpenChange={onOpenChange} onSaved={onSaved} />);
+  return { user: userEvent.setup(), onSaved, onOpenChange };
+}
+
+function day(name: string) {
+  return within(screen.getByRole("group", { name: "Days" })).getByRole("button", { name });
+}
+
+describe("SessionPolicyDialog", () => {
+  it("shows the group's current policy and the notes", () => {
+    renderDialog(PRODUCTION);
+
+    expect(screen.getByRole("heading", { name: "Remote access of production" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Require a reason" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Require an authenticator code" })).not.toBeChecked();
+    expect(screen.getByText("A code covers this group for 10 minutes in that browser.")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Limit to allowed hours" })).toBeChecked();
+    for (const name of ["Mon", "Tue", "Wed", "Thu", "Fri"]) expect(day(name)).toHaveAttribute("aria-pressed", "true");
+    for (const name of ["Sat", "Sun"]) expect(day(name)).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByLabelText("From")).toHaveValue("08:00");
+    expect(screen.getByLabelText("To")).toHaveValue("18:00");
+    expect(screen.getByRole("combobox", { name: "Time zone" })).toHaveTextContent("Africa/Cairo");
+    expect(screen.getByText(/A window that ends before it starts runs overnight/)).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "Idle timeout (minutes)" })).toHaveValue(30);
+    expect(screen.getByText("Applies to everyone, the Owner too. Changes apply to new sessions.")).toBeInTheDocument();
+  });
+
+  it("hides the hours while the switch is off, and saves only when something changed", () => {
+    renderDialog(STAGING);
+
+    expect(screen.getByRole("switch", { name: "Limit to allowed hours" })).not.toBeChecked();
+    expect(screen.queryByRole("group", { name: "Days" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("From")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("sends the whole policy, with the hours under from and to, and hands back the saved group", async () => {
+    const saved = { ...PRODUCTION, session_policy: { ...PRODUCTION.session_policy, require_second_factor: true } };
+    vi.mocked(apiFetch).mockResolvedValue(saved);
+    const { user, onSaved } = renderDialog(PRODUCTION);
+
+    await user.click(screen.getByRole("switch", { name: "Require an authenticator code" }));
+    await user.click(day("Sat"));
+    await user.click(day("Mon"));
+    await user.clear(screen.getByLabelText("From"));
+    await user.type(screen.getByLabelText("From"), "22:00");
+    await user.clear(screen.getByLabelText("To"));
+    await user.type(screen.getByLabelText("To"), "06:30");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-production/session-policy", {
+      method: "PUT",
+      body: {
+        require_reason: true,
+        require_second_factor: true,
+        hours: { days: [2, 3, 4, 5, 6], from: "22:00", to: "06:30", time_zone: "Africa/Cairo" },
+        idle_minutes: 30,
+      },
+    });
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
+  });
+
+  it("sends no hours when the switch is turned off", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(STAGING);
+    const { user } = renderDialog(PRODUCTION);
+
+    await user.click(screen.getByRole("switch", { name: "Limit to allowed hours" }));
+    expect(screen.queryByRole("group", { name: "Days" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-production/session-policy", {
+      method: "PUT",
+      body: { require_reason: true, require_second_factor: false, hours: null, idle_minutes: 30 },
+    });
+  });
+
+  it("starts new hours on weekdays in the browser's time zone", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(STAGING);
+    const { user } = renderDialog(STAGING);
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+    await user.click(screen.getByRole("switch", { name: "Limit to allowed hours" }));
+    expect(screen.getByRole("combobox", { name: "Time zone" })).toHaveTextContent(zone);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-staging/session-policy", {
+      method: "PUT",
+      body: {
+        require_reason: false,
+        require_second_factor: false,
+        hours: { days: [1, 2, 3, 4, 5], from: "08:00", to: "18:00", time_zone: zone },
+        idle_minutes: 15,
+      },
+    });
+  });
+
+  it("shows the text of a refusal and keeps the dialog open", async () => {
+    vi.mocked(apiFetch).mockRejectedValue(new ApiError(422, "no_days"));
+    const { user, onSaved } = renderDialog(PRODUCTION);
+
+    for (const name of ["Mon", "Tue", "Wed", "Thu", "Fri"]) await user.click(day(name));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Pick at least one day.")).toBeInTheDocument();
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it.each(["0", "241", ""])("refuses an idle timeout of %j without sending it", async (value) => {
+    const { user } = renderDialog(STAGING);
+    const idle = screen.getByRole("spinbutton", { name: "Idle timeout (minutes)" });
+
+    await user.clear(idle);
+    if (value) await user.type(idle, value);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(screen.getByText("The idle timeout is 1 to 240 minutes.")).toBeInTheDocument();
+    expect(idle).toHaveAttribute("aria-invalid", "true");
+    expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it("accepts the idle bounds 1 and 240", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(STAGING);
+    const { user } = renderDialog(STAGING);
+    const idle = screen.getByRole("spinbutton", { name: "Idle timeout (minutes)" });
+
+    for (const value of [1, 240]) {
+      await user.clear(idle);
+      await user.type(idle, String(value));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      expect(apiFetch).toHaveBeenLastCalledWith("/server-groups/g-staging/session-policy", {
+        method: "PUT",
+        body: { ...DEFAULT_POLICY, idle_minutes: value },
+      });
+    }
+  });
+});

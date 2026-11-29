@@ -6,12 +6,13 @@ import { InviteDialog } from "@/components/settings/invite-dialog";
 import { InviteLinkDialog } from "@/components/settings/invite-link-dialog";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { InviteLink, ServerGroup } from "@/lib/access";
+import { DEFAULT_POLICY } from "@/lib/terminal/policy";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
 
 const GROUPS: ServerGroup[] = [
-  { id: "g-staging", name: "staging", description: null, created_at: "2026-11-01T00:00:00Z", member_count: 0, server_count: 0, can_manage: true },
+  { id: "g-staging", name: "staging", description: null, created_at: "2026-11-01T00:00:00Z", member_count: 0, server_count: 0, can_manage: true, session_policy: DEFAULT_POLICY },
 ];
 
 const LINK: InviteLink = { user_id: "u9", token: "tok-123", expires_at: "2026-12-01T10:00:00Z" };

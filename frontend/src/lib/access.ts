@@ -1,3 +1,5 @@
+import type { SessionPolicy } from "@/lib/terminal/policy";
+
 /** The roles and grant switches of `/api/users` and `/api/server-groups`, and the rules the access form follows. */
 
 export type PlatformRole = "owner" | "auditor";
@@ -59,6 +61,7 @@ export type ServerGroup = {
   member_count: number | null;
   server_count: number;
   can_manage: boolean;
+  session_policy: SessionPolicy;
 };
 export type InviteLink = { user_id: string; token: string; expires_at: string };
 

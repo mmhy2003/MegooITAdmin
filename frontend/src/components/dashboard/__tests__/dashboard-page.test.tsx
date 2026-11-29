@@ -11,6 +11,7 @@ import type { Alert } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import { emptyTrend, type OverviewRead, type ServerOverviewRead } from "@/lib/metrics";
 import type { Server } from "@/lib/servers";
+import { DEFAULT_POLICY } from "@/lib/terminal/policy";
 import { server } from "./fixtures";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
@@ -25,6 +26,7 @@ const GROUP: ServerGroup = {
   member_count: 1,
   server_count: 10,
   can_manage: false,
+  session_policy: DEFAULT_POLICY,
 };
 
 let Socket: typeof FakeWebSocket;

@@ -1,10 +1,11 @@
 "use client";
 
-import { FileText, Pencil, Plus, Trash2 } from "lucide-react";
+import { FileText, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AllowlistDialog } from "@/components/settings/allowlist-dialog";
 import { DeleteGroupDialog } from "@/components/settings/delete-group-dialog";
 import { GroupDialog } from "@/components/settings/group-dialog";
+import { SessionPolicyDialog } from "@/components/settings/session-policy-dialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,8 +13,22 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { ServerGroup, UserRow } from "@/lib/access";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
+import { DEFAULT_POLICY, daysText, type SessionPolicy } from "@/lib/terminal/policy";
 
-/** The Server groups tab of Settings: every group, how many people hold a role in it, how many servers it holds, and the Owner's changes. */
+/** A policy in a few words, "Reason · Code · Mon–Fri 08:00–18:00 · idle 15 min", or "None" when it is the default. */
+function policyText(policy: SessionPolicy): string {
+  const parts: string[] = [];
+  if (policy.require_reason) parts.push("Reason");
+  if (policy.require_second_factor) parts.push("Code");
+  if (policy.hours) parts.push(`${daysText(policy.hours.days)} ${policy.hours.from}–${policy.hours.to}`);
+  if (parts.length === 0 && policy.idle_minutes === DEFAULT_POLICY.idle_minutes) return "None";
+  return [...parts, `idle ${policy.idle_minutes} min`].join(" · ");
+}
+
+/**
+ * The Server groups tab of Settings: every group, how many people hold a role in it, how many servers it holds, its
+ * remote access policy, and the Owner's changes.
+ */
 export function GroupsPage() {
   const [groups, setGroups] = useState<ServerGroup[] | null>(null);
   const [users, setUsers] = useState<UserRow[]>([]);
@@ -22,6 +37,7 @@ export function GroupsPage() {
   const [editing, setEditing] = useState<ServerGroup | null | undefined>(undefined);
   const [deleting, setDeleting] = useState<ServerGroup | null>(null);
   const [patterns, setPatterns] = useState<ServerGroup | null>(null);
+  const [policy, setPolicy] = useState<ServerGroup | null>(null);
 
   const reload = useCallback(
     () =>
@@ -43,6 +59,11 @@ export function GroupsPage() {
   function saved() {
     setEditing(undefined);
     void reload();
+  }
+
+  function policySaved(group: ServerGroup) {
+    setPolicy(null);
+    setGroups((current) => current && current.map((g) => (g.id === group.id ? group : g)));
   }
 
   function deleted() {
@@ -79,6 +100,7 @@ export function GroupsPage() {
                     <TableHead>Description</TableHead>
                     <TableHead>People</TableHead>
                     <TableHead>Servers</TableHead>
+                    <TableHead>Remote access</TableHead>
                     <TableHead>
                       <span className="sr-only">Actions</span>
                     </TableHead>
@@ -91,7 +113,16 @@ export function GroupsPage() {
                       <TableCell className="text-muted-foreground">{group.description}</TableCell>
                       <TableCell>{group.member_count ?? 0}</TableCell>
                       <TableCell>{group.server_count}</TableCell>
+                      <TableCell className="text-muted-foreground">{policyText(group.session_policy)}</TableCell>
                       <TableCell className="text-right">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={`Remote access of ${group.name}`}
+                          onClick={() => setPolicy(group)}
+                        >
+                          <ShieldCheck aria-hidden />
+                        </Button>
                         <Button
                           variant="ghost"
                           size="icon"
@@ -135,6 +166,12 @@ export function GroupsPage() {
         group={patterns}
         open={patterns !== null}
         onOpenChange={(open) => !open && setPatterns(null)}
+      />
+      <SessionPolicyDialog
+        group={policy}
+        open={policy !== null}
+        onOpenChange={(open) => !open && setPolicy(null)}
+        onSaved={policySaved}
       />
       <DeleteGroupDialog
         group={deleting}
