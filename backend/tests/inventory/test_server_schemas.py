@@ -148,6 +148,46 @@ def test_an_unknown_connection_setting_fails():
         server(connection_settings={"username": "megoo", "password": "x"})
 
 
+def test_terminal_accounts_default_to_empty_and_an_old_row_has_none():
+    assert ConnectionSettings().terminal_accounts == []
+    assert ConnectionSettings.model_validate({"username": "megoo"}).terminal_accounts == []
+
+
+def test_terminal_accounts_keep_their_order_and_are_stripped():
+    settings = ConnectionSettings(terminal_accounts=[" ops ", "deploy", "app_1.x-y"])
+
+    assert settings.terminal_accounts == ["ops", "deploy", "app_1.x-y"]
+
+
+def test_the_login_account_may_be_a_terminal_account():
+    assert ConnectionSettings(terminal_accounts=["megoo"]).terminal_accounts == ["megoo"]
+
+
+@pytest.mark.parametrize(
+    "accounts",
+    [
+        ["root"],
+        [" root "],
+        ["ops", "ops"],
+        ["ops", " ops"],
+        [f"user{i}" for i in range(9)],
+        ["Ops"],
+        ["a b"],
+        ["-x"],
+        [""],
+    ],
+)
+def test_bad_terminal_accounts_fail(accounts):
+    with pytest.raises(ValidationError):
+        ConnectionSettings(terminal_accounts=accounts)
+
+
+def test_eight_terminal_accounts_pass():
+    accounts = [f"user{i}" for i in range(8)]
+
+    assert ConnectionSettings(terminal_accounts=accounts).terminal_accounts == accounts
+
+
 def test_a_patch_may_not_send_null_for_a_field_other_than_role():
     for field in ("name", "address", "group_id", "os", "port", "tags", "connection_settings"):
         with pytest.raises(ValidationError):

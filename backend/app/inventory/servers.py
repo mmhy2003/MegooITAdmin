@@ -17,7 +17,15 @@ from app.auth.service import actor_of, auth_event
 from app.core.db import flush_refusing
 from app.inventory import actions
 from app.inventory.models import Server, ServerGroup, ServerStatus, ServerTag
-from app.inventory.server_schemas import HostKeyOffer, HostKeyState, Monitoring, ServerIn, ServerOut, ServerPatch
+from app.inventory.server_schemas import (
+    ConnectionSettings,
+    HostKeyOffer,
+    HostKeyState,
+    Monitoring,
+    ServerIn,
+    ServerOut,
+    ServerPatch,
+)
 from app.ssh import hostkeys
 
 FIELDS = ("name", "address", "port", "os", "role", "connection_settings", "metrics_interval_seconds")
@@ -30,8 +38,11 @@ REFUSALS = {
 
 
 def _fields(server: Server) -> dict[str, Any]:
-    """The fields of a server its events compare."""
-    return {field: getattr(server, field) for field in FIELDS}
+    """The fields of a server its events compare. Connection settings in their validated form, so a row stored
+    before a setting existed compares equal to one that sends its default."""
+    fields = {field: getattr(server, field) for field in FIELDS}
+    fields["connection_settings"] = ConnectionSettings.model_validate(fields["connection_settings"]).model_dump()
+    return fields
 
 
 def _target(server: Server) -> Target:

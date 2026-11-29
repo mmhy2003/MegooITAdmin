@@ -42,7 +42,7 @@ async def test_an_admin_removes_a_server_and_its_tags(api, clock):
     assert deleted.context == {"server_group_id": str(staging.id)}
     assert deleted.change == {
         "address": {"before": "10.0.0.1", "after": None},
-        "connection_settings": {"before": {"username": "megoo"}, "after": None},
+        "connection_settings": {"before": {"username": "megoo", "terminal_accounts": []}, "after": None},
         "group": {"before": "staging", "after": None},
         "metrics_interval_seconds": {"before": 5, "after": None},
         "name": {"before": "db-01", "after": None},

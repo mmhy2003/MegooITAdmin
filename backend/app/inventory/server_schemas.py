@@ -54,12 +54,17 @@ MetricsInterval = Annotated[int, Field(ge=1, le=10)]
 Username = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64, pattern=r"^\S+$")
 ]
+# An account a terminal may sign in as: a lowercase Linux user name.
+TerminalAccount = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[a-z_][a-z0-9_.-]{0,31}$")]
+MAX_TERMINAL_ACCOUNTS = 8
 
 
 class ConnectionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     username: Username = DEFAULT_USERNAME
+    # In the order the person chose; a row stored without the key has none.
+    terminal_accounts: list[TerminalAccount] = Field(default=[], max_length=MAX_TERMINAL_ACCOUNTS)
 
     @field_validator("username")
     @classmethod
@@ -67,6 +72,15 @@ class ConnectionSettings(BaseModel):
         if value == "root":
             raise ValueError("the login account may not be root")
         return value
+
+    @field_validator("terminal_accounts")
+    @classmethod
+    def _no_root_nor_duplicates(cls, values: list[str]) -> list[str]:
+        if "root" in values:
+            raise ValueError("a terminal may not sign in as root")
+        if len(set(values)) != len(values):
+            raise ValueError("an account is listed twice")
+        return values
 
 
 class ServerIn(BaseModel):

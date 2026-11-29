@@ -70,7 +70,7 @@ async def test_an_admin_registers_a_server_into_their_group(api, clock):
     )
     assert (server["group_id"], server["group_name"]) == (str(staging.id), "staging")
     assert server["tags"] == ["eu-west", "web"]
-    assert server["connection_settings"] == {"username": "megoo"}
+    assert server["connection_settings"] == {"username": "megoo", "terminal_accounts": []}
     assert server["host_key"] is None
     assert server["host_key_state"] == "not_pinned"
     for field in ("fingerprint", "type", "pinned_at", "changed_at", "offered"):
@@ -87,7 +87,7 @@ async def test_an_admin_registers_a_server_into_their_group(api, clock):
     assert created.context == {"server_group_id": str(staging.id)}
     assert created.change == {
         "address": {"before": None, "after": "10.0.0.1"},
-        "connection_settings": {"before": None, "after": {"username": "megoo"}},
+        "connection_settings": {"before": None, "after": {"username": "megoo", "terminal_accounts": []}},
         "group": {"before": None, "after": "staging"},
         "metrics_interval_seconds": {"before": None, "after": 5},
         "name": {"before": None, "after": "db-01"},
@@ -106,10 +106,11 @@ async def test_the_role_and_login_account_are_kept_and_recorded(api, clock):
         )
 
     assert response.status_code == 200, response.text
-    assert (response.json()["role"], response.json()["connection_settings"]) == ("db", {"username": "admin"})
+    settings = {"username": "admin", "terminal_accounts": []}
+    assert (response.json()["role"], response.json()["connection_settings"]) == ("db", settings)
     (created,) = await events("server.created")
     assert created.change["role"] == {"before": None, "after": "db"}
-    assert created.change["connection_settings"] == {"before": None, "after": {"username": "admin"}}
+    assert created.change["connection_settings"] == {"before": None, "after": settings}
 
 
 async def refused(client, group_id, status, user_id):
