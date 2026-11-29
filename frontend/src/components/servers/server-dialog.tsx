@@ -1,8 +1,9 @@
 "use client";
 
+import { TriangleAlertIcon } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { TagInput } from "@/components/servers/tag-input";
-import { Alert } from "@/components/ui/alert";
+import { ChipInput, TagInput } from "@/components/servers/tag-input";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -20,6 +21,7 @@ import type { ServerGroup } from "@/lib/access";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
 import {
+  addTerminalAccount,
   bodyOf,
   changesOf,
   DEFAULT_INTERVAL,
@@ -79,6 +81,8 @@ function ServerForm({ server, groups, groupId, tags, onSaved, onStale }: FormPro
   const [error, setError] = useState<string | null>(null);
   const changes = server ? changesOf(server, draft) : null;
   const unchanged = changes !== null && Object.keys(changes).length === 0;
+  const login = draft.username.trim();
+  const terminalAsLogin = draft.os === "linux" && login !== "" && draft.terminalAccounts.includes(login);
   const target = server && draft.group_id !== server.group_id ? groups.find((g) => g.id === draft.group_id) : null;
 
   function set<K extends keyof ServerDraft>(key: K, value: ServerDraft[K]) {
@@ -214,6 +218,33 @@ function ServerForm({ server, groups, groupId, tags, onSaved, onStale }: FormPro
             />
           </div>
         </div>
+        {draft.os === "linux" && (
+          <div className="space-y-2">
+            <Label htmlFor="server-terminal-accounts">Terminal accounts</Label>
+            <ChipInput
+              id="server-terminal-accounts"
+              value={draft.terminalAccounts}
+              onChange={(accounts) => set("terminalAccounts", accounts)}
+              add={addTerminalAccount}
+              placeholder="Type an account, then Enter"
+              noun="account"
+              describedBy="server-terminal-accounts-hint"
+            />
+            <p id="server-terminal-accounts-hint" className="text-sm text-muted-foreground">
+              People with Connect SSH can open a terminal as one of these accounts. Empty: terminals are off.
+            </p>
+            {terminalAsLogin && (
+              <Alert className="border-amber text-amber-ink">
+                <TriangleAlertIcon aria-hidden />
+                <AlertDescription className="text-amber-ink">
+                  A terminal as {login} can run megoo-ctl through sudo: stop or restart services, kill processes, start or
+                  stop containers. Anyone with Connect SSH in this group could do that, also people without Manage
+                  processes.
+                </AlertDescription>
+              </Alert>
+            )}
+          </div>
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="server-role">Role</Label>

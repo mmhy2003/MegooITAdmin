@@ -96,7 +96,7 @@ describe("ServerDialog", () => {
         metrics_interval_seconds: 5,
         role: null,
         tags: ["web"],
-        connection_settings: { username: "megoo" },
+        connection_settings: { username: "megoo", terminal_accounts: [] },
       },
     });
     expect(onSaved).toHaveBeenCalledWith(saved);
@@ -264,5 +264,93 @@ describe("ServerDialog", () => {
     expect(await screen.findByText("You do not have the rights to do this.")).toBeInTheDocument();
     expect(onStale).toHaveBeenCalled();
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  describe("Terminal accounts", () => {
+    const WARNING =
+      "A terminal as megoo can run megoo-ctl through sudo: stop or restart services, kill processes, " +
+      "start or stop containers. Anyone with Connect SSH in this group could do that, " +
+      "also people without Manage processes.";
+
+    function withAccounts(accounts: string[]): Server {
+      return { ...WEB, connection_settings: { username: "megoo", terminal_accounts: accounts } };
+    }
+
+    it("says what the list does", () => {
+      renderDialog({ server: WEB });
+      expect(screen.getByLabelText("Terminal accounts")).toHaveAccessibleDescription(
+        "People with Connect SSH can open a terminal as one of these accounts. Empty: terminals are off.",
+      );
+    });
+
+    it("saves an added account with the login account", async () => {
+      vi.mocked(apiFetch).mockResolvedValue(WEB);
+      const { user } = renderDialog({ server: WEB });
+
+      await user.type(screen.getByLabelText("Terminal accounts"), "ops{Enter}");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(apiFetch).toHaveBeenCalledWith("/servers/s-1", {
+        method: "PATCH",
+        body: { connection_settings: { username: "megoo", terminal_accounts: ["ops"] } },
+      });
+    });
+
+    it("refuses root, an invalid name and a duplicate inline", async () => {
+      const { user } = renderDialog({ server: withAccounts(["ops"]) });
+      const input = screen.getByLabelText("Terminal accounts");
+
+      await user.type(input, "root{Enter}");
+      expect(screen.getByText("A terminal may not sign in as root.")).toBeInTheDocument();
+      expect(input).toHaveAttribute("aria-invalid", "true");
+
+      await user.clear(input);
+      await user.type(input, "Ops{Enter}");
+      expect(
+        screen.getByText("Use a Linux user name: lowercase letters, digits, dots, dashes and underscores, up to 32."),
+      ).toBeInTheDocument();
+
+      await user.clear(input);
+      await user.type(input, "ops{Enter}");
+      expect(screen.getByText("ops is listed already.")).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: /^Remove account/ })).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    });
+
+    it("refuses a ninth account", async () => {
+      const accounts = Array.from({ length: 8 }, (_, i) => `u${i}`);
+      const { user } = renderDialog({ server: withAccounts(accounts) });
+
+      await user.type(screen.getByLabelText("Terminal accounts"), "ops{Enter}");
+      expect(screen.getByText("A server allows up to 8 terminal accounts.")).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: /^Remove account/ })).toHaveLength(8);
+    });
+
+    it("warns while the list holds the login account", async () => {
+      const { user } = renderDialog({ server: WEB });
+
+      expect(screen.queryByText(WARNING)).toBeNull();
+      await user.type(screen.getByLabelText("Terminal accounts"), "megoo{Enter}");
+      expect(screen.getByText(WARNING)).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Remove account megoo" }));
+      expect(screen.queryByText(WARNING)).toBeNull();
+    });
+
+    it("names the actual login account in the warning", async () => {
+      const { user } = renderDialog({ server: WEB });
+
+      await user.clear(screen.getByLabelText("Login account"));
+      await user.type(screen.getByLabelText("Login account"), "platform");
+      await user.type(screen.getByLabelText("Terminal accounts"), "platform{Enter}");
+      expect(screen.getByText(/^A terminal as platform can run megoo-ctl through sudo/)).toBeInTheDocument();
+    });
+
+    it("is not shown for Windows", async () => {
+      const { user } = renderDialog();
+      expect(screen.getByLabelText("Terminal accounts")).toBeInTheDocument();
+      await user.click(screen.getByRole("radio", { name: "Windows" }));
+      expect(screen.queryByLabelText("Terminal accounts")).toBeNull();
+    });
   });
 });
