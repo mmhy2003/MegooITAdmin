@@ -51,6 +51,8 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "remote_sessions": frozenset({"SELECT", "INSERT", "UPDATE"}),
     # A verified code is stored per sign-in and group, and refreshed in place; it goes with its sign-in.
     "session_verifications": frozenset({"SELECT", "INSERT", "UPDATE"}),
+    # The pieces of a recording are written while its session runs and deleted by retention.
+    "session_recording_chunks": frozenset({"SELECT", "INSERT", "DELETE"}),
 }
 # The sender claims an event FOR UPDATE and sets its dispatched_at, and changes nothing else of it.
 API_COLUMN_GRANTS = {("alert_events", "dispatched_at", "UPDATE")}

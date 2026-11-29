@@ -1,15 +1,17 @@
-"""Terminal sessions, kept as the record of who opened a shell where and for how long, and the second-factor codes a
-signed-in browser verified for a server group."""
+"""Terminal sessions, kept as the record of who opened a shell where and for how long, the encrypted pieces of their
+recordings, and the second-factor codes a signed-in browser verified for a server group."""
 
 import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     PrimaryKeyConstraint,
     Text,
     Uuid,
@@ -35,8 +37,13 @@ class RemoteSession(Base):
         CheckConstraint("protocol = 'ssh'", name="remote_sessions_protocol_check"),
         CheckConstraint("char_length(reason) BETWEEN 1 AND 500", name="remote_sessions_reason_check"),
         CheckConstraint("(ended_at IS NULL) = (end_reason IS NULL)", name="remote_sessions_ended_check"),
+        CheckConstraint("char_length(end_note) BETWEEN 1 AND 500", name="remote_sessions_end_note_check"),
         # A person's open sessions, counted against the limit.
         Index("remote_sessions_open_idx", "user_id", postgresql_where=text("ended_at IS NULL")),
+        # The audit list, newest first.
+        Index("remote_sessions_started_idx", "started_at"),
+        # The sessions that still hold a recording, for the retention sweeper.
+        Index("remote_sessions_recording_idx", "ended_at", postgresql_where=text("recording_key IS NOT NULL")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
@@ -54,6 +61,33 @@ class RemoteSession(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     end_reason: Mapped[str | None] = mapped_column(Text)
     exit_status: Mapped[int | None] = mapped_column(Integer)
+    # The recording's own key, wrapped by the master key; None before recordings existed and once retention deleted it.
+    recording_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    # The size of the stored pieces, set at close.
+    recording_bytes: Mapped[int | None] = mapped_column(BigInteger)
+    recording_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The Owner who ended the session, and what they wrote.
+    ended_by_name: Mapped[str | None] = mapped_column(Text)
+    end_note: Mapped[str | None] = mapped_column(Text)
+
+
+class RecordingChunk(Base):
+    """One piece of a session's recording, compressed and encrypted, in the order it was written."""
+
+    __tablename__ = "session_recording_chunks"
+    __table_args__ = (
+        PrimaryKeyConstraint("session_id", "seq", name="session_recording_chunks_pkey"),
+        ForeignKeyConstraint(
+            ["session_id"],
+            ["remote_sessions.id"],
+            ondelete="CASCADE",
+            name="session_recording_chunks_session_id_fkey",
+        ),
+    )
+
+    session_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    seq: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
 
 
 class SessionVerification(Base):
