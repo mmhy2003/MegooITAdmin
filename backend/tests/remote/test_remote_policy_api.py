@@ -2,10 +2,13 @@ from uuid import uuid4
 
 from auth_helpers import add_grant, events, make_group, signed_in
 
+from app.core.db import SessionLocal
+from app.inventory.models import ServerGroup
+
 OWNER = "owner@example.com"
-DEFAULT = {"require_reason": False, "require_second_factor": False, "hours": None, "idle_minutes": 15}
+DEFAULT = {"require_reason": False, "require_second_factor": False, "hours": None, "idle_minutes": 15, "recording_days": 90}
 OFFICE = {"days": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00", "time_zone": "Africa/Cairo"}
-STRICT = {"require_reason": True, "require_second_factor": True, "hours": OFFICE, "idle_minutes": 30}
+STRICT = {"require_reason": True, "require_second_factor": True, "hours": OFFICE, "idle_minutes": 30, "recording_days": 30}
 
 
 def url(group_id) -> str:
@@ -45,7 +48,20 @@ async def test_the_owner_sets_a_policy_and_it_is_recorded(api, clock):
         "require_second_factor": {"before": False, "after": True},
         "hours": {"before": None, "after": OFFICE},
         "idle_minutes": {"before": 15, "after": 30},
+        "recording_days": {"before": 90, "after": 30},
     }
+    async with SessionLocal() as db:
+        assert (await db.get(ServerGroup, group.id)).session_recording_days == 30
+
+
+async def test_recording_days_outside_1_to_3650_get_422(api, clock):
+    group = await make_group("production")
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner_client):
+        for days in (0, 3651):
+            response = await owner_client.put(url(group.id), json=DEFAULT | {"recording_days": days})
+            assert response.status_code == 422, (days, response.text)
+
+    assert await events("server_group.session_policy_changed") == []
 
 
 async def test_the_same_policy_again_gets_409_no_change(api, clock):

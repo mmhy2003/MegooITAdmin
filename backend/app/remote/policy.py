@@ -37,6 +37,8 @@ class SessionPolicy(BaseModel):
     require_second_factor: bool = False
     hours: SessionHours | None = None
     idle_minutes: Annotated[int, Field(ge=1, le=240)] = 15
+    # Days a terminal recording is kept after its session ended.
+    recording_days: Annotated[int, Field(ge=1, le=3650)] = 90
 
 
 def hours_problem(hours: SessionHours) -> HoursProblem | None:
@@ -79,6 +81,7 @@ def policy_of(group: ServerGroup) -> SessionPolicy:
         require_second_factor=group.session_require_second_factor,
         hours=group.session_hours,
         idle_minutes=group.session_idle_minutes,
+        recording_days=group.session_recording_days,
     )
 
 
@@ -87,6 +90,7 @@ def apply_policy(group: ServerGroup, policy: SessionPolicy) -> None:
     group.session_require_second_factor = policy.require_second_factor
     group.session_hours = policy.hours.model_dump(by_alias=True) if policy.hours else None
     group.session_idle_minutes = policy.idle_minutes
+    group.session_recording_days = policy.recording_days
 
 
 def clean_reason(reason: str | None) -> str | None:
