@@ -26,7 +26,7 @@ const SERVER: Server = {
   tags: ["eu-west", "nginx"],
   group_id: "g-staging",
   group_name: "staging",
-  connection_settings: { username: "megoo" },
+  connection_settings: { username: "megoo", terminal_accounts: [] },
   host_key: null,
   created_at: "2026-11-01T00:00:00Z",
   updated_at: "2026-11-01T00:00:00Z",

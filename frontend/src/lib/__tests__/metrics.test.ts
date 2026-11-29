@@ -47,7 +47,7 @@ function server(name: string, state: MonitoringState | null): Server {
     tags: [],
     group_id: "g",
     group_name: "Group",
-    connection_settings: { username: "megoo" },
+    connection_settings: { username: "megoo", terminal_accounts: [] },
     host_key: null,
     created_at: "2026-11-26T12:00:00Z",
     updated_at: "2026-11-26T12:00:00Z",

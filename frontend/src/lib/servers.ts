@@ -4,7 +4,8 @@ export const DEFAULT_PORT: Record<ServerOs, number> = { linux: 22, windows: 3389
 export const DEFAULT_USERNAME = "megoo";
 export const DEFAULT_INTERVAL = 5;
 export const MAX_TAGS = 20;
-export type ConnectionSettings = { username: string };
+/** The login account the platform uses, and the accounts a terminal may open as (none: terminals are off). */
+export type ConnectionSettings = { username: string; terminal_accounts: string[] };
 export type HostKeyState = "none" | "not_pinned" | "pinned" | "changed";
 /** The key a server presented when it no longer matched the pinned one. */
 export type HostKeyOffer = { fingerprint: string; type: string; at: string };
@@ -109,7 +110,7 @@ export type ServerBody = {
   metrics_interval_seconds: number;
   role: string | null;
   tags: string[];
-  connection_settings: ConnectionSettings;
+  connection_settings: Pick<ConnectionSettings, "username">;
 };
 export type ServerFilters = { group: string | null; tags: string[] };
 

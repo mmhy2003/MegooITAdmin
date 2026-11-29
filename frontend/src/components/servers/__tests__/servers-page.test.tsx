@@ -38,7 +38,7 @@ function server(id: string, name: string, g: ServerGroup, extra: Partial<Server>
     tags: [],
     group_id: g.id,
     group_name: g.name,
-    connection_settings: { username: "megoo" },
+    connection_settings: { username: "megoo", terminal_accounts: [] },
     host_key: null,
     created_at: "2026-11-01T00:00:00Z",
     updated_at: "2026-11-01T00:00:00Z",
