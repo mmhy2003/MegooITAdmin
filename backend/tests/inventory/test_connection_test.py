@@ -3,10 +3,11 @@ from auth_helpers import add_grant, events, make_group, make_server, pin_host_ke
 from sqlalchemy import select
 
 from app.audit import Actor
+from app.auth.service import actor_of
 from app.core.db import SessionLocal
 from app.inventory.connection import _checks, _reason
 from app.inventory.models import Server
-from app.ssh.client import HostKeyChanged, Setup
+from app.ssh.client import HostKeyChanged, Setup, account_of
 from app.ssh.hostkeys import fingerprint
 
 OWNER = "owner@example.com"
@@ -193,6 +194,22 @@ async def test_the_mismatch_survives_the_callers_rollback(api, clock, fake_serve
     assert row.host_key_offered == fake_server.host_key()
     (mismatch,) = await events("server.host_key_mismatch")
     assert (mismatch.actor_type, mismatch.actor_name) == ("system", "test")
+
+
+async def test_open_connection_signs_in_as_another_account(api, clock, fake_server):
+    from app.inventory.connection import open_connection
+
+    server = await ssh_server(fake_server)
+    async with signed_in(api, clock, OWNER, "owner") as (owner, client):
+        await pin_host_key(client, server.id)
+
+    async with SessionLocal() as session:
+        loaded = await session.scalar(select(Server).where(Server.id == server.id))
+    assert loaded.connection_settings["username"] == "megoo"
+    async with open_connection(loaded, actor=actor_of(owner), source=None, username="ops") as conn:
+        uid, _ = await account_of(conn)
+
+    assert uid == int(fake_server.exec("id", "-u", "ops").stdout)
 
 
 async def test_an_operator_with_connect_ssh_tests_and_the_others_cannot(api, clock, fake_server):
