@@ -17,6 +17,7 @@ from app.inventory import actions
 from app.inventory.models import Server, ServerGroup
 from app.inventory.schemas import ServerGroupIn, ServerGroupOut, ServerGroupPatch
 from app.logs.allowlist import STARTER_PATTERNS, patterns_of, starter_rows
+from app.remote.policy import policy_of
 from app.users import actions as user_actions
 from app.users.service import grant_event
 
@@ -30,6 +31,7 @@ def _out(group: ServerGroup, member_count: int | None, server_count: int, can_ma
         member_count=member_count,
         server_count=server_count,
         can_manage=can_manage,
+        session_policy=policy_of(group),
     )
 
 

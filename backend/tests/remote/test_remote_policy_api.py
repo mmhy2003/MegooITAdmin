@@ -1,0 +1,105 @@
+from uuid import uuid4
+
+from auth_helpers import add_grant, events, make_group, signed_in
+
+OWNER = "owner@example.com"
+DEFAULT = {"require_reason": False, "require_second_factor": False, "hours": None, "idle_minutes": 15}
+OFFICE = {"days": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00", "time_zone": "Africa/Cairo"}
+STRICT = {"require_reason": True, "require_second_factor": True, "hours": OFFICE, "idle_minutes": 30}
+
+
+def url(group_id) -> str:
+    return f"/api/server-groups/{group_id}/session-policy"
+
+
+def policies(response) -> dict[str, dict]:
+    assert response.status_code == 200, response.text
+    return {group["name"]: group["session_policy"] for group in response.json()}
+
+
+async def test_every_group_has_the_default_policy(api, clock):
+    await make_group("staging")
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner_client):
+        listed = await owner_client.get("/api/server-groups")
+
+    assert policies(listed) == {"staging": DEFAULT}
+
+
+async def test_the_owner_sets_a_policy_and_it_is_recorded(api, clock):
+    group = await make_group("production")
+    async with signed_in(api, clock, OWNER, "owner") as (owner, owner_client):
+        response = await owner_client.put(url(group.id), json=STRICT)
+        listed = await owner_client.get("/api/server-groups")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["id"], body["session_policy"], body["can_manage"]) == (str(group.id), STRICT, True)
+    assert (body["member_count"], body["server_count"]) == (0, 0)
+    assert policies(listed) == {"production": STRICT}
+    (changed,) = await events("server_group.session_policy_changed")
+    assert (changed.actor_id, changed.result, changed.mfa) == (str(owner.id), "success", True)
+    target = (changed.target_type, changed.target_id, changed.target_name)
+    assert target == ("server_group", str(group.id), "production")
+    assert changed.change == {
+        "require_reason": {"before": False, "after": True},
+        "require_second_factor": {"before": False, "after": True},
+        "hours": {"before": None, "after": OFFICE},
+        "idle_minutes": {"before": 15, "after": 30},
+    }
+
+
+async def test_the_same_policy_again_gets_409_no_change(api, clock):
+    group = await make_group("production")
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner_client):
+        first = await owner_client.put(url(group.id), json=STRICT)
+        again = await owner_client.put(url(group.id), json=STRICT | {"hours": OFFICE | {"days": [5, 4, 3, 2, 1, 1]}})
+
+    assert first.status_code == 200, first.text
+    assert (again.status_code, again.json()) == (409, {"detail": "no_change"})
+    assert len(await events("server_group.session_policy_changed")) == 1
+
+
+async def test_unusable_hours_get_422_with_the_problem(api, clock):
+    group = await make_group("production")
+    cases = {
+        "no_days": OFFICE | {"days": []},
+        "same_times": OFFICE | {"to": "08:00"},
+        "unknown_time_zone": OFFICE | {"time_zone": "Mars/Olympus"},
+    }
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner_client):
+        for problem, hours in cases.items():
+            response = await owner_client.put(url(group.id), json=DEFAULT | {"hours": hours})
+            assert (response.status_code, response.json()) == (422, {"detail": problem})
+        idle = await owner_client.put(url(group.id), json=DEFAULT | {"idle_minutes": 0})
+
+    assert idle.status_code == 422
+    assert await events("server_group.session_policy_changed") == []
+
+
+async def test_an_unknown_group_gets_404(api, clock):
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner_client):
+        response = await owner_client.put(url(uuid4()), json=STRICT)
+
+    assert (response.status_code, response.json()) == (404, {"detail": "not_found"})
+
+
+async def test_only_the_owner_sets_a_policy(api, clock):
+    group = await make_group("production")
+    async with (
+        signed_in(api, clock, "ada@example.com") as (admin, admin_client),
+        signed_in(api, clock, "aud@example.com", "auditor") as (auditor, auditor_client),
+    ):
+        await add_grant(admin.id, group.id, "admin")
+
+        as_admin = await admin_client.put(url(group.id), json=STRICT)
+        as_auditor = await auditor_client.put(url(group.id), json=STRICT)
+
+    assert (as_admin.status_code, as_admin.json()) == (403, {"detail": "forbidden"})
+    assert (as_auditor.status_code, as_auditor.json()) == (403, {"detail": "forbidden"})
+    route = "PUT /api/server-groups/{group_id}/session-policy"
+    denied = await events("access.denied")
+    assert [(e.actor_id, e.result_detail) for e in denied] == [
+        (str(admin.id), {"required": "owner", "route": route}),
+        (str(auditor.id), {"required": "owner", "route": route}),
+    ]
+    assert await events("server_group.session_policy_changed") == []

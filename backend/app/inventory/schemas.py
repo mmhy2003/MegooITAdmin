@@ -6,6 +6,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, StringConstraints, field_validator
 
+from app.remote.policy import SessionPolicy
+
 GroupName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 
@@ -42,3 +44,5 @@ class ServerGroupOut(BaseModel):
     server_count: int
     # Whether the person changes the group's inventory: the Owner, or an Admin of the group.
     can_manage: bool
+    # Who may open terminals on the group's servers, when, and how long one stays open while idle.
+    session_policy: SessionPolicy
