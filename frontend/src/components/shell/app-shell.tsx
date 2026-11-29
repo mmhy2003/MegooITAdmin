@@ -1,6 +1,7 @@
 import { AppSidebar } from "@/components/shell/app-sidebar";
 import type { AccountUser } from "@/components/shell/account-menu";
 import { SiteHeader } from "@/components/shell/site-header";
+import { TerminalProvider } from "@/components/terminal/terminal-provider";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 
 export function AppShell({
@@ -20,15 +21,17 @@ export function AppShell({
       >
         Skip to content
       </a>
-      <SidebarProvider defaultOpen={defaultOpen}>
-        <AppSidebar />
-        <SidebarInset>
-          <SiteHeader user={user} />
-          <main id="main" tabIndex={-1} className="flex-1 p-6 outline-none">
-            {children}
-          </main>
-        </SidebarInset>
-      </SidebarProvider>
+      <TerminalProvider>
+        <SidebarProvider defaultOpen={defaultOpen}>
+          <AppSidebar />
+          <SidebarInset>
+            <SiteHeader user={user} />
+            <main id="main" tabIndex={-1} className="flex-1 p-6 outline-none">
+              {children}
+            </main>
+          </SidebarInset>
+        </SidebarProvider>
+      </TerminalProvider>
     </>
   );
 }

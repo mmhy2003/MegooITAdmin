@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Wordmark } from "@/components/shell/wordmark";
+import { useOpenTerminalCount } from "@/components/terminal/terminal-provider";
 import {
   Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader,
-  SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar,
+  SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, useSidebar,
 } from "@/components/ui/sidebar";
 import { isActive, NAV_GROUPS } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
@@ -17,6 +18,7 @@ const ACTIVE =
 export function AppSidebar() {
   const pathname = usePathname();
   const { isMobile, setOpenMobile } = useSidebar();
+  const openTerminals = useOpenTerminalCount();
 
   return (
     <Sidebar collapsible="icon">
@@ -49,6 +51,14 @@ export function AppSidebar() {
                             <span>{item.title}</span>
                           </Link>
                         </SidebarMenuButton>
+                        {item.href === "/sessions" && openTerminals > 0 && (
+                          <SidebarMenuBadge
+                            role="status"
+                            aria-label={`${openTerminals} open terminal${openTerminals === 1 ? "" : "s"}`}
+                          >
+                            {openTerminals}
+                          </SidebarMenuBadge>
+                        )}
                       </SidebarMenuItem>
                     );
                   })}
