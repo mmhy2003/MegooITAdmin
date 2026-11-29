@@ -1,5 +1,5 @@
 """Shared helpers of the terminal tests: a server's terminal accounts, a group's policy, the session rows and the
-source of a signed-in browser, and a terminal socket's messages."""
+source of a signed-in browser, a terminal socket's messages and a session's recording."""
 
 import asyncio
 import json
@@ -12,8 +12,10 @@ from sqlalchemy import select, update
 from app.audit import Source
 from app.core.db import SessionLocal
 from app.inventory.models import Server, ServerGroup
+from app.remote import recording
 from app.remote.models import RemoteSession
 from app.remote.policy import SessionPolicy, apply_policy
+from app.remote.recording_crypto import unwrap_key
 
 
 async def set_accounts(server_id: UUID, accounts: list[str], username: str = "megoo") -> None:
@@ -50,6 +52,15 @@ async def terminal_server(client, fake_server, group_id: UUID, accounts=("ops",)
     await pin_host_key(client, server.id)
     await set_accounts(server.id, list(accounts))
     return server
+
+
+async def recording_events(session_id: UUID) -> list[recording.RecEvent]:
+    """The events of a session's recording: its key read as the owner and unwrapped, its replay stream decoded."""
+    async with owner_session() as session:
+        wrapped = await session.scalar(select(RemoteSession.recording_key).where(RemoteSession.id == session_id))
+    played = b"".join([part async for part in recording.stream(session_id, unwrap_key(wrapped, session_id))])
+    assert played.startswith(recording.MAGIC)
+    return recording.decode(played[len(recording.MAGIC) :])
 
 
 async def next_text(ws, timeout: float = 5) -> dict:
