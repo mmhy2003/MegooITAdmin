@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     log_stream_max_lines_per_second: int = Field(default=2000, ge=1)
     # A log stream whose viewer did nothing in the log view for this long ends (the backend's socket).
     log_stream_idle_minutes: int = Field(default=30, ge=1)
+    # The most terminal data a session records, in MiB; the session ends when it passes it.
+    recording_max_mb: int = Field(default=256, ge=1)
     # It encrypts the authenticator secrets, so a lost key locks every account out of its second factor. The API
     # refuses to start without it (create_app and the entrypoint). The collector never gets it.
     auth_secret_key: str | None = Field(default=None, repr=False)
@@ -45,6 +47,8 @@ class Settings(BaseSettings):
     # The backend's sender task, which delivers alert messages by email, to webhooks and to Telegram. The tests turn
     # it off.
     notification_sender: bool = True
+    # The backend's task that deletes recordings past their group's retention. The tests turn it off.
+    recording_sweeper: bool = True
     # Lets a webhook use http://. On in the dev, e2e and stack stacks only, whose sinks have no TLS.
     webhook_allow_http: bool = False
 
@@ -65,6 +69,9 @@ class Settings(BaseSettings):
                 "AUTH_SECRET_KEY is not set. It encrypts the authenticator secrets: make up writes one into .env"
             )
         return bytes.fromhex(self.auth_secret_key)
+
+    def recording_max_bytes(self) -> int:
+        return self.recording_max_mb * 1024 * 1024
 
     def alembic_url(self) -> str:
         """The owner's URL for Alembic's config, where % starts an interpolation. Never DATABASE_URL: the API role
