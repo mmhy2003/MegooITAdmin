@@ -69,6 +69,48 @@ options. Anything else is refused with exit 2 before any tool runs. MegooITAdmin
 
 A container is a name or an id: it starts with a letter or a digit and holds only letters, digits and `_.-`.
 
+## Terminal accounts
+
+Terminals are off until the Owner or an Admin of the server's group adds accounts under Edit → Terminal accounts.
+A person with Connect SSH then picks one of them when connecting, and the platform signs in as that account with
+its own key.
+
+To authorize the platform's key for another account, as root on the server:
+
+1. Print the key: `make ssh-public-key` on the platform (it is also on the Platform access card).
+2. Create the account's `~/.ssh` with mode 0700, owned by the account:
+
+   ```sh
+   sudo install -d -m 0700 -o <user> -g <user> ~<user>/.ssh
+   ```
+
+3. Append the key to `~<user>/.ssh/authorized_keys` (mode 0600, owned by the account), accepted only from the
+   platform's address:
+
+   ```
+   from="<platform address>" <the line make ssh-public-key printed>
+   ```
+
+4. If sshd uses `AllowUsers`, add the account to it and reload sshd.
+
+Without the key, the terminal ends with "The server refused the platform's key for this account."
+
+`megoo` can be added too, but anyone with Connect SSH then gets the `megoo-ctl` commands through sudo, also people
+without Manage processes. Prefer a separate account.
+
+Each group's Remote access policy (Settings → Server groups → Remote access, the Owner) applies to everyone, the
+Owner too:
+
+- **Reason**: the person must say why before the terminal opens.
+- **Code**: an authenticator code, then no code for 10 minutes on that group in that browser.
+- **Hours**: days and times in the group's time zone. They refuse new sessions only; an open terminal stays open.
+- **Idle timeout**: a terminal closes after this many minutes without typing, 15 by default (1 to 240).
+
+Each open and close is in the audit log with the reason, the address and the duration.
+
+Known limit: a shell can add its own key to the account's `authorized_keys`. Limiting port 22 to the platform's
+address (below) prevents its use. Short-lived per-session certificates will remove it later.
+
 ## Limit SSH to the platform's address
 
 The script accepts the platform's key only from `--from`, but other accounts can still sign in from anywhere.
@@ -199,3 +241,5 @@ The Owner prepares one real test server by hand (agents never connect to a manag
    (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`).
 4. Press Test connection: seven checks pass.
 5. Run `sudo sh megoo-setup.sh --check` on the server once more: it still says `The server is ready.`
+6. Authorize the key for a terminal account (see [Terminal accounts](#terminal-accounts)), add it under Edit →
+   Terminal accounts, press Connect and see a shell; the audit log shows the session's open and close.
