@@ -1,8 +1,9 @@
 """The rows of terminal sessions and their audit events. A row is inserted with its remote_session.opened event, and
 closed with its remote_session.closed event, each in one transaction, so no session goes unrecorded. Rows a stopped
-backend left open are closed at start-up."""
+backend left open are closed at start-up. Each row holds its recording's key, wrapped by the master key."""
 
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID
 
@@ -14,7 +15,8 @@ from app.auth.service import actor_of
 from app.core.db import SessionLocal
 from app.inventory.models import Server
 from app.remote.actions import REMOTE_SESSION_CLOSED, REMOTE_SESSION_OPENED
-from app.remote.models import RemoteSession
+from app.remote.models import RecordingChunk, RemoteSession
+from app.remote.recording_crypto import new_key, wrap_key
 
 MAX_OPEN = 10
 SYSTEM = Actor.system("backend")
@@ -31,6 +33,20 @@ class Opened:
     server_name: str
     group_id: UUID
     started_at: datetime
+    # The recording's plain key; None for a session closed at start-up, which records nothing more.
+    key: bytes | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class SessionFacts:
+    """Who opened a session and where, for the events of watching, replaying and ending it."""
+
+    id: UUID
+    server_id: UUID | None
+    server_name: str
+    group_id: UUID
+    user_id: UUID
+    user_name: str
 
 
 def _detail(server: Server, account: str) -> dict:
@@ -57,6 +73,29 @@ def attempt_event(
     )
 
 
+def session_event(
+    action: str,
+    facts: SessionFacts,
+    actor: Actor,
+    *,
+    source: Source | None,
+    reason: str | None = None,
+    detail: dict | None = None,
+    result: Result = Result.SUCCESS,
+) -> Event:
+    """An event about the session, by `actor`: its server is the target, and its person is in the detail."""
+    return Event(
+        action=action,
+        actor=actor,
+        result=result,
+        target=_target(facts.server_id, facts.server_name),
+        context={"server_group_id": str(facts.group_id), "remote_session": str(facts.id)},
+        source=source,
+        reason=reason,
+        result_detail={"user_id": str(facts.user_id), "user_name": facts.user_name} | (detail or {}),
+    )
+
+
 async def open_count(user_id: UUID) -> int:
     """The person's sessions still open, counted against MAX_OPEN."""
     async with SessionLocal() as db:
@@ -67,9 +106,12 @@ async def open_count(user_id: UUID) -> int:
 async def open_session(
     server: Server, user: User, *, account: str, reason: str | None, source: Source | None
 ) -> Opened:
-    """Inserts the row of a shell that opened and records remote_session.opened, in one transaction."""
+    """Inserts the row of a shell that opened, with a new recording key, and records remote_session.opened, in one
+    transaction."""
+    session_id, key = uuid.uuid4(), new_key()
     async with SessionLocal() as db:
         row = RemoteSession(
+            id=session_id,
             user_id=user.id,
             server_id=server.id,
             server_name=server.name,
@@ -77,6 +119,7 @@ async def open_session(
             account=account,
             reason=reason,
             source_ip=source.ip if source else None,
+            recording_key=wrap_key(key, session_id),
         )
         db.add(row)
         await db.flush()
@@ -93,19 +136,36 @@ async def open_session(
         # record() last: it holds the audit chain lock until the commit.
         await record(db, event)
         await db.commit()
-        return Opened(row.id, server.id, server.name, server.server_group_id, row.started_at)
+        return Opened(row.id, server.id, server.name, server.server_group_id, row.started_at, key=key)
 
 
 def _closed_event(
-    opened: Opened, *, end_reason: str, exit_status: int | None, seconds: int, actor: Actor, source: Source | None
+    opened: Opened,
+    *,
+    end_reason: str,
+    exit_status: int | None,
+    seconds: int,
+    actor: Actor,
+    source: Source | None,
+    recording_bytes: int | None,
+    ended_by_name: str | None = None,
+    end_note: str | None = None,
 ) -> Event:
+    detail = {
+        "reason": end_reason,
+        "duration_seconds": seconds,
+        "exit_status": exit_status,
+        "recording_bytes": recording_bytes,
+    }
+    if ended_by_name is not None:
+        detail |= {"ended_by": ended_by_name, "note": end_note}
     return Event(
         action=REMOTE_SESSION_CLOSED,
         actor=actor,
         target=_target(opened.server_id, opened.server_name),
         context={"server_group_id": str(opened.group_id), "remote_session": str(opened.id)},
         source=source,
-        result_detail={"reason": end_reason, "duration_seconds": seconds, "exit_status": exit_status},
+        result_detail=detail,
     )
 
 
@@ -114,16 +174,32 @@ def _seconds(started_at: datetime, ended_at: datetime) -> int:
 
 
 async def close_session(
-    opened: Opened, *, end_reason: str, exit_status: int | None, actor: Actor, source: Source | None
+    opened: Opened,
+    *,
+    end_reason: str,
+    exit_status: int | None,
+    actor: Actor,
+    source: Source | None,
+    recording_bytes: int | None = None,
+    ended_by_name: str | None = None,
+    end_note: str | None = None,
 ) -> int:
     """Closes the row and records remote_session.closed, in one transaction. Returns how long it was open, in whole
-    seconds. A row closed already records nothing and returns 0."""
+    seconds. A row closed already records nothing and returns 0. `ended_by_name` and `end_note` are the Owner who
+    ended the session and what they wrote."""
     async with SessionLocal() as db:
         closed = (
             await db.execute(
                 update(RemoteSession)
                 .where(RemoteSession.id == opened.id, RemoteSession.ended_at.is_(None))
-                .values(ended_at=func.now(), end_reason=end_reason, exit_status=exit_status)
+                .values(
+                    ended_at=func.now(),
+                    end_reason=end_reason,
+                    exit_status=exit_status,
+                    recording_bytes=recording_bytes,
+                    ended_by_name=ended_by_name,
+                    end_note=end_note,
+                )
                 .returning(RemoteSession.started_at, RemoteSession.ended_at)
             )
         ).first()
@@ -131,7 +207,15 @@ async def close_session(
             return 0
         seconds = _seconds(closed.started_at, closed.ended_at)
         event = _closed_event(
-            opened, end_reason=end_reason, exit_status=exit_status, seconds=seconds, actor=actor, source=source
+            opened,
+            end_reason=end_reason,
+            exit_status=exit_status,
+            seconds=seconds,
+            actor=actor,
+            source=source,
+            recording_bytes=recording_bytes,
+            ended_by_name=ended_by_name,
+            end_note=end_note,
         )
         # record() last: it holds the audit chain lock until the commit.
         await record(db, event)
@@ -140,14 +224,19 @@ async def close_session(
 
 
 async def close_stale() -> int:
-    """Closes every row still open, as a backend that starts holds no shell, with backend_restarted by SYSTEM.
-    Returns how many it closed."""
+    """Closes every row still open, as a backend that starts holds no shell, with backend_restarted by SYSTEM, and
+    sets its recording_bytes to the size of the pieces it stored. Returns how many it closed."""
+    stored = (
+        select(func.coalesce(func.sum(func.octet_length(RecordingChunk.data)), 0))
+        .where(RecordingChunk.session_id == RemoteSession.id)
+        .scalar_subquery()
+    )
     async with SessionLocal() as db:
         rows = (
             await db.execute(
                 update(RemoteSession)
                 .where(RemoteSession.ended_at.is_(None))
-                .values(ended_at=func.now(), end_reason=BACKEND_RESTARTED)
+                .values(ended_at=func.now(), end_reason=BACKEND_RESTARTED, recording_bytes=stored)
                 .returning(
                     RemoteSession.id,
                     RemoteSession.server_id,
@@ -155,6 +244,7 @@ async def close_stale() -> int:
                     RemoteSession.server_group_id,
                     RemoteSession.started_at,
                     RemoteSession.ended_at,
+                    RemoteSession.recording_bytes,
                 )
             )
         ).all()
@@ -162,7 +252,13 @@ async def close_stale() -> int:
             opened = Opened(row.id, row.server_id, row.server_name, row.server_group_id, row.started_at)
             seconds = _seconds(row.started_at, row.ended_at)
             event = _closed_event(
-                opened, end_reason=BACKEND_RESTARTED, exit_status=None, seconds=seconds, actor=SYSTEM, source=None
+                opened,
+                end_reason=BACKEND_RESTARTED,
+                exit_status=None,
+                seconds=seconds,
+                actor=SYSTEM,
+                source=None,
+                recording_bytes=row.recording_bytes,
             )
             # record() last: it holds the audit chain lock until the commit.
             await record(db, event)

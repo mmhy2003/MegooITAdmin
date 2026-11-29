@@ -1,5 +1,6 @@
 import logging
 import os
+import uuid
 
 import pytest
 from auth_helpers import events, make_group, make_server, make_user
@@ -7,11 +8,13 @@ from conftest import owner_session
 from remote_helpers import a_source, session_rows
 from sqlalchemy import text
 
+from app.audit import Actor
 from app.auth.service import actor_of
 from app.core.config import Settings
 from app.main import create_app
-from app.remote import sessions
-from app.remote.actions import REMOTE_SESSION_CLOSED, REMOTE_SESSION_OPENED
+from app.remote import recording_crypto, sessions
+from app.remote.actions import REMOTE_SESSION_CLOSED, REMOTE_SESSION_OPENED, REMOTE_SESSION_WATCHED
+from app.remote.models import RecordingChunk
 
 
 @pytest.fixture
@@ -107,11 +110,118 @@ async def test_close_session_records_the_closed_event_once(setting):
     assert event.result == "success"
     assert (event.target_type, event.target_id, event.target_name) == ("server", str(server.id), "web-1")
     assert event.context == {"server_group_id": str(group.id), "remote_session": str(opened.id)}
-    assert event.result_detail == {"reason": "idle", "duration_seconds": 12, "exit_status": None}
+    assert event.result_detail == {
+        "reason": "idle",
+        "duration_seconds": 12,
+        "exit_status": None,
+        "recording_bytes": None,
+    }
     assert str(event.source_ip) == "127.0.0.1"
     assert again == 0
     [row] = await session_rows()
     assert (row.end_reason, row.exit_status) == ("idle", None)
+
+
+async def test_open_session_stores_a_wrapped_key(setting):
+    user, _, server = setting
+    opened = await _open(user, server)
+
+    [row] = await session_rows()
+    assert row.id == opened.id
+    assert opened.key is not None
+    assert recording_crypto.unwrap_key(row.recording_key, row.id) == opened.key
+    assert "key=" not in repr(opened)
+
+
+async def test_close_session_stores_size_ender_and_note(setting):
+    user, _, server = setting
+    opened = await _open(user, server)
+    owner = Actor.human("00000000-0000-0000-0000-000000000001", "Olive Owner")
+
+    await sessions.close_session(
+        opened,
+        end_reason="terminated",
+        exit_status=None,
+        actor=owner,
+        source=None,
+        recording_bytes=123,
+        ended_by_name="Olive Owner",
+        end_note="stop",
+    )
+
+    [row] = await session_rows()
+    assert (row.recording_bytes, row.ended_by_name, row.end_note) == (123, "Olive Owner", "stop")
+    [event] = await events(REMOTE_SESSION_CLOSED)
+    assert event.result_detail["reason"] == "terminated"
+    assert event.result_detail["recording_bytes"] == 123
+    assert (event.result_detail["ended_by"], event.result_detail["note"]) == ("Olive Owner", "stop")
+
+
+async def test_a_plain_close_has_the_size_and_no_ender(setting):
+    user, _, server = setting
+    opened = await _open(user, server)
+
+    await sessions.close_session(
+        opened, end_reason="exited", exit_status=0, actor=actor_of(user), source=None, recording_bytes=40
+    )
+
+    [row] = await session_rows()
+    assert (row.recording_bytes, row.ended_by_name, row.end_note) == (40, None, None)
+    [event] = await events(REMOTE_SESSION_CLOSED)
+    assert event.result_detail["recording_bytes"] == 40
+    assert "ended_by" not in event.result_detail and "note" not in event.result_detail
+
+
+async def test_close_stale_stores_the_chunks_size(setting):
+    user, _, server = setting
+    recorded, bare = await _open(user, server), await _open(user, server, account="deploy")
+    async with owner_session() as session:
+        session.add_all(
+            [
+                RecordingChunk(session_id=recorded.id, seq=0, data=b"x" * 10),
+                RecordingChunk(session_id=recorded.id, seq=1, data=b"y" * 5),
+            ]
+        )
+        await session.commit()
+
+    await sessions.close_stale()
+
+    sizes = {row.id: row.recording_bytes for row in await session_rows()}
+    assert sizes == {recorded.id: 15, bare.id: 0}
+    closed = {event.context["remote_session"]: event for event in await events(REMOTE_SESSION_CLOSED)}
+    assert closed[str(recorded.id)].result_detail["recording_bytes"] == 15
+    assert closed[str(bare.id)].result_detail["recording_bytes"] == 0
+
+
+async def test_session_event_carries_the_session_and_its_person(setting):
+    user, group, server = setting
+    facts = sessions.SessionFacts(
+        id=uuid.uuid4(), server_id=server.id, server_name="web-1", group_id=group.id, user_id=user.id, user_name="Ada"
+    )
+    owner = Actor.human(uuid.uuid4(), "Olive Owner")
+
+    event = sessions.session_event(
+        REMOTE_SESSION_WATCHED, facts, owner, source=a_source(), reason="Check", detail={"mode": "read_only"}
+    )
+
+    assert (event.action, event.result, event.actor) == (REMOTE_SESSION_WATCHED, "success", owner)
+    assert (event.target.type, event.target.id, event.target.name) == ("server", str(server.id), "web-1")
+    assert event.context == {"server_group_id": str(group.id), "remote_session": str(facts.id)}
+    assert event.result_detail == {"user_id": str(user.id), "user_name": "Ada", "mode": "read_only"}
+    assert (event.reason, event.source) == ("Check", a_source())
+
+
+async def test_session_event_of_a_removed_server_has_no_target_id(setting):
+    user, group, _ = setting
+    facts = sessions.SessionFacts(
+        id=uuid.uuid4(), server_id=None, server_name="web-1", group_id=group.id, user_id=user.id, user_name="Ada"
+    )
+
+    event = sessions.session_event(REMOTE_SESSION_WATCHED, facts, actor_of(user), source=None, result="failure")
+
+    assert (event.target.id, event.target.name) == (None, "web-1")
+    assert event.result == "failure" and event.reason is None
+    assert event.result_detail == {"user_id": str(user.id), "user_name": "Ada"}
 
 
 async def test_a_record_failure_leaves_no_row(setting, monkeypatch):
