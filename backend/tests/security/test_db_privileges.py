@@ -47,6 +47,10 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "log_file_allowlist": frozenset({"SELECT", "INSERT", "DELETE"}),
     # A person saves, replaces and deletes their own views; the Owner any shared one.
     "log_views": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
+    # A terminal session is opened and later closed in place; the rows are kept as the record.
+    "remote_sessions": frozenset({"SELECT", "INSERT", "UPDATE"}),
+    # A verified code is stored per sign-in and group, and refreshed in place; it goes with its sign-in.
+    "session_verifications": frozenset({"SELECT", "INSERT", "UPDATE"}),
 }
 # The sender claims an event FOR UPDATE and sets its dispatched_at, and changes nothing else of it.
 API_COLUMN_GRANTS = {("alert_events", "dispatched_at", "UPDATE")}

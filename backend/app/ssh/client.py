@@ -1,5 +1,6 @@
 """The only module that opens SSH connections: a host key fetch for pinning, and a sign-in that trusts the pinned
-host key and nothing else, and what the signed-in account may do with sudo."""
+host key and nothing else, and what the signed-in account may do with sudo. shell() opens the account's login shell on a
+PTY (TERM=xterm-256color), as the browser terminal uses it."""
 
 import asyncio
 import re
@@ -19,6 +20,9 @@ LOGIN_TIMEOUT = 10  # seconds: sign-in
 COMMAND_TIMEOUT = 5  # seconds: the account check
 SCRIPT_CHUNK = 65536  # bytes read from a script's output at a time
 CLOSE_TIMEOUT = 5  # seconds: waiting for a script's channel to close
+KEEPALIVE_COUNT = 3  # unanswered keepalives before a connection counts as broken
+TERM = "xterm-256color"  # the terminal type a shell's PTY announces
+MAX_TERM_SIZE = 1000  # columns or rows of a shell's PTY
 # What a fetch accepts, best first. No "ssh-rsa" (SHA-1): such servers fail with ssh_error.
 HOST_KEY_ALGS = [
     "ssh-ed25519",
@@ -112,8 +116,11 @@ async def fetch_host_key(address: str, port: int) -> str:
 
 
 @asynccontextmanager
-async def connect(address: str, port: int, username: str, pinned: str) -> AsyncIterator[asyncssh.SSHClientConnection]:
-    """Signs in as `username` with the platform's key, only if the server presents the `pinned` host key."""
+async def connect(
+    address: str, port: int, username: str, pinned: str, *, keepalive: float | None = None
+) -> AsyncIterator[asyncssh.SSHClientConnection]:
+    """Signs in as `username` with the platform's key, only if the server presents the `pinned` host key. With
+    `keepalive`, a keepalive goes every that many seconds, and KEEPALIVE_COUNT unanswered ones close the connection."""
     pinned_key = hostkeys.parse(pinned)
     client_key = load_key()  # before the try: a missing key file is a 500, not "unreachable"
     client = _PinnedClient()
@@ -132,6 +139,8 @@ async def connect(address: str, port: int, username: str, pinned: str) -> AsyncI
             config=None,
             connect_timeout=CONNECT_TIMEOUT,
             login_timeout=LOGIN_TIMEOUT,
+            keepalive_interval=keepalive or 0,
+            keepalive_count_max=KEEPALIVE_COUNT,
         )
     # The order matters: HostKeyNotVerifiable and PermissionDenied are asyncssh.Errors.
     except asyncssh.HostKeyNotVerifiable as error:
@@ -229,6 +238,70 @@ async def _chunks(process: asyncssh.SSHClientProcess[bytes]) -> AsyncIterator[by
         if not chunk:
             return
         yield chunk
+
+
+def _term_size(cols: int, rows: int) -> tuple[int, int]:
+    for name, value in (("cols", cols), ("rows", rows)):
+        if type(value) is not int or not 1 <= value <= MAX_TERM_SIZE:
+            raise ValueError(f"{name} must be an int from 1 to {MAX_TERM_SIZE}, not {value!r}")
+    return cols, rows
+
+
+class Shell:
+    """A login shell on a PTY: bytes in, bytes out. Its error output comes through the PTY, with the output."""
+
+    def __init__(self, process: asyncssh.SSHClientProcess[bytes]) -> None:
+        self._process = process
+
+    async def read(self) -> bytes:
+        """At most SCRIPT_CHUNK bytes of output, as they come; b"" once the shell ended. SshError on a broken
+        channel."""
+        try:
+            return await self._process.stdout.read(SCRIPT_CHUNK)
+        except (asyncssh.Error, OSError) as error:
+            raise SshError() from error
+
+    async def write(self, data: bytes) -> None:
+        """Types `data` into the shell, and waits while the channel's window is full. SshError on a broken channel."""
+        try:
+            self._process.stdin.write(data)
+            await self._process.stdin.drain()
+        except (asyncssh.Error, OSError) as error:
+            raise SshError() from error
+
+    def resize(self, cols: int, rows: int) -> None:
+        """Tells the PTY its new size. ValueError for a size outside 1 to MAX_TERM_SIZE."""
+        cols, rows = _term_size(cols, rows)
+        try:
+            self._process.change_terminal_size(cols, rows)
+        except (asyncssh.Error, OSError) as error:
+            raise SshError() from error
+
+    async def exit_status(self) -> int | None:
+        """How the shell ended, within CLOSE_TIMEOUT seconds; None without an exit status (a signal, a broken
+        channel or no answer)."""
+        with suppress(asyncssh.Error, OSError, TimeoutError):
+            await asyncio.wait_for(self._process.wait(), CLOSE_TIMEOUT)
+        status = self._process.exit_status
+        return None if status is None or status < 0 else status
+
+
+@asynccontextmanager
+async def shell(conn: Connection, cols: int, rows: int) -> AsyncIterator[Shell]:
+    """Opens the account's login shell on a PTY of `cols` by `rows`. ValueError for a size outside 1 to
+    MAX_TERM_SIZE. Leaving closes the channel, which hangs up the shell and what it runs. Raises SshError when the
+    channel cannot start."""
+    term_size = _term_size(cols, rows)
+    try:
+        process = await conn.create_process(term_type=TERM, term_size=term_size, encoding=None)
+    except (asyncssh.Error, OSError) as error:
+        raise SshError() from error
+    try:
+        yield Shell(process)
+    finally:
+        process.close()
+        with suppress(asyncssh.Error, OSError, TimeoutError):
+            await asyncio.wait_for(process.wait_closed(), CLOSE_TIMEOUT)
 
 
 @dataclass(frozen=True)

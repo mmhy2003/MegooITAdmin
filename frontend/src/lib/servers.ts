@@ -4,7 +4,11 @@ export const DEFAULT_PORT: Record<ServerOs, number> = { linux: 22, windows: 3389
 export const DEFAULT_USERNAME = "megoo";
 export const DEFAULT_INTERVAL = 5;
 export const MAX_TAGS = 20;
-export type ConnectionSettings = { username: string };
+/** An account a terminal may sign in as: a lowercase Linux user name, as the backend checks it. */
+export const TERMINAL_ACCOUNT_PATTERN = /^[a-z_][a-z0-9_.-]{0,31}$/;
+export const MAX_TERMINAL_ACCOUNTS = 8;
+/** The login account the platform uses, and the accounts a terminal may open as (none: terminals are off). */
+export type ConnectionSettings = { username: string; terminal_accounts: string[] };
 export type HostKeyState = "none" | "not_pinned" | "pinned" | "changed";
 /** The key a server presented when it no longer matched the pinned one. */
 export type HostKeyOffer = { fingerprint: string; type: string; at: string };
@@ -98,6 +102,7 @@ export type ServerDraft = {
   role: string;
   tags: string[];
   username: string;
+  terminalAccounts: string[];
 };
 /** The body of POST /api/servers. */
 export type ServerBody = {
@@ -136,6 +141,20 @@ export function addTag(tags: string[], raw: string): string[] {
   return [...tags, tag];
 }
 
+/** The accounts with one more at the end, or why it is refused. */
+export function addTerminalAccount(accounts: string[], raw: string): string[] | string {
+  const account = raw.trim();
+  if (!TERMINAL_ACCOUNT_PATTERN.test(account)) {
+    return "Use a Linux user name: lowercase letters, digits, dots, dashes and underscores, up to 32.";
+  }
+  if (account === "root") return "A terminal may not sign in as root.";
+  if (accounts.includes(account)) return `${account} is listed already.`;
+  if (accounts.length >= MAX_TERMINAL_ACCOUNTS) {
+    return `A server allows up to ${MAX_TERMINAL_ACCOUNTS} terminal accounts.`;
+  }
+  return [...accounts, account];
+}
+
 /** What the dialog starts from: the server, or a new Linux server in the group. */
 export function draftOf(server: Server | null, groupId: string): ServerDraft {
   if (server === null) {
@@ -149,6 +168,7 @@ export function draftOf(server: Server | null, groupId: string): ServerDraft {
       role: "",
       tags: [],
       username: DEFAULT_USERNAME,
+      terminalAccounts: [],
     };
   }
   return {
@@ -161,6 +181,7 @@ export function draftOf(server: Server | null, groupId: string): ServerDraft {
     role: server.role ?? "",
     tags: server.tags,
     username: server.connection_settings.username,
+    terminalAccounts: server.connection_settings.terminal_accounts,
   };
 }
 
@@ -176,7 +197,7 @@ export function bodyOf(draft: ServerDraft): ServerBody {
     metrics_interval_seconds: draft.interval,
     role: role === "" ? null : role,
     tags: [...draft.tags].sort(),
-    connection_settings: { username: draft.username.trim() },
+    connection_settings: { username: draft.username.trim(), terminal_accounts: draft.terminalAccounts },
   };
 }
 
@@ -194,7 +215,11 @@ export function changesOf(server: Server, draft: ServerDraft): Partial<ServerBod
   }
   if (body.role !== server.role) changes.role = body.role;
   if (body.tags.join(" ") !== [...server.tags].sort().join(" ")) changes.tags = body.tags;
-  if (body.connection_settings.username !== server.connection_settings.username) {
+  const settings = server.connection_settings;
+  if (
+    body.connection_settings.username !== settings.username ||
+    body.connection_settings.terminal_accounts.join(" ") !== settings.terminal_accounts.join(" ")
+  ) {
     changes.connection_settings = body.connection_settings;
   }
   return changes;

@@ -6,6 +6,7 @@ import type { ServerGroup } from "@/lib/access";
 import type { AlertRule } from "@/lib/alerts";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { Server } from "@/lib/servers";
+import { DEFAULT_POLICY } from "@/lib/terminal/policy";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
@@ -19,6 +20,7 @@ function group(id: string, name: string): ServerGroup {
     member_count: 1,
     server_count: 1,
     can_manage: true,
+    session_policy: DEFAULT_POLICY,
   };
 }
 

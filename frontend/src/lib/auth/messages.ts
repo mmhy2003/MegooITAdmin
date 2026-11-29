@@ -47,6 +47,9 @@ const MESSAGES: Record<string, string> = {
   too_many_views: "You have 100 saved views, the most allowed. Delete one first.",
   pattern_exists: "This pattern is in the list already.",
   too_many_patterns: "This group has 50 patterns, the most allowed. Remove one first.",
+  no_days: "Pick at least one day.",
+  same_times: "The start and end times must differ.",
+  unknown_time_zone: "That time zone is not known.",
 };
 
 /** The text shown for an `ApiError` detail. */

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addressOf,
   addTag,
+  addTerminalAccount,
   bodyOf,
   CHECK_LABELS,
   changesOf,
@@ -13,7 +14,9 @@ import {
   fingerprintCommand,
   listPath,
   MAX_TAGS,
+  MAX_TERMINAL_ACCOUNTS,
   type Server,
+  TERMINAL_ACCOUNT_PATTERN,
 } from "@/lib/servers";
 
 const SERVER: Server = {
@@ -26,7 +29,7 @@ const SERVER: Server = {
   tags: ["eu-west", "nginx"],
   group_id: "g-staging",
   group_name: "staging",
-  connection_settings: { username: "megoo" },
+  connection_settings: { username: "megoo", terminal_accounts: [] },
   host_key: null,
   created_at: "2026-11-01T00:00:00Z",
   updated_at: "2026-11-01T00:00:00Z",
@@ -94,6 +97,7 @@ describe("draftOf", () => {
       role: "",
       tags: [],
       username: "megoo",
+      terminalAccounts: [],
     });
   });
 
@@ -108,7 +112,13 @@ describe("draftOf", () => {
       role: "",
       tags: ["eu-west", "nginx"],
       username: "megoo",
+      terminalAccounts: [],
     });
+  });
+
+  it("copies the terminal accounts in their order", () => {
+    const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: ["ops", "deploy"] } };
+    expect(draftOf(server, "g").terminalAccounts).toEqual(["ops", "deploy"]);
   });
 });
 
@@ -125,6 +135,7 @@ describe("bodyOf", () => {
         role: "  ",
         tags: ["web", "db"],
         username: " admin ",
+        terminalAccounts: ["ops", "deploy"],
       }),
     ).toEqual({
       name: "web-01",
@@ -135,8 +146,13 @@ describe("bodyOf", () => {
       metrics_interval_seconds: 7,
       role: null,
       tags: ["db", "web"],
-      connection_settings: { username: "admin" },
+      connection_settings: { username: "admin", terminal_accounts: ["ops", "deploy"] },
     });
+  });
+
+  it("round-trips a server's connection settings", () => {
+    const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: ["ops", "deploy"] } };
+    expect(bodyOf(draftOf(server, "g")).connection_settings).toEqual(server.connection_settings);
   });
 
   it("keeps a role", () => {
@@ -168,8 +184,49 @@ describe("changesOf", () => {
     expect(changesOf(SERVER, { ...draftOf(SERVER, "g"), role: "", tags: ["db"], username: "root" })).toEqual({
       role: null,
       tags: ["db"],
-      connection_settings: { username: "root" },
+      connection_settings: { username: "root", terminal_accounts: [] },
     });
+  });
+
+  it("holds both connection settings after the accounts changed", () => {
+    expect(changesOf(SERVER, { ...draftOf(SERVER, "g"), terminalAccounts: ["ops"] })).toEqual({
+      connection_settings: { username: "megoo", terminal_accounts: ["ops"] },
+    });
+  });
+
+  it("compares the accounts in order", () => {
+    const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: ["ops", "deploy"] } };
+    expect(changesOf(server, draftOf(server, "g"))).toEqual({});
+    expect(changesOf(server, { ...draftOf(server, "g"), terminalAccounts: ["deploy", "ops"] })).toEqual({
+      connection_settings: { username: "megoo", terminal_accounts: ["deploy", "ops"] },
+    });
+  });
+});
+
+describe("addTerminalAccount", () => {
+  it("adds a trimmed account at the end", () => {
+    expect(addTerminalAccount(["ops"], " deploy ")).toEqual(["ops", "deploy"]);
+  });
+
+  it("refuses an invalid name, root, a duplicate and one too many", () => {
+    expect(addTerminalAccount([], "Ops")).toBe(
+      "Use a Linux user name: lowercase letters, digits, dots, dashes and underscores, up to 32.",
+    );
+    expect(addTerminalAccount([], "root")).toBe("A terminal may not sign in as root.");
+    expect(addTerminalAccount(["ops"], "ops")).toBe("ops is listed already.");
+    const full = Array.from({ length: MAX_TERMINAL_ACCOUNTS }, (_, i) => `u${i}`);
+    expect(addTerminalAccount(full, "ops")).toBe("A server allows up to 8 terminal accounts.");
+  });
+});
+
+describe("terminal account limits", () => {
+  it("mirror the backend", () => {
+    expect(MAX_TERMINAL_ACCOUNTS).toBe(8);
+    expect(TERMINAL_ACCOUNT_PATTERN.test("ops")).toBe(true);
+    expect(TERMINAL_ACCOUNT_PATTERN.test("_svc.1-a")).toBe(true);
+    expect(TERMINAL_ACCOUNT_PATTERN.test("Ops")).toBe(false);
+    expect(TERMINAL_ACCOUNT_PATTERN.test("1ops")).toBe(false);
+    expect(TERMINAL_ACCOUNT_PATTERN.test("a".repeat(33))).toBe(false);
   });
 });
 

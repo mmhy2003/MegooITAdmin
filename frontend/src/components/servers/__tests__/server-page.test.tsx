@@ -4,11 +4,13 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatTime } from "@/components/profile/profile-page";
 import { ServerPage } from "@/components/servers/server-page";
+import { TerminalProvider } from "@/components/terminal/terminal-provider";
 import { useRefresh } from "@/hooks/use-refresh";
 import type { Alert } from "@/lib/alerts";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { ChecksResponse, Container } from "@/lib/checks";
 import type { ConnectionTestResult, Server } from "@/lib/servers";
+import { stubFactory } from "@/lib/terminal/__tests__/stub-terminal";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
@@ -44,7 +46,7 @@ const DB: Server = {
   tags: ["db", "web"],
   group_id: "g-staging",
   group_name: "staging",
-  connection_settings: { username: "deploy" },
+  connection_settings: { username: "deploy", terminal_accounts: [] },
   host_key: null,
   created_at: "2026-11-01T08:00:00Z",
   updated_at: "2026-11-02T09:30:00Z",
@@ -239,6 +241,7 @@ function mockApi(
       return test;
     }
     if (path === "/servers/s-1/host-key/fetch") return new Promise(() => {});
+    if (path === "/servers/s-1/terminal-access") return new Promise(() => {});
     if (path === "/ssh/public-key") return { public_key: "ssh-ed25519 AAAAplatform megooitadmin" };
     if (path === "/server-groups") return [];
     if (path === "/server-tags") return [];
@@ -945,5 +948,61 @@ describe("ServerPage", () => {
 
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Services" })).toBeInTheDocument();
+  });
+
+  describe("Connect", () => {
+    const READY: Server = { ...PINNED, connection_settings: { username: "deploy", terminal_accounts: ["ops"] } };
+    const OFF = "Terminals are off for this server. Add a terminal account in Edit to turn them on.";
+
+    function renderPage() {
+      return render(
+        <TerminalProvider createTerminal={stubFactory().factory}>
+          <ServerPage serverId="s-1" />
+        </TerminalProvider>,
+      );
+    }
+
+    it("opens the Connect dialog on a pinned server with terminal accounts", async () => {
+      const user = userEvent.setup();
+      mockApi(READY);
+      renderPage();
+
+      await user.click(await screen.findByRole("button", { name: "Connect" }));
+      expect(screen.getByRole("dialog", { name: "Connect to db-01" })).toBeInTheDocument();
+      expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/servers/s-1/terminal-access");
+      expect(screen.queryByText(OFF)).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ["someone without Connect SSH", { ...READY, can_connect: false }],
+      ["a key not pinned yet", { ...READY, host_key_state: "not_pinned" as const }],
+      ["a changed key", { ...READY, host_key_state: "changed" as const }],
+      ["no terminal accounts", PINNED],
+      ["a Windows server", { ...READY, os: "windows" as const, host_key_state: "none" as const }],
+    ])("offers no Connect for %s", async (_name, server) => {
+      mockApi(server);
+      renderPage();
+
+      await screen.findByRole("heading", { name: "db-01", level: 2 });
+      expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
+    });
+
+    it("tells a manager that terminals are off until an account is added", async () => {
+      mockApi(PINNED);
+      renderPage();
+
+      expect(await screen.findByText(OFF)).toBeInTheDocument();
+    });
+
+    it.each([
+      ["someone who does not manage the server", { ...PINNED, can_manage: false }],
+      ["a Windows server", { ...PINNED, os: "windows" as const, host_key_state: "none" as const }],
+    ])("shows no note on terminals to %s", async (_name, server) => {
+      mockApi(server);
+      renderPage();
+
+      await screen.findByRole("heading", { name: "db-01", level: 2 });
+      expect(screen.queryByText(OFF)).not.toBeInTheDocument();
+    });
   });
 });

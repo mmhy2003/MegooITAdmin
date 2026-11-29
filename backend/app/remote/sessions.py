@@ -1,0 +1,170 @@
+"""The rows of terminal sessions and their audit events. A row is inserted with its remote_session.opened event, and
+closed with its remote_session.closed event, each in one transaction, so no session goes unrecorded. Rows a stopped
+backend left open are closed at start-up."""
+
+from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
+
+from sqlalchemy import func, select, update
+
+from app.audit import Actor, Event, Result, Source, Target, record
+from app.auth.models import User
+from app.auth.service import actor_of
+from app.core.db import SessionLocal
+from app.inventory.models import Server
+from app.remote.actions import REMOTE_SESSION_CLOSED, REMOTE_SESSION_OPENED
+from app.remote.models import RemoteSession
+
+MAX_OPEN = 10
+SYSTEM = Actor.system("backend")
+PROTOCOL = "ssh"
+BACKEND_RESTARTED = "backend_restarted"
+
+
+@dataclass(frozen=True)
+class Opened:
+    """An open session, as its close needs it: the server's name and group are those at open."""
+
+    id: UUID
+    server_id: UUID | None
+    server_name: str
+    group_id: UUID
+    started_at: datetime
+
+
+def _detail(server: Server, account: str) -> dict:
+    return {"account": account, "address": server.address, "port": server.port, "protocol": PROTOCOL}
+
+
+def _target(server_id: UUID | None, server_name: str) -> Target:
+    return Target(type="server", id=None if server_id is None else str(server_id), name=server_name)
+
+
+def attempt_event(
+    server: Server, user: User, *, account: str, reason: str | None, source: Source | None, refusal: str
+) -> Event:
+    """The remote_session.opened failure of an attempt that opened no shell; the caller records it alone."""
+    return Event(
+        action=REMOTE_SESSION_OPENED,
+        actor=actor_of(user),
+        result=Result.FAILURE,
+        target=_target(server.id, server.name),
+        context={"server_group_id": str(server.server_group_id)},
+        source=source,
+        reason=reason,
+        result_detail={"reason": refusal} | _detail(server, account),
+    )
+
+
+async def open_count(user_id: UUID) -> int:
+    """The person's sessions still open, counted against MAX_OPEN."""
+    async with SessionLocal() as db:
+        query = select(func.count()).where(RemoteSession.user_id == user_id, RemoteSession.ended_at.is_(None))
+        return await db.scalar(query)
+
+
+async def open_session(
+    server: Server, user: User, *, account: str, reason: str | None, source: Source | None
+) -> Opened:
+    """Inserts the row of a shell that opened and records remote_session.opened, in one transaction."""
+    async with SessionLocal() as db:
+        row = RemoteSession(
+            user_id=user.id,
+            server_id=server.id,
+            server_name=server.name,
+            server_group_id=server.server_group_id,
+            account=account,
+            reason=reason,
+            source_ip=source.ip if source else None,
+        )
+        db.add(row)
+        await db.flush()
+        await db.refresh(row)
+        event = Event(
+            action=REMOTE_SESSION_OPENED,
+            actor=actor_of(user),
+            target=_target(server.id, server.name),
+            context={"server_group_id": str(server.server_group_id), "remote_session": str(row.id)},
+            source=source,
+            reason=reason,
+            result_detail=_detail(server, account),
+        )
+        # record() last: it holds the audit chain lock until the commit.
+        await record(db, event)
+        await db.commit()
+        return Opened(row.id, server.id, server.name, server.server_group_id, row.started_at)
+
+
+def _closed_event(
+    opened: Opened, *, end_reason: str, exit_status: int | None, seconds: int, actor: Actor, source: Source | None
+) -> Event:
+    return Event(
+        action=REMOTE_SESSION_CLOSED,
+        actor=actor,
+        target=_target(opened.server_id, opened.server_name),
+        context={"server_group_id": str(opened.group_id), "remote_session": str(opened.id)},
+        source=source,
+        result_detail={"reason": end_reason, "duration_seconds": seconds, "exit_status": exit_status},
+    )
+
+
+def _seconds(started_at: datetime, ended_at: datetime) -> int:
+    return int((ended_at - started_at).total_seconds())
+
+
+async def close_session(
+    opened: Opened, *, end_reason: str, exit_status: int | None, actor: Actor, source: Source | None
+) -> int:
+    """Closes the row and records remote_session.closed, in one transaction. Returns how long it was open, in whole
+    seconds. A row closed already records nothing and returns 0."""
+    async with SessionLocal() as db:
+        closed = (
+            await db.execute(
+                update(RemoteSession)
+                .where(RemoteSession.id == opened.id, RemoteSession.ended_at.is_(None))
+                .values(ended_at=func.now(), end_reason=end_reason, exit_status=exit_status)
+                .returning(RemoteSession.started_at, RemoteSession.ended_at)
+            )
+        ).first()
+        if closed is None:
+            return 0
+        seconds = _seconds(closed.started_at, closed.ended_at)
+        event = _closed_event(
+            opened, end_reason=end_reason, exit_status=exit_status, seconds=seconds, actor=actor, source=source
+        )
+        # record() last: it holds the audit chain lock until the commit.
+        await record(db, event)
+        await db.commit()
+        return seconds
+
+
+async def close_stale() -> int:
+    """Closes every row still open, as a backend that starts holds no shell, with backend_restarted by SYSTEM.
+    Returns how many it closed."""
+    async with SessionLocal() as db:
+        rows = (
+            await db.execute(
+                update(RemoteSession)
+                .where(RemoteSession.ended_at.is_(None))
+                .values(ended_at=func.now(), end_reason=BACKEND_RESTARTED)
+                .returning(
+                    RemoteSession.id,
+                    RemoteSession.server_id,
+                    RemoteSession.server_name,
+                    RemoteSession.server_group_id,
+                    RemoteSession.started_at,
+                    RemoteSession.ended_at,
+                )
+            )
+        ).all()
+        for row in rows:
+            opened = Opened(row.id, row.server_id, row.server_name, row.server_group_id, row.started_at)
+            seconds = _seconds(row.started_at, row.ended_at)
+            event = _closed_event(
+                opened, end_reason=BACKEND_RESTARTED, exit_status=None, seconds=seconds, actor=SYSTEM, source=None
+            )
+            # record() last: it holds the audit chain lock until the commit.
+            await record(db, event)
+        await db.commit()
+        return len(rows)

@@ -114,3 +114,24 @@ def test_hidden_hides_a_tool(fake_server):
     with fake_server.hidden("/usr/local/bin/journalctl"):
         assert fake_server.exec(*probe, user="megoo").returncode != 0
     assert fake_server.exec(*probe, user="megoo").returncode == 0
+
+
+def test_ops_holds_the_platform_key(fake_server):
+    result = fake_server.exec("cat", "/home/ops/.ssh/authorized_keys")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split()[:2] == public_key().split()[:2]
+
+
+def test_ops_is_a_plain_account_without_sudo(fake_server):
+    uid = fake_server.exec("id", "-u", "ops")
+    assert uid.returncode == 0, uid.stderr
+    assert uid.stdout.strip() != "0"
+    assert fake_server.exec("sudo", "-n", "true", user="ops").returncode != 0
+    groups = set(fake_server.exec("id", "-Gn", "ops").stdout.split())
+    assert not groups & {"docker", "adm", "systemd-journal"}
+
+
+async def test_ops_signs_in_with_bash(fake_server):
+    async with connect(fake_server.host, fake_server.port, "ops", fake_server.host_key()) as conn:
+        result = await conn.run("echo $SHELL")
+    assert result.stdout.strip() == "/bin/bash"

@@ -128,6 +128,19 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   go on every server.
 - Windows servers connect from Phase 2.
 
+### Browser terminal
+
+- People with Connect SSH in a server's group press Connect on the server page and pick one of its terminal
+  accounts. The platform signs in with its own key: no credential reaches the browser. Terminals are off until the
+  Owner or an Admin adds accounts (Edit → Terminal accounts). See
+  [Terminal accounts](docs/server-setup.md#terminal-accounts).
+- Open terminals show as tabs on the Sessions page and stay open while moving between pages. A reload or a lost
+  connection ends the shell; Reconnect opens a new one.
+- The Owner sets each group's Remote access (Settings → Server groups): a required reason, an authenticator code
+  (fresh 10 minutes per browser), allowed hours for new sessions and the idle timeout (15 minutes by default). It
+  binds everyone, the Owner too. Each session's open and close is in the audit log with the reason, the address
+  and the duration.
+
 ### Dashboard
 
 - The Dashboard lists every server the person sees, as cards or a table (Cards/Table switch; `?view=table` keeps

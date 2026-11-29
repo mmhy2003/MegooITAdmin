@@ -56,6 +56,43 @@ async def test_changing_fields_records_server_changed(api, clock):
     }
 
 
+TERMINAL_ACCOUNTS = {"connection_settings": {"username": "megoo", "terminal_accounts": ["ops"]}}
+
+
+async def test_the_owner_sets_the_terminal_accounts(api, clock):
+    staging = await make_group("staging")
+    server = await make_server(staging.id, "db-01")
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        response = await owner.patch(f"/api/servers/{server.id}", json=TERMINAL_ACCOUNTS)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["connection_settings"] == {"username": "megoo", "terminal_accounts": ["ops"]}
+    assert (await stored(server.id)).connection_settings["terminal_accounts"] == ["ops"]
+    (changed,) = await edit_events()
+    assert changed.action == "server.changed"
+    assert list(changed.change) == ["connection_settings"]
+    assert changed.change["connection_settings"]["after"]["terminal_accounts"] == ["ops"]
+
+
+async def test_an_admin_of_the_group_sets_the_terminal_accounts_and_an_operator_cannot(api, clock):
+    staging = await make_group("staging")
+    server = await make_server(staging.id, "db-01")
+    async with (
+        signed_in(api, clock, ADMIN) as (ada, admin),
+        signed_in(api, clock, OPERATOR) as (otto, operator),
+    ):
+        await add_grant(ada.id, staging.id, "admin")
+        await add_grant(otto.id, staging.id, "operator")
+        refused = await operator.patch(f"/api/servers/{server.id}", json=TERMINAL_ACCOUNTS)
+        assert (refused.status_code, refused.json()) == (403, {"detail": "forbidden"})
+        assert await edit_events() == []
+
+        response = await admin.patch(f"/api/servers/{server.id}", json=TERMINAL_ACCOUNTS)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["connection_settings"]["terminal_accounts"] == ["ops"]
+
+
 async def test_an_address_edit_keeps_the_pin_and_drops_an_unpinned_candidate(api, clock):
     staging = await make_group("staging")
     candidate = await make_server(staging.id, "db-01")
@@ -135,6 +172,8 @@ async def test_one_save_with_fields_group_and_tags_records_three_events_in_order
         {"address": "DB-01.EXAMPLE.COM"},
         {"role": ""},
         {"connection_settings": {"username": "megoo"}},
+        # A row stored before terminal accounts existed has none.
+        {"connection_settings": {"username": "megoo", "terminal_accounts": []}},
     ],
 )
 async def test_a_save_that_changes_nothing_answers_409_no_change(api, clock, patch):

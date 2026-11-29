@@ -2,7 +2,7 @@ PasswordAuthentication no
 KbdInteractiveAuthentication no
 PubkeyAuthentication yes
 PermitRootLogin prohibit-password
-AllowUsers megoo megoo-nologs megoo-nosudo megoo-wide megoo-docker megoo-root
+AllowUsers megoo megoo-nologs megoo-nosudo megoo-wide megoo-docker megoo-root ops
 LogLevel INFO
 # The stack test points 13 servers at this one sshd, and the collector signs them in at once: the default 10:30:100
 # starts dropping unauthenticated connections at 10.

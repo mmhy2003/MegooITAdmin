@@ -4,6 +4,7 @@ import { usePathname } from "next/navigation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { mockMatchMedia } from "@/__tests__/helpers/match-media";
 import { AppShell } from "@/components/shell/app-shell";
+import { useTerminals } from "@/components/terminal/terminal-provider";
 import { apiFetch } from "@/lib/api";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
@@ -57,5 +58,13 @@ describe("AppShell", () => {
     expect(mains).toHaveLength(1);
     expect(mains[0]).toHaveAttribute("id", "main");
     expect(mains[0]).toHaveTextContent("content");
+  });
+
+  it("gives its pages the terminals", () => {
+    function Terminals() {
+      return <p>{useTerminals().sessions.length} terminals</p>;
+    }
+    render(<AppShell user={owner} defaultOpen><Terminals /></AppShell>);
+    expect(screen.getByRole("main")).toHaveTextContent("0 terminals");
   });
 });

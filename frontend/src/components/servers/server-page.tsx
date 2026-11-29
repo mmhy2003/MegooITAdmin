@@ -1,6 +1,6 @@
 "use client";
 
-import { Pencil, PlugZap, Trash2 } from "lucide-react";
+import { Pencil, PlugZap, SquareTerminal, Trash2 } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -25,6 +25,7 @@ import { PlatformAccessCard } from "@/components/servers/platform-access-card";
 import { RemoveServerDialog } from "@/components/servers/remove-server-dialog";
 import { ReviewHostKeyDialog } from "@/components/servers/review-host-key-dialog";
 import { ServerDialog } from "@/components/servers/server-dialog";
+import { ConnectDialog } from "@/components/terminal/connect-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -95,6 +96,7 @@ export function ServerPage({ serverId }: { serverId: string }) {
   const [pinning, setPinning] = useState(false);
   const [reviewing, setReviewing] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [result, setResult] = useState<ConnectionTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   // Each foreground read takes a number; an answer is applied only while its read is still the latest.
@@ -167,7 +169,7 @@ export function ServerPage({ serverId }: { serverId: string }) {
     );
   }, [serverId, readFacts]);
 
-  useRefresh(refresh, !editing && !removing && !pinning && !reviewing && !testing);
+  useRefresh(refresh, !editing && !removing && !pinning && !reviewing && !testing && !connecting);
 
   function edit() {
     Promise.all([apiFetch<ServerGroup[]>("/server-groups"), apiFetch<string[]>("/server-tags")]).then(
@@ -220,6 +222,9 @@ export function ServerPage({ serverId }: { serverId: string }) {
   // A Windows server has only Overview, whatever the address asks for.
   const tabs: readonly Tab[] = server?.can_view_logs ? [...LINUX_TABS, "logs"] : LINUX_TABS;
   const tab: Tab = (linux && tabs.find((name) => name === wanted)) || "overview";
+  const accounts = server?.connection_settings.terminal_accounts ?? [];
+  // A terminal opens only with Connect SSH, a pinned key and at least one terminal account.
+  const connectable = server?.can_connect === true && server.host_key_state === "pinned" && accounts.length > 0;
   const firing = linux && facts ? facts.alerts.filter((alert) => alert.state === "firing") : [];
 
   if (missing) {
@@ -253,6 +258,12 @@ export function ServerPage({ serverId }: { serverId: string }) {
               <Badge variant="outline">{server.group_name}</Badge>
             </div>
             <div className="flex flex-wrap gap-2">
+              {connectable && (
+                <Button onClick={() => setConnecting(true)}>
+                  <SquareTerminal aria-hidden />
+                  Connect
+                </Button>
+              )}
               {server.can_connect && server.host_key_state !== "none" && (
                 <Button
                   variant="outline"
@@ -277,6 +288,11 @@ export function ServerPage({ serverId }: { serverId: string }) {
               )}
             </div>
           </div>
+          {linux && server.can_manage && accounts.length === 0 && (
+            <Alert role="status">
+              Terminals are off for this server. Add a terminal account in Edit to turn them on.
+            </Alert>
+          )}
           {result && <ConnectionResult result={result} />}
           {testError && <Alert variant="destructive">{testError}</Alert>}
           {server.host_key_state === "not_pinned" && (
@@ -511,6 +527,7 @@ export function ServerPage({ serverId }: { serverId: string }) {
             onPinned={keyChanged}
             onStale={() => void reload()}
           />
+          {connectable && <ConnectDialog server={server} open={connecting} onOpenChange={setConnecting} />}
           <ReviewHostKeyDialog
             server={server}
             open={reviewing}

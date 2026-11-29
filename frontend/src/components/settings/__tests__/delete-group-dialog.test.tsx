@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DeleteGroupDialog } from "@/components/settings/delete-group-dialog";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { ServerGroup } from "@/lib/access";
+import { DEFAULT_POLICY } from "@/lib/terminal/policy";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
@@ -16,6 +17,7 @@ const STAGING: ServerGroup = {
   member_count: 2,
   server_count: 0,
   can_manage: true,
+  session_policy: DEFAULT_POLICY,
 };
 
 beforeEach(() => {

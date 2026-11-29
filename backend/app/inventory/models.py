@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKeyConstraint,
@@ -14,6 +15,7 @@ from sqlalchemy import (
     SmallInteger,
     Text,
     Uuid,
+    false,
     func,
     text,
 )
@@ -29,11 +31,19 @@ class ServerGroup(Base):
         PrimaryKeyConstraint("id", name="server_groups_pkey"),
         # Names are unique without regard to case.
         Index("server_groups_name_key", text("lower(name)"), unique=True),
+        CheckConstraint("session_idle_minutes BETWEEN 1 AND 240", name="server_groups_session_idle_minutes_check"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(Text)
     description: Mapped[str | None] = mapped_column(Text)
+    # The remote access policy: it binds everyone who opens a terminal on the group's servers, the Owner too.
+    session_require_reason: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    session_require_second_factor: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    # The hours new sessions may open in ({"days", "from", "to", "time_zone"}), or None for any time.
+    session_hours: Mapped[dict | None] = mapped_column(JSONB)
+    # Minutes without input after which a session is closed, 1 to 240.
+    session_idle_minutes: Mapped[int] = mapped_column(SmallInteger, server_default=text("15"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

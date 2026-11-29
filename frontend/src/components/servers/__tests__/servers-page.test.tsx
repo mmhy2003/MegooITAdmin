@@ -7,6 +7,7 @@ import { useRefresh } from "@/hooks/use-refresh";
 import type { ServerGroup } from "@/lib/access";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { Server } from "@/lib/servers";
+import { DEFAULT_POLICY } from "@/lib/terminal/policy";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
@@ -21,6 +22,7 @@ function group(id: string, name: string, canManage: boolean): ServerGroup {
     member_count: 1,
     server_count: 1,
     can_manage: canManage,
+    session_policy: DEFAULT_POLICY,
   };
 }
 
@@ -38,7 +40,7 @@ function server(id: string, name: string, g: ServerGroup, extra: Partial<Server>
     tags: [],
     group_id: g.id,
     group_name: g.name,
-    connection_settings: { username: "megoo" },
+    connection_settings: { username: "megoo", terminal_accounts: [] },
     host_key: null,
     created_at: "2026-11-01T00:00:00Z",
     updated_at: "2026-11-01T00:00:00Z",

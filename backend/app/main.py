@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
@@ -21,7 +22,12 @@ from app.metrics.socket import router as metrics_socket_router
 from app.notify.router import channels_router as notification_channels_router
 from app.notify.router import email_router as notification_email_router
 from app.notify.sender import Sender
+from app.remote.router import router as remote_router
+from app.remote.sessions import close_stale
+from app.remote.terminal import router as terminal_router
 from app.users.router import router as users_router
+
+logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -36,6 +42,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        # A backend that starts holds no shell: the terminal sessions it left open are closed and recorded first.
+        try:
+            await close_stale()
+        except Exception:
+            logger.exception("Could not close the stale terminal sessions")
         # The sender delivers the events the collector queues. The tests switch it off (NOTIFICATION_SENDER=false).
         task = None
         if settings.notification_sender:
@@ -82,6 +93,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(server_alerts_router)
     api.include_router(notification_email_router)
     api.include_router(notification_channels_router)
+    api.include_router(remote_router)
+    api.include_router(terminal_router)
     app.include_router(api)
     return app
 

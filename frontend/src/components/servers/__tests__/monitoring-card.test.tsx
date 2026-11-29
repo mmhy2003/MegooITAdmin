@@ -17,7 +17,7 @@ const LINUX: Server = {
   tags: [],
   group_id: "g-staging",
   group_name: "staging",
-  connection_settings: { username: "deploy" },
+  connection_settings: { username: "deploy", terminal_accounts: [] },
   host_key: null,
   created_at: "2026-11-01T08:00:00Z",
   updated_at: "2026-11-02T09:30:00Z",

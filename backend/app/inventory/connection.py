@@ -211,10 +211,15 @@ async def _flag_changed(server: Server, presented: str | None, *, actor: Actor, 
 
 @asynccontextmanager
 async def open_connection(
-    server: Server, *, actor: Actor, source: Source | None
+    server: Server,
+    *,
+    actor: Actor,
+    source: Source | None,
+    username: str | None = None,
+    keepalive: float | None = None,
 ) -> AsyncIterator[client.Connection]:
-    """The door to a server for every feature: signs in with the platform's key, only with the pinned host key.
-    Refuses a non-Linux server, one without a pinned key and one that is flagged (ConnectionRefused). When the
+    """The door to a server for every feature: signs in with the platform's key, only with the pinned host key, as
+    `username` or else the server's account, with client.connect's `keepalive`. Refuses a non-Linux server, one without a pinned key and one that is flagged (ConnectionRefused). When the
     server presents another key, it flags the server and re-raises client.HostKeyChanged."""
     if server.os != "linux":
         raise ConnectionRefused("not_an_ssh_server")
@@ -222,9 +227,9 @@ async def open_connection(
         raise ConnectionRefused("host_key_not_pinned")
     if server.host_key_changed_at is not None:
         raise ConnectionRefused("host_key_changed")
-    username = server.connection_settings["username"]
+    username = username or server.connection_settings["username"]
     try:
-        async with client.connect(server.address, server.port, username, server.host_key) as conn:
+        async with client.connect(server.address, server.port, username, server.host_key, keepalive=keepalive) as conn:
             yield conn
     except client.HostKeyChanged as changed:
         await _flag_changed(server, changed.presented, actor=actor, source=source)

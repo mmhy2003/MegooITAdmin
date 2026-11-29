@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GroupsPage } from "@/components/settings/groups-page";
 import { apiFetch } from "@/lib/api";
 import { type ServerGroup, switchesFor, type UserRow } from "@/lib/access";
+import { DEFAULT_POLICY } from "@/lib/terminal/policy";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
@@ -16,6 +17,12 @@ const PRODUCTION: ServerGroup = {
   member_count: 0,
   server_count: 5,
   can_manage: true,
+  session_policy: {
+    require_reason: true,
+    require_second_factor: true,
+    hours: { days: [1, 2, 3, 4, 5], from: "08:00", to: "18:00", time_zone: "Africa/Cairo" },
+    idle_minutes: 15,
+  },
 };
 const STAGING: ServerGroup = {
   id: "g-staging",
@@ -25,6 +32,7 @@ const STAGING: ServerGroup = {
   member_count: 2,
   server_count: 0,
   can_manage: true,
+  session_policy: DEFAULT_POLICY,
 };
 
 function person(id: string, name: string, groups: string[]): UserRow {
@@ -72,7 +80,7 @@ describe("GroupsPage", () => {
 
     expect(await screen.findByRole("heading", { name: "Server groups" })).toBeInTheDocument();
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
-    expect(headers.slice(0, 4)).toEqual(["Name", "Description", "People", "Servers"]);
+    expect(headers.slice(0, 5)).toEqual(["Name", "Description", "People", "Servers", "Remote access"]);
     const staging = within(await screen.findByRole("row", { name: /staging/ }));
     expect(staging.getAllByRole("cell").map((c) => c.textContent).slice(2, 4)).toEqual(["2", "0"]);
     expect(staging.getByRole("button", { name: "Edit staging" })).toBeInTheDocument();
@@ -80,6 +88,45 @@ describe("GroupsPage", () => {
     const production = within(screen.getByRole("row", { name: /production/ }));
     expect(production.getByText("Live servers")).toBeInTheDocument();
     expect(production.getAllByRole("cell").map((c) => c.textContent).slice(2, 4)).toEqual(["0", "5"]);
+  });
+
+  it("sums up each group's remote access policy", async () => {
+    const idle = { ...STAGING, id: "g-lab", name: "lab", session_policy: { ...DEFAULT_POLICY, idle_minutes: 30 } };
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === "/server-groups") return [PRODUCTION, STAGING, idle];
+      if (path === "/users") return USERS;
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<GroupsPage />);
+
+    const cell = async (name: RegExp) => within(await screen.findByRole("row", { name })).getAllByRole("cell")[4];
+    expect(await cell(/production/)).toHaveTextContent("Reason · Code · Mon–Fri 08:00–18:00 · idle 15 min");
+    expect(await cell(/staging/)).toHaveTextContent(/^None$/);
+    expect(await cell(/lab/)).toHaveTextContent(/^idle 30 min$/);
+  });
+
+  it("sets a group's remote access from its button and puts the saved group in its row", async () => {
+    const saved = { ...STAGING, session_policy: { ...DEFAULT_POLICY, require_reason: true } };
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (path === "/server-groups/g-staging/session-policy" && init?.method === "PUT") return saved;
+      if (path === "/server-groups") return [PRODUCTION, STAGING];
+      if (path === "/users") return USERS;
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<GroupsPage />);
+    const user = userEvent.setup();
+
+    const production = within(await screen.findByRole("row", { name: /production/ }));
+    expect(production.getByRole("button", { name: "Remote access of production" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remote access of staging" }));
+    expect(screen.getByRole("heading", { name: "Remote access of staging" })).toBeInTheDocument();
+    await user.click(screen.getByRole("switch", { name: "Require a reason" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    const staging = within(screen.getByRole("row", { name: /staging/ }));
+    expect(staging.getAllByRole("cell")[4]).toHaveTextContent("Reason · idle 15 min");
+    expect(listCalls()).toBe(1);
   });
 
   it("creates a group from New group and reloads", async () => {

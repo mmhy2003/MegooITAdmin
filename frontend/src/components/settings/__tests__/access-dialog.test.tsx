@@ -4,13 +4,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AccessDialog } from "@/components/settings/access-dialog";
 import { ApiError, apiFetch } from "@/lib/api";
 import { type ServerGroup, switchesFor, type UserRow } from "@/lib/access";
+import { DEFAULT_POLICY } from "@/lib/terminal/policy";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
 
 const GROUPS: ServerGroup[] = [
-  { id: "g-production", name: "production", description: null, created_at: "2026-11-01T00:00:00Z", member_count: 0, server_count: 0, can_manage: true },
-  { id: "g-staging", name: "staging", description: null, created_at: "2026-11-01T00:00:00Z", member_count: 1, server_count: 0, can_manage: true },
+  { id: "g-production", name: "production", description: null, created_at: "2026-11-01T00:00:00Z", member_count: 0, server_count: 0, can_manage: true, session_policy: DEFAULT_POLICY },
+  { id: "g-staging", name: "staging", description: null, created_at: "2026-11-01T00:00:00Z", member_count: 1, server_count: 0, can_manage: true, session_policy: DEFAULT_POLICY },
 ];
 
 const ADA: UserRow = {

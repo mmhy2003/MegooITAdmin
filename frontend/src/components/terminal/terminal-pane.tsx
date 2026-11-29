@@ -1,0 +1,136 @@
+"use client";
+
+import "@xterm/xterm/css/xterm.css";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useTerminalStore } from "@/components/terminal/terminal-provider";
+import { Button } from "@/components/ui/button";
+import { countdown, idleLeft, WARN_BEFORE_IDLE } from "@/lib/terminal/policy";
+import { endedText, failedText, refusedText } from "@/lib/terminal/protocol";
+import type { SessionSnapshot } from "@/lib/terminal/session";
+
+/** The time, re-read every second while `ticking`. */
+function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!ticking) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [ticking]);
+  return now;
+}
+
+/**
+ * One terminal of the Sessions page: the info bar, the idle warning, the terminal itself and, once it is not
+ * connected, what happened. The terminal is attached while the pane is shown and detached, not disposed, when it goes.
+ */
+export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
+  const store = useTerminalStore();
+  const ref = useRef<HTMLDivElement>(null);
+  const { id, info, state } = snapshot;
+  const connected = state === "connected";
+  const now = useNow(connected);
+
+  useEffect(() => {
+    const session = store.session(id);
+    const el = ref.current;
+    if (session === undefined || el === null) return;
+    session.attach(el);
+    session.focus();
+    const observer = new ResizeObserver(() => session.fit());
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      session.detach();
+    };
+  }, [store, id]);
+
+  const left =
+    connected && snapshot.lastInputAt !== null && snapshot.idleSeconds !== null
+      ? idleLeft(snapshot.lastInputAt, snapshot.idleSeconds, now)
+      : null;
+  const openFor = snapshot.openedAt === null ? 0 : Math.max(0, Math.floor((now - snapshot.openedAt) / 1000));
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <section aria-label="Session" className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border bg-card px-4 py-2 text-sm">
+        <dl className="flex min-w-0 flex-1 flex-wrap gap-x-6 gap-y-1">
+          <Item term="Server">{info.serverName}</Item>
+          <Item term="Account" mono>{info.account}</Item>
+          <Item term="Reason">{info.reason ?? "None given"}</Item>
+          {connected && (
+            <div className="flex gap-1.5">
+              <dt className="sr-only">Time open</dt>
+              <dd className="tabular-nums text-muted-foreground">{`Open ${countdown(openFor)}`}</dd>
+            </div>
+          )}
+        </dl>
+        {connected && (
+          <Button variant="outline" size="sm" onClick={() => store.session(id)?.disconnect()}>
+            Disconnect
+          </Button>
+        )}
+      </section>
+      {left !== null && left <= WARN_BEFORE_IDLE && (
+        <p role="status" className="rounded-lg border border-amber px-4 py-2 text-sm">
+          {`Ends in ${countdown(left)} without typing.`}
+        </p>
+      )}
+      <div className="relative min-h-80 flex-1 overflow-hidden rounded-lg border bg-background p-2">
+        <div ref={ref} data-testid="terminal" className="h-full w-full" />
+        <Overlay snapshot={snapshot} />
+      </div>
+    </div>
+  );
+}
+
+function Item({ term, mono = false, children }: { term: string; mono?: boolean; children: string }) {
+  return (
+    <div className="flex min-w-0 gap-1.5">
+      <dt className="text-muted-foreground">{term}</dt>
+      <dd className={mono ? "truncate font-mono" : "truncate"}>{children}</dd>
+    </div>
+  );
+}
+
+/** Over the terminal: connecting, or why the terminal is no longer connected, with what can be done. */
+function Overlay({ snapshot }: { snapshot: SessionSnapshot }) {
+  const store = useTerminalStore();
+  const titleId = useId();
+  const { id, info, state, detail } = snapshot;
+  if (state === "connected") return null;
+  if (state === "connecting") {
+    return (
+      <Cover>
+        <p className="text-muted-foreground">{`Connecting to ${info.serverName} as ${info.account}…`}</p>
+      </Cover>
+    );
+  }
+  const ended = state === "ended";
+  const text = ended ? endedText(detail ?? "") : state === "refused" ? refusedText(detail ?? "") : failedText(detail ?? "");
+  return (
+    <Cover>
+      <div role="alertdialog" aria-labelledby={titleId} className="max-w-md space-y-3 rounded-lg border bg-card p-6 shadow-sm">
+        <h2 id={titleId} className="text-lg font-semibold">
+          {ended ? "Session ended" : "Could not connect"}
+        </h2>
+        <p>{text}</p>
+        {ended && (
+          <p className="text-sm text-muted-foreground">
+            {snapshot.exitStatus !== null && <span className="mr-4">{`Exit status ${snapshot.exitStatus}`}</span>}
+            <span>{`Lasted ${countdown(snapshot.durationSeconds ?? 0)}`}</span>
+          </p>
+        )}
+        <div className="flex gap-2">
+          {ended && <Button onClick={() => void store.reconnect(id)}>Reconnect</Button>}
+          <Button variant="outline" onClick={() => store.close(id)}>
+            Close
+          </Button>
+        </div>
+      </div>
+    </Cover>
+  );
+}
+
+function Cover({ children }: { children: ReactNode }) {
+  return <div className="absolute inset-0 flex items-center justify-center bg-background/80 p-4">{children}</div>;
+}
