@@ -2,7 +2,8 @@
 
 megoo-setup.sh prepares megoo (the platform's account) and megoo-nologs (not in adm), megoo-nosudo (without its sudo
 rule) and megoo-wide (allowed everything by sudo). megoo-docker (in the docker group) and megoo-root (uid 0) are made
-by the image. All six sign in with this run's platform key.
+by the image, and so is ops, a plain account without sudo that terminals sign in as. All seven sign in with this run's
+platform key.
 """
 
 import os
@@ -26,7 +27,7 @@ LOG = "/var/log/fake-tools.log"
 FIXTURES = "/etc/fake-tools"
 # What a stub called with -f or --follow prints after its fixture: what feed() appends to <fixture name> here.
 FOLLOW = "/var/lib/fake-tools/follow"
-ACCOUNTS = ("megoo", "megoo-nologs", "megoo-nosudo", "megoo-wide", "megoo-docker", "megoo-root")
+ACCOUNTS = ("megoo", "megoo-nologs", "megoo-nosudo", "megoo-wide", "megoo-docker", "megoo-root", "ops")
 
 
 @dataclass(frozen=True)
@@ -152,6 +153,12 @@ class FakeServer:
         """Kills every process of this account, its SSH sessions included."""
         result = self.exec("pkill", "-KILL", "-u", user)
         assert result.returncode in (0, 1), result.stderr  # 1: no process matched
+
+    def processes(self, user: str) -> int:
+        """How many processes this account runs."""
+        result = self.exec("pgrep", "-c", "-u", user)
+        assert result.returncode in (0, 1), result.stderr  # 1: no process matched
+        return int(result.stdout.strip() or 0)
 
     def loops(self, user: str = "megoo") -> int:
         """How many collector loops (sh -s <interval>) this account runs."""

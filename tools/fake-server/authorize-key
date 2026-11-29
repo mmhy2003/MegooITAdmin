@@ -1,8 +1,9 @@
 #!/bin/sh
 # Reads one public key line on stdin and prepares the fake server with it, as megoo-setup.sh prepares a real server:
 # megoo, and megoo-nologs (then taken out of adm), megoo-nosudo (then without its sudo rule) and megoo-wide (then
-# allowed everything). megoo-docker and megoo-root get the plain key. $1: the addresses the key is accepted from; the
-# default is loopback and the private ranges, which covers pytest on the host and the Compose networks.
+# allowed everything). megoo-docker, megoo-root and ops (the plain account terminals sign in as) get the plain key.
+# $1: the addresses the key is accepted from; the default is loopback and the private ranges, which covers pytest on
+# the host and the Compose networks.
 set -e
 from=${1:-127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1,fc00::/7}
 key=$(head -n 1)
@@ -19,11 +20,11 @@ printf 'megoo-wide ALL=(ALL) NOPASSWD: ALL\n' > /tmp/megoo-wide-all
 visudo -cf /tmp/megoo-wide-all > /dev/null
 install -m 0440 -o root -g root /tmp/megoo-wide-all /etc/sudoers.d/megoo-wide-all
 rm -f /tmp/megoo-wide-all
-for user in megoo-docker megoo-root; do
+for user in megoo-docker megoo-root ops; do
   home=$(getent passwd "$user" | cut -d: -f6)
   group=$(id -gn "$user")
   install -d -m 0700 -o "$user" -g "$group" "$home/.ssh"
   install -m 0600 -o "$user" -g "$group" /tmp/authorized.pub "$home/.ssh/authorized_keys"
 done
 rm -f /tmp/authorized.pub
-echo "Prepared megoo and the wrong accounts with the key, accepted from $from."
+echo "Prepared megoo, the wrong accounts and ops with the key, accepted from $from."
