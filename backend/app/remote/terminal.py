@@ -15,24 +15,36 @@ Backend to browser:
         host_key_changed.
     {"type":"opened","session_id","idle_seconds"}: the shell is up and its row recorded; bytes flow from now.
     Binary frames: the shell's output, each sent before the next is read, so a slow browser holds the SSH window back.
-    {"type":"ended","reason","exit_status","duration_seconds"}: the session ended: exited (exit_status is the shell's),
-        connection_lost or error. A browser that leaves ends it as disconnected, and gets nothing.
+    {"type":"ended","reason","exit_status","duration_seconds"}: the session ended, for one of these reasons:
+        exited: the shell ended; exit_status is its status, or null after a signal.
+        idle: nothing was typed for the group's idle timeout, as it was at open. Resizes are not typing.
+        signed_out: the recheck found the person's session ended; the socket then closes with 4401.
+        forbidden: the recheck found Connect SSH no longer held in the server's current group.
+        not_found: the recheck found the server deleted, or in a group the person no longer sees.
+        account_not_allowed: the recheck found the account no longer in the server's terminal accounts.
+        connection_lost: the SSH connection or channel broke.
+        error: an unexpected failure of the bridge, logged.
+    A browser that leaves, or sends a frame over MAX_FRAME or a text over MAX_TEXT, ends it as disconnected, and gets
+    nothing.
 Close codes:
-    4401 not signed in, at the handshake; 1009 a frame over MAX_FRAME or a text over MAX_TEXT; 1011 an audit event
-    cannot be recorded; 1000 otherwise. A foreign Origin is refused with 403.
+    4401 not signed in, at the handshake or a recheck every RECHECK_EVERY seconds; 1009 a frame over MAX_FRAME or a
+    text over MAX_TEXT; 1011 an audit event cannot be recorded; 1000 otherwise. A foreign Origin is refused with 403.
 
 Every refusal after the server is found, and every failure, is a remote_session.opened failure event without a row; a
 hidden group or a missing Connect SSH is an access.denied event instead. A shell that opened is a remote_sessions row,
 inserted with its opened event, and closed with its remote_session.closed event once the shell and the connection are
 closed.
 
-Tasks of an open session, in one TaskGroup: _to_shell (the browser's frames and resizes) and _to_browser (the shell's
-output). Each ends the session by raising _Ended, and the other is cancelled.
+Tasks of an open session, in one TaskGroup: _to_shell (the browser's frames and resizes), _to_browser (the shell's
+output), _idle (every WATCH_EVERY seconds) and _recheck (every RECHECK_EVERY seconds). Each ends the session by raising
+_Ended, and the others are cancelled.
 """
 
 import asyncio
 import logging
+import time
 from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -45,7 +57,7 @@ from app.access.servers import record_hidden
 from app.audit import Event, Result, Source, Target, record_alone, source_of
 from app.auth import clock
 from app.auth.service import actor_of
-from app.auth.socket import SocketSession, signed_in_socket
+from app.auth.socket import NOT_SIGNED_IN_CLOSE, SocketSession, recheck, signed_in_socket
 from app.core.db import SessionLocal
 from app.inventory.connection import ConnectionRefused, open_connection
 from app.inventory.models import Server, ServerGroup
@@ -117,13 +129,22 @@ class _AuditFailed(Exception):
 
 
 class _Ended(Exception):
-    """Ends an open session with this reason. The code is sent to the browser; None when the browser has gone."""
+    """Ends an open session with this reason. The code closes the socket, None when the browser has gone; `tell`
+    sends the ended message before it."""
 
-    def __init__(self, reason: str, code: int | None, exit_status: int | None = None) -> None:
+    def __init__(self, reason: str, code: int | None, exit_status: int | None = None, *, tell: bool = True) -> None:
         super().__init__(reason)
         self.reason = reason
         self.code = code
         self.exit_status = exit_status
+        self.tell = tell and code is not None
+
+
+@dataclass
+class _Typing:
+    """When the person last typed, on the monotonic clock."""
+
+    last: float = field(default_factory=time.monotonic)
 
 
 async def _close(websocket: WebSocket, code: int) -> None:
@@ -228,8 +249,12 @@ async def _admit(
     return server, policy
 
 
-async def _to_shell(websocket: WebSocket, shell: client.Shell) -> None:
-    """Types the browser's binary frames into the shell and applies its resizes."""
+def _too_large() -> _Ended:
+    return _Ended("disconnected", TOO_LARGE, tell=False)
+
+
+async def _to_shell(websocket: WebSocket, shell: client.Shell, typing: _Typing) -> None:
+    """Types the browser's binary frames into the shell and applies its resizes. Only a binary frame is typing."""
     while True:
         try:
             message = await _receive(websocket)
@@ -237,14 +262,15 @@ async def _to_shell(websocket: WebSocket, shell: client.Shell) -> None:
             raise _Ended("disconnected", None) from None
         if isinstance(message, bytes):
             if len(message) > MAX_FRAME:
-                raise _Ended("error", TOO_LARGE)
+                raise _too_large()
+            typing.last = time.monotonic()
             try:
                 await shell.write(message)
             except client.SshError:
                 raise _Ended("connection_lost", NORMAL) from None
             continue
         if len(message) > MAX_TEXT:
-            raise _Ended("error", TOO_LARGE)
+            raise _too_large()
         try:
             resize = ResizeIn.model_validate_json(message)
         except ValidationError:
@@ -270,18 +296,55 @@ async def _to_browser(websocket: WebSocket, shell: client.Shell) -> None:
             raise _Ended("disconnected", None) from None
 
 
-async def _bridge(websocket: WebSocket, shell: client.Shell, opened: sessions.Opened, policy: SessionPolicy) -> _Ended:
-    """Tells the browser the session opened, then moves bytes both ways until a task ends the session."""
-    message = {"type": "opened", "session_id": str(opened.id), "idle_seconds": idle_seconds(policy.idle_minutes)}
+async def _idle(typing: _Typing, idle_after: float) -> None:
+    """Ends the session once nothing was typed for idle_after seconds."""
+    while True:
+        await asyncio.sleep(WATCH_EVERY)
+        if time.monotonic() - typing.last >= idle_after:
+            raise _Ended("idle", NORMAL)
+
+
+async def _recheck(signed: SocketSession, server_id: UUID, account: str) -> None:
+    """Ends the session once the person signed out, or may no longer open this terminal on the server as it is now."""
+    while True:
+        await asyncio.sleep(RECHECK_EVERY)
+        fresh = await recheck(signed)
+        if fresh is None:
+            raise _Ended("signed_out", NOT_SIGNED_IN_CLOSE)
+        async with SessionLocal() as db:
+            server = await db.get(Server, server_id)
+        if server is None or not fresh.access.sees(server.server_group_id):
+            raise _Ended("not_found", NORMAL)
+        if not fresh.access.allows(Permission.CONNECT_SSH, server.server_group_id):
+            raise _Ended("forbidden", NORMAL)
+        if account not in server.connection_settings.get("terminal_accounts", []):
+            raise _Ended("account_not_allowed", NORMAL)
+
+
+async def _bridge(
+    websocket: WebSocket,
+    signed: SocketSession,
+    asked: OpenIn,
+    shell: client.Shell,
+    opened: sessions.Opened,
+    policy: SessionPolicy,
+) -> _Ended:
+    """Tells the browser the session opened, then moves bytes both ways until a task ends the session. The idle
+    timeout is the policy's at open."""
+    idle_after = idle_seconds(policy.idle_minutes)
+    message = {"type": "opened", "session_id": str(opened.id), "idle_seconds": idle_after}
     try:
         await websocket.send_json(message)
     except WebSocketDisconnect:
         return _Ended("disconnected", None)
     ended = _Ended("error", NORMAL)
+    typing = _Typing()
     try:
         async with asyncio.TaskGroup() as group:
-            group.create_task(_to_shell(websocket, shell))
+            group.create_task(_to_shell(websocket, shell, typing))
             group.create_task(_to_browser(websocket, shell))
+            group.create_task(_idle(typing, idle_after))
+            group.create_task(_recheck(signed, asked.server_id, asked.account))
     except* _Ended as ends:
         ended = ends.exceptions[0]
     except* Exception as failed:
@@ -314,7 +377,7 @@ async def _session(
                 logger.exception("Closed a terminal socket, its session cannot be recorded")
                 ended = _Ended("error", AUDIT_CLOSE)
             else:
-                ended = await _bridge(websocket, shell, opened, policy)
+                ended = await _bridge(websocket, signed, asked, shell, opened, policy)
     except (ConnectionRefused, client.SshFailure) as error:
         if opened is not None:  # closing the connection failed: the session ran
             ended = _Ended("connection_lost", NORMAL)
@@ -342,7 +405,7 @@ async def _session(
             logger.exception("Closed a terminal socket, the end of its session cannot be recorded")
             code = None if code is None else AUDIT_CLOSE
         else:
-            if code is not None:
+            if ended.tell:
                 message = {"type": "ended", "reason": ended.reason, "exit_status": ended.exit_status,
                            "duration_seconds": seconds}
                 try:
