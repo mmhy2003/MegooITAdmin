@@ -1,8 +1,11 @@
 """Shared helpers of the terminal tests: a server's terminal accounts, a group's policy, the session rows and the
-source of a signed-in browser."""
+source of a signed-in browser, and a terminal socket's messages."""
 
+import asyncio
+import json
 from uuid import UUID
 
+from auth_helpers import make_server, pin_host_key
 from conftest import owner_session
 from sqlalchemy import select, update
 
@@ -38,3 +41,45 @@ async def session_rows() -> list[RemoteSession]:
 
 def a_source() -> Source:
     return Source(ip="127.0.0.1", auth_method="password", mfa=True)
+
+
+async def terminal_server(client, fake_server, group_id: UUID, accounts=("ops",), name: str = "shell-1") -> Server:
+    """A server at the fake sshd in the group, its host key pinned through `client` (a browser that manages it), with
+    these terminal accounts."""
+    server = await make_server(group_id, name, address=fake_server.host, port=fake_server.port)
+    await pin_host_key(client, server.id)
+    await set_accounts(server.id, list(accounts))
+    return server
+
+
+async def next_text(ws, timeout: float = 5) -> dict:
+    """The next JSON text message of a terminal socket, past any output in binary frames."""
+    async with asyncio.timeout(timeout):
+        while True:
+            message = await ws.recv()
+            if isinstance(message, str):
+                return json.loads(message)
+
+
+async def open_terminal(
+    ws, server_id: UUID, account: str = "ops", reason: str | None = None, cols: int = 80, rows: int = 24
+) -> dict:
+    """Asks the socket to open a terminal, and returns its first answer: accepted or refused."""
+    message = {"type": "open", "server_id": str(server_id), "account": account, "reason": reason, "cols": cols,
+               "rows": rows}
+    await ws.send(json.dumps(message))
+    return await next_text(ws)
+
+
+async def read_until(ws, needle: bytes, timeout: float = 5) -> bytes:
+    """The terminal's output up to and including `needle`. A text message on the way fails the test."""
+    seen = b""
+    try:
+        async with asyncio.timeout(timeout):
+            while needle not in seen:
+                message = await ws.recv()
+                assert isinstance(message, bytes), f"{message} before {needle!r}, after {seen!r}"
+                seen += message
+    except TimeoutError:
+        raise AssertionError(f"no {needle!r} within {timeout} s: {seen!r}") from None
+    return seen
