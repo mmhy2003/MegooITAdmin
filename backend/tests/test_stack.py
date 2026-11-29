@@ -938,6 +938,80 @@ def test_the_dialog_lists_the_services_and_a_matching_file_through_caddy(owner):
     assert all(file.startswith("/var/log/") for file in files["files"]), files
 
 
+def _terminal_socket_url() -> str:
+    return _env("STACK_URL").replace("http", "ws", 1) + "/api/ws/terminal"
+
+
+def _output_until(socket, text: str, timeout: float = 20) -> str:
+    """What the terminal printed, read until it holds text. The socket sends only binary output meanwhile."""
+    printed = ""
+    deadline = time.monotonic() + timeout
+    while text not in printed:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            pytest.fail(f"Not within {timeout:.0f} s: {text!r} in the terminal, got {printed!r}")
+        message = socket.recv(timeout=left)
+        assert isinstance(message, bytes), message
+        printed += message.decode(errors="replace")
+    return printed
+
+
+def _ended_from(socket, timeout: float = 20) -> dict:
+    """The ended message of the terminal, after whatever output comes before it."""
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            pytest.fail(f"No ended message within {timeout:.0f} s")
+        message = socket.recv(timeout=left)
+        if isinstance(message, str):
+            return json.loads(message)
+
+
+def test_the_owner_opens_a_terminal_on_the_fake_server_and_it_is_audited(owner):
+    public = _compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key")
+    assert public.returncode == 0, public.stderr
+    # It prepares ops too, the plain account terminals sign in as.
+    authorized = _compose_with_fake_server("exec", "-T", "fake-server", "authorize-key", input=public.stdout)
+    assert authorized.returncode == 0, authorized.stderr
+    group = owner.post("/api/server-groups", json={"name": "terminal-lab"}).json()["id"]
+    server = {"name": "fake-terminal", "address": "fake-server", "group_id": group, "os": "linux", "port": 22}
+    server_id = owner.post("/api/servers", json=server).json()["id"]
+    # Its own pin: the key it fetches is the one the fake server holds now, after the swap test.
+    fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+    assert fetched["ok"], fetched
+    pinned = owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]})
+    assert pinned.status_code == 200, pinned.text
+    settings ={"connection_settings": {"username": "megoo", "terminal_accounts": ["ops"]}}
+    patched = owner.patch(f"/api/servers/{server_id}", json=settings)
+    assert patched.status_code == 200, patched.text
+    assert owner.get(f"/api/servers/{server_id}/terminal-access").json()["accounts"] == ["ops"]
+
+    origin = Origin(_env("STACK_URL"))
+    cookie = {"Cookie": f"megoo_session={owner.cookies.get('megoo_session')}"}
+    request = {"type": "open", "server_id": server_id, "account": "ops", "reason": "stack test", "cols": 80, "rows": 24}
+    with connect(_terminal_socket_url(), origin=origin, additional_headers=cookie, open_timeout=10) as socket:
+        socket.send(json.dumps(request))
+        assert json.loads(socket.recv(timeout=10)) == {"type": "accepted"}
+        opened = json.loads(socket.recv(timeout=30))
+        assert opened["type"] == "opened", opened
+        socket.send(b"whoami\n")
+        # Neither the echoed command nor the prompt (ops@host) holds ops at the end of a line.
+        _output_until(socket, "ops\r\n")
+        socket.send(b"exit\n")
+        ended = _ended_from(socket)
+    assert (ended["type"], ended["reason"]) == ("ended", "exited"), ended
+
+    def audited() -> bool:
+        events = _audit_of_server(server_id)
+        return ("remote_session.opened", "success") in events and ("remote_session.closed", "success") in events
+
+    _wait(audited, 20, "remote_session.opened and remote_session.closed of the fake terminal")
+    UUID(opened["session_id"])  # only a UUID goes into the SQL
+    row = _owner_sql(f"SELECT account, end_reason FROM remote_sessions WHERE id = '{opened['session_id']}'")
+    assert row.strip() == "ops|exited"
+
+
 def test_after_sign_out_pages_redirect_to_login(owner):
     # Last in the file: it ends the session the `owner` fixture holds.
     response = owner.post("/api/auth/logout")
