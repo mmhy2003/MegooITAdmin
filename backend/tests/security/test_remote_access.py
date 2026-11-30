@@ -1,13 +1,15 @@
 """Nobody without Connect SSH in a server's group gets a shell, a refusal opens no SSH connection, and no frame or event
 carries the platform's private key. Recordings are stored encrypted, only Owners and Auditors list and replay them, only
-Owners watch and end a live session, a watcher cannot type, and no frame or event carries a recording's key."""
+Owners watch and end a live session, a watcher cannot type, and no frame or event carries a recording's key. Only the
+person whose live terminal it is uses its files, from the sign-in that opened it, only while File transfer is on, and no
+file content reaches an event."""
 
 import asyncio
 import base64
 import json
 import re
 import zlib
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from auth_helpers import (
@@ -22,6 +24,7 @@ from auth_helpers import (
     signed_in,
 )
 from conftest import owner_session
+from files_helpers import container_sha256, files_terminal, files_url, scratch
 from remote_helpers import (
     next_text,
     open_terminal,
@@ -399,3 +402,137 @@ async def test_no_frame_or_event_carries_a_recording_key(api, clock, socket_base
     )
     assert any('"ended"' in text for text in texts)
     assert leaked == 0, f"{leaked} of {len(forms)} forms of a recording key are in a frame or an event"
+
+
+@pytest.fixture
+def folder(fake_server):
+    with scratch(fake_server) as made:
+        yield made
+
+
+def file_routes(path: str) -> list[tuple[str, str, dict]]:
+    """Every file route of a session, as (method, suffix, request arguments), each aimed at `path`."""
+    folder = path.rsplit("/", 1)[0]
+    return [
+        ("GET", "", {"params": {"path": folder}}),
+        ("GET", "/check", {"params": {"path": path}}),
+        ("GET", "/content", {"params": {"path": path}}),
+        ("GET", "/text", {"params": {"path": path}}),
+        ("PUT", "/content", {"params": {"path": path, "replace": "true"}, "content": b"theirs\n"}),
+        ("PUT", "/text", {"json": {"path": path, "content": "theirs\n", "expected_sha256": "0" * 64,
+                                   "overwrite": True}}),
+        ("POST", "/rename", {"json": {"path": path, "new_path": f"{folder}/moved"}}),
+        ("POST", "/delete", {"json": {"path": path}}),
+    ]
+
+
+async def sftp_events() -> list[str]:
+    """The action of every sftp.* event."""
+    return [row["action"] for row in map(json.loads, await audit_rows()) if row["action"].startswith("sftp.")]
+
+
+async def test_nobody_else_uses_a_sessions_files(api, clock, socket_base, fake_server, folder):
+    terminal = files_terminal(api, clock, socket_base, fake_server, "ada@example.com", None)
+    async with terminal as (_, _, _, session_id, server):
+        path = f"{folder}/mine.txt"
+        made = fake_server.exec("sh", "-c", 'printf "mine\\n" > "$1"', "sh", path, user="ops")
+        assert made.returncode == 0, made.stderr
+        before = container_sha256(fake_server, path)
+        denied_before = len(await events("access.denied"))
+        answers = {}
+        async with (
+            signed_in(api, clock, "otto@example.com") as (otto, as_otto),
+            signed_in(api, clock, OWNER, "owner") as (owner, as_owner),
+            signed_in(api, clock, "aude@example.com", "auditor") as (auditor, as_auditor),
+        ):
+            await add_grant(otto.id, server.server_group_id, "operator", connect_ssh=True)
+            for name, browser in (("operator", as_otto), ("owner", as_owner), ("auditor", as_auditor)):
+                for method, suffix, kwargs in file_routes(path):
+                    answer = await browser.request(method, files_url(session_id, suffix), **kwargs)
+                    answers[(name, method, suffix)] = (answer.status_code, answer.json())
+        after = container_sha256(fake_server, path)
+        moved = fake_server.exec("test", "-e", f"{folder}/moved").returncode == 0
+
+    callers = ("operator", "owner", "auditor")
+    routes = [(method, suffix) for method, suffix, _ in file_routes(path)]
+    assert answers == {(name, *route): (404, {"detail": "not_found"}) for name in callers for route in routes}
+    denied = (await events("access.denied"))[denied_before:]
+    assert [(e.actor_id, e.result_detail["required"]) for e in denied] == [
+        (str(who.id), "own_session") for who in (otto, owner, auditor) for _ in routes
+    ]
+    assert await sftp_events() == []
+    assert (after, moved) == (before, False)
+
+
+async def test_with_the_switch_off_every_file_route_is_403_and_no_sftp_request_reaches_the_server(
+    api, clock, socket_base, fake_server
+):
+    async with files_terminal(api, clock, socket_base, fake_server) as (_, browser, _, session_id, server):
+        await set_policy(server.server_group_id, SessionPolicy(file_transfer=False))
+        routes = file_routes("/home/ops/a.txt")
+        answers = {}
+        for method, suffix, kwargs in routes:
+            answer = await browser.request(method, files_url(session_id, suffix), **kwargs)
+            answers[(method, suffix)] = (answer.status_code, answer.json())
+        started = live.get(session_id).files.started
+
+    assert answers == {(method, suffix): (403, {"detail": "file_transfer_off"}) for method, suffix, _ in routes}
+    denied = await events("access.denied")
+    assert [e.result_detail["required"] for e in denied] == ["file_transfer"] * len(routes)
+    assert not started, "a refused route started the session's SFTP client"
+    assert await sftp_events() == []
+
+
+async def test_dots_in_a_path_are_resolved_before_use(api, clock, socket_base, fake_server, folder):
+    async with files_terminal(api, clock, socket_base, fake_server) as (_, browser, _, session_id, _):
+        listed = await browser.get(files_url(session_id), params={"path": "/home/ops/../../etc"})
+        name = folder.rsplit("/", 1)[1]
+        dotted = f"{folder}/../../ops/{name}/a"
+        stored = await browser.put(files_url(session_id, "/content"), params={"path": dotted}, content=b"a\n")
+        there = fake_server.exec("cat", f"{folder}/a")
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["path"] == "/etc"
+    assert stored.status_code == 200, stored.text
+    assert stored.json()["path"] == f"{folder}/a"
+    assert there.stdout == "a\n"
+    (uploaded,) = await events("sftp.uploaded")
+    assert uploaded.result_detail["path"] == f"{folder}/a"
+
+
+async def test_no_file_content_reaches_an_event(api, clock, socket_base, fake_server, folder):
+    first, second = uuid4().hex * 3, uuid4().hex * 3
+    async with files_terminal(api, clock, socket_base, fake_server) as (_, browser, _, session_id, _):
+        path = f"{folder}/canary.txt"
+        uploaded = await browser.put(files_url(session_id, "/content"), params={"path": path},
+                                     content=f"{first}\n".encode())
+        assert uploaded.status_code == 200, uploaded.text
+        opened = await browser.get(files_url(session_id, "/text"), params={"path": path})
+        assert opened.status_code == 200, opened.text
+        assert opened.json()["content"] == f"{first}\n"
+        body = {"path": path, "content": f"{second}\n", "expected_sha256": opened.json()["sha256"]}
+        saved = await browser.put(files_url(session_id, "/text"), json=body)
+        assert saved.status_code == 200, saved.text
+        fetched = await browser.get(files_url(session_id, "/content"), params={"path": path})
+        assert fetched.content == f"{second}\n".encode()
+        async with asyncio.timeout(10):
+            while len(await sftp_events()) < 4:
+                await asyncio.sleep(0.05)
+
+    assert await sftp_events() == ["sftp.uploaded", "sftp.downloaded", "sftp.edited", "sftp.downloaded"]
+    rows = await audit_rows()
+    assert not any(first in row or second in row for row in rows), "a file's content is in an event"
+
+
+async def test_a_watcher_cannot_use_files_through_its_watch(api, clock, socket_base, fake_server):
+    terminal = files_terminal(api, clock, socket_base, fake_server, "ada@example.com", None)
+    async with terminal as (_, _, _, session_id, _):
+        async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+            async with connect(socket_base, WATCH, owner.cookies.get(COOKIE)) as watch:
+                await watch.send(json.dumps({"type": "watch", "session_id": str(session_id)}))
+                assert (await next_text(watch))["type"] == "watching"
+                answer = await owner.get(files_url(session_id))
+
+    assert (answer.status_code, answer.json()) == (404, {"detail": "not_found"})
+    (denied,) = await events("access.denied")
+    assert denied.result_detail["required"] == "own_session"

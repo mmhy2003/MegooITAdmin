@@ -89,6 +89,11 @@ class SessionFiles:
         self.closed = False
         self.running = 0  # transfers in progress
 
+    @property
+    def started(self) -> bool:
+        """Whether the SFTP client has been started."""
+        return self._sftp is not None
+
     async def sftp(self) -> client.Sftp:
         """The SFTP client, started at the first call. SessionEnded once closed; SftpUnavailable when the server does
         not offer SFTP."""

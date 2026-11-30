@@ -27,9 +27,11 @@ def folder(fake_server):
 
 
 async def test_sftp_starts_once(files):
+    assert not files.started
     first = await files.sftp()
 
     assert await files.sftp() is first
+    assert files.started
 
 
 async def test_a_fourth_transfer_is_refused(files):
