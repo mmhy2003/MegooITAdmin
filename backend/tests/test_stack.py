@@ -968,25 +968,31 @@ def _ended_from(socket, timeout: float = 20) -> dict:
             return json.loads(message)
 
 
-def test_the_owner_opens_a_terminal_on_the_fake_server_and_it_is_audited(owner):
+def _terminal_lab(owner: httpx.Client, group_name: str) -> str:
+    """The fake server in a group of its own, pinned, that terminals open on as ops. Returns its id."""
     public = _compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key")
     assert public.returncode == 0, public.stderr
     # It prepares ops too, the plain account terminals sign in as.
     authorized = _compose_with_fake_server("exec", "-T", "fake-server", "authorize-key", input=public.stdout)
     assert authorized.returncode == 0, authorized.stderr
-    group = owner.post("/api/server-groups", json={"name": "terminal-lab"}).json()["id"]
-    server = {"name": "fake-terminal", "address": "fake-server", "group_id": group, "os": "linux", "port": 22}
+    group = owner.post("/api/server-groups", json={"name": group_name}).json()["id"]
+    server = {"name": f"fake-{group_name}", "address": "fake-server", "group_id": group, "os": "linux", "port": 22}
     server_id = owner.post("/api/servers", json=server).json()["id"]
     # Its own pin: the key it fetches is the one the fake server holds now, after the swap test.
     fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
     assert fetched["ok"], fetched
     pinned = owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]})
     assert pinned.status_code == 200, pinned.text
-    settings ={"connection_settings": {"username": "megoo", "terminal_accounts": ["ops"]}}
+    settings = {"connection_settings": {"username": "megoo", "terminal_accounts": ["ops"]}}
     patched = owner.patch(f"/api/servers/{server_id}", json=settings)
     assert patched.status_code == 200, patched.text
     assert owner.get(f"/api/servers/{server_id}/terminal-access").json()["accounts"] == ["ops"]
+    return server_id
 
+
+@contextmanager
+def _open_terminal(owner: httpx.Client, server_id: str) -> Iterator[tuple]:
+    """A terminal socket on the server as ops, and its opened message."""
     origin = Origin(_env("STACK_URL"))
     cookie = {"Cookie": f"megoo_session={owner.cookies.get('megoo_session')}"}
     request = {"type": "open", "server_id": server_id, "account": "ops", "reason": "stack test", "cols": 80, "rows": 24}
@@ -995,6 +1001,12 @@ def test_the_owner_opens_a_terminal_on_the_fake_server_and_it_is_audited(owner):
         assert json.loads(socket.recv(timeout=10)) == {"type": "accepted"}
         opened = json.loads(socket.recv(timeout=30))
         assert opened["type"] == "opened", opened
+        yield socket, opened
+
+
+def test_the_owner_opens_a_terminal_on_the_fake_server_and_it_is_audited(owner):
+    server_id = _terminal_lab(owner, "terminal-lab")
+    with _open_terminal(owner, server_id) as (socket, opened):
         socket.send(b"whoami\n")
         # Neither the echoed command nor the prompt (ops@host) holds ops at the end of a line.
         _output_until(socket, "ops\r\n")
@@ -1010,6 +1022,44 @@ def test_the_owner_opens_a_terminal_on_the_fake_server_and_it_is_audited(owner):
     UUID(opened["session_id"])  # only a UUID goes into the SQL
     row = _owner_sql(f"SELECT account, end_reason FROM remote_sessions WHERE id = '{opened['session_id']}'")
     assert row.strip() == "ops|exited"
+
+
+def test_the_owner_replays_a_recorded_terminal_and_ends_another(owner):
+    server_id = _terminal_lab(owner, "recording-lab")
+    with _open_terminal(owner, server_id) as (socket, opened):
+        # The echoed command holds rec-$((20+3)), so only the shell's output holds rec-23.
+        socket.send(b"echo rec-$((20+3))\n")
+        _output_until(socket, "rec-23")
+        socket.send(b"exit\n")
+        ended = _ended_from(socket)
+    assert (ended["type"], ended["reason"]) == ("ended", "exited"), ended
+    sid = opened["session_id"]
+
+    def recorded() -> bool:
+        items = owner.get("/api/remote-sessions").json()["items"]
+        return any(item["id"] == sid and item["recording_state"] == "available" for item in items)
+
+    _wait(recorded, 20, "the recorded terminal listed with its recording available")
+    replay = owner.get(f"/api/remote-sessions/{sid}/recording")
+    assert replay.status_code == 200, replay.text
+    assert replay.headers["cache-control"] == "no-store"
+    assert replay.content.startswith(b"MRC1")
+    assert b"rec-23" in replay.content
+    _wait(
+        lambda: ("remote_session.recording_played", "success") in _audit_of_server(server_id),
+        20,
+        "remote_session.recording_played of the recorded terminal",
+    )
+
+    with _open_terminal(owner, server_id) as (socket, opened):
+        sid2 = opened["session_id"]
+        response = owner.post(f"/api/remote-sessions/{sid2}/terminate", json={"reason": "stack test"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {"closed": True}
+        ended = _ended_from(socket)
+    assert (ended["type"], ended["reason"], ended["note"]) == ("ended", "terminated", "stack test"), ended
+    UUID(sid2)  # only a UUID goes into the SQL
+    assert _owner_sql(f"SELECT end_reason FROM remote_sessions WHERE id = '{sid2}'").strip() == "terminated"
 
 
 def test_after_sign_out_pages_redirect_to_login(owner):
