@@ -23,6 +23,7 @@ from app.notify.router import channels_router as notification_channels_router
 from app.notify.router import email_router as notification_email_router
 from app.notify.sender import Sender
 from app.remote.retention import Sweeper
+from app.remote.files_router import router as files_router
 from app.remote.router import router as remote_router
 from app.remote.sessions import close_stale
 from app.remote.terminal import router as terminal_router
@@ -102,6 +103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(notification_email_router)
     api.include_router(notification_channels_router)
     api.include_router(remote_router)
+    api.include_router(files_router)
     api.include_router(terminal_router)
     api.include_router(watch_router)
     app.include_router(api)

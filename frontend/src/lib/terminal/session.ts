@@ -1,5 +1,6 @@
 import { NOT_SIGNED_IN_CLOSE } from "@/lib/live-socket";
 import { chunks, parseServerMessage, terminalSocketUrl, type OpenMessage } from "@/lib/terminal/protocol";
+import { Transfers } from "@/lib/terminal/transfers";
 
 type Disposable = { dispose(): void };
 
@@ -26,6 +27,7 @@ export type StartResult = { ok: true } | { ok: false; detail: string };
 /**
  * One terminal as the page reads it. `detail` is the refusal, the failure or the end reason; times are epoch ms.
  * `watchers` is how many Owners watch it now, and `endNote` the note an Owner gave when they ended it.
+ * `fileTransfer` is whether its group allowed file transfer when it opened.
  */
 export type SessionSnapshot = {
   id: string;
@@ -40,6 +42,7 @@ export type SessionSnapshot = {
   durationSeconds: number | null;
   watchers: number;
   endNote: string | null;
+  fileTransfer: boolean;
 };
 
 export type TerminalSessionOptions = {
@@ -61,6 +64,8 @@ const INITIAL_ROWS = 24;
 export class TerminalSession {
   readonly id: string;
   readonly info: TerminalInfo;
+  /** The uploads of its Files panel; they outlive the page, as the terminal does. */
+  readonly transfers: Transfers;
   readonly #createTerminal: TerminalFactory;
   readonly #onChange: () => void;
   readonly #location: Pick<Location, "protocol" | "host"> | undefined;
@@ -86,6 +91,7 @@ export class TerminalSession {
     this.#onChange = options.onChange;
     this.#location = options.location;
     this.#now = options.now ?? Date.now;
+    this.transfers = new Transfers(() => this.#snapshot.sessionId, () => this.touch());
     this.#snapshot = {
       id,
       info,
@@ -99,6 +105,7 @@ export class TerminalSession {
       durationSeconds: null,
       watchers: 0,
       endNote: null,
+      fileTransfer: false,
     };
   }
 
@@ -158,6 +165,11 @@ export class TerminalSession {
   /** Close the socket: the backend ends the shell. */
   disconnect(): void {
     this.#socket?.close();
+  }
+
+  /** A file action of this terminal moved the backend's idle clock. */
+  touch(): void {
+    if (this.#snapshot.state === "connected") this.#update({ lastInputAt: this.#now() });
   }
 
   /** The same object until something changes. */
@@ -224,6 +236,7 @@ export class TerminalSession {
           idleSeconds: m.idle_seconds,
           openedAt: now,
           lastInputAt: now,
+          fileTransfer: m.file_transfer,
         });
         this.#sendSize();
         return;
@@ -231,6 +244,9 @@ export class TerminalSession {
       case "data":
         if (this.#handle !== null) this.#handle.terminal.write(m.bytes);
         else this.#pending.push(m.bytes);
+        return;
+      case "active":
+        this.#update({ lastInputAt: this.#now() });
         return;
       case "watchers":
         this.#update({ watchers: m.count });

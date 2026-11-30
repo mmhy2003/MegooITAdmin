@@ -39,6 +39,8 @@ class SessionPolicy(BaseModel):
     idle_minutes: Annotated[int, Field(ge=1, le=240)] = 15
     # Days a terminal recording is kept after its session ended.
     recording_days: Annotated[int, Field(ge=1, le=3650)] = 90
+    # Whether the Files panel of its terminals may browse and move files.
+    file_transfer: bool = False
 
 
 def hours_problem(hours: SessionHours) -> HoursProblem | None:
@@ -82,6 +84,7 @@ def policy_of(group: ServerGroup) -> SessionPolicy:
         hours=group.session_hours,
         idle_minutes=group.session_idle_minutes,
         recording_days=group.session_recording_days,
+        file_transfer=group.session_file_transfer,
     )
 
 
@@ -91,6 +94,7 @@ def apply_policy(group: ServerGroup, policy: SessionPolicy) -> None:
     group.session_hours = policy.hours.model_dump(by_alias=True) if policy.hours else None
     group.session_idle_minutes = policy.idle_minutes
     group.session_recording_days = policy.recording_days
+    group.session_file_transfer = policy.file_transfer
 
 
 def clean_reason(reason: str | None) -> str | None:

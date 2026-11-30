@@ -2,6 +2,7 @@
 
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { FilesPanel } from "@/components/terminal/files-panel";
 import { useTerminalStore } from "@/components/terminal/terminal-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,8 @@ function useNow(ticking: boolean): number {
 /**
  * One terminal of the Sessions page: the info bar, the idle warning, whether an Owner watches, the terminal itself
  * and, once it is not connected, what happened. The terminal is attached while the pane is shown and detached, not disposed, when it goes.
+ * When its group allows file transfer, the Files button opens the Files panel beside the terminal (below it on a
+ * narrow screen).
  */
 export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
   const store = useTerminalStore();
@@ -30,6 +33,7 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
   const { id, info, state } = snapshot;
   const connected = state === "connected";
   const now = useNow(connected);
+  const [filesOpen, setFilesOpen] = useState(false);
 
   useEffect(() => {
     const session = store.session(id);
@@ -44,6 +48,11 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
       session.detach();
     };
   }, [store, id]);
+
+  // The terminal's width changes with the panel.
+  useEffect(() => {
+    store.session(id)?.fit();
+  }, [store, id, filesOpen]);
 
   const left =
     connected && snapshot.lastInputAt !== null && snapshot.idleSeconds !== null
@@ -66,6 +75,11 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
           )}
         </dl>
         {connected && <Badge variant="outline">Recorded</Badge>}
+        {snapshot.fileTransfer && (
+          <Button variant="outline" size="sm" aria-pressed={filesOpen} onClick={() => setFilesOpen((open) => !open)}>
+            Files
+          </Button>
+        )}
         {connected && (
           <Button variant="outline" size="sm" onClick={() => store.session(id)?.disconnect()}>
             Disconnect
@@ -82,9 +96,12 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
           An Owner is watching this session.
         </p>
       )}
-      <div className="relative min-h-80 flex-1 overflow-hidden rounded-lg border bg-background p-2">
-        <div ref={ref} data-testid="terminal" className="h-full w-full" />
-        <Overlay snapshot={snapshot} />
+      <div className="flex min-h-0 flex-1 flex-col gap-2 lg:flex-row">
+        <div className="relative min-h-80 min-w-0 flex-1 overflow-hidden rounded-lg border bg-background p-2">
+          <div ref={ref} data-testid="terminal" className="h-full w-full" />
+          <Overlay snapshot={snapshot} />
+        </div>
+        {snapshot.fileTransfer && filesOpen && <FilesPanel snapshot={snapshot} />}
       </div>
     </div>
   );

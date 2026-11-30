@@ -5,6 +5,7 @@ import {
   endReasonLabel,
   fetchRecording,
   getSession,
+  listFileActions,
   listSessions,
   RECORDING_STATE_TEXTS,
   terminateSession,
@@ -69,6 +70,21 @@ describe("getSession", () => {
     answer({ id: "s-1" });
     await expect(getSession("s-1")).resolves.toEqual({ id: "s-1" });
     expect(call()[0]).toBe("/api/remote-sessions/s-1");
+  });
+});
+
+describe("listFileActions", () => {
+  it("reads the session's file actions", async () => {
+    answer({ items: [], truncated: false });
+    await expect(listFileActions("s-1")).resolves.toEqual({ items: [], truncated: false });
+    expect(call()[0]).toBe("/api/remote-sessions/s-1/file-actions");
+    expect(call()[1].headers).toBeUndefined();
+  });
+
+  it("marks a background re-read", async () => {
+    answer({ items: [], truncated: false });
+    await listFileActions("s-1", true);
+    expect(call()[1].headers).toEqual({ "x-megoo-background": "1" });
   });
 });
 

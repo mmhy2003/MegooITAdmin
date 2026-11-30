@@ -1,12 +1,14 @@
 """The only module that opens SSH connections: a host key fetch for pinning, and a sign-in that trusts the pinned
 host key and nothing else, and what the signed-in account may do with sudo. shell() opens the account's login shell on a
-PTY (TERM=xterm-256color), as the browser terminal uses it."""
+PTY (TERM=xterm-256color), as the browser terminal uses it. sftp() opens the SFTP subsystem of a connection, and
+file_sha256() hashes a file on the server."""
 
 import asyncio
 import re
 import shlex
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager, suppress
+import stat as stat_module
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from typing import Literal
 
@@ -48,6 +50,8 @@ FOLLOW_WRAPPER = (
     '{ cat <&3 > /dev/null 2>&1; kill -TERM "$c" 2> /dev/null; } > /dev/null 2>&1 & w=$!; '
     'wait "$c"; s=$?; kill "$w" 2> /dev/null; exit "$s"'
 )
+SFTP_CHUNK = 65536  # bytes a reader returns at most
+HASH_TIMEOUT = 300  # seconds sha256sum may take on the server
 
 
 # A signed-in connection, the type other modules name so that only this one uses asyncssh's connection API.
@@ -76,6 +80,10 @@ class ScriptTimeout(SshFailure):
 
 class AccountCheckFailed(SshFailure):
     reason = "account_check_failed"
+
+
+class SftpUnavailable(SshFailure):
+    reason = "sftp_unavailable"
 
 
 class HostKeyChanged(SshFailure):
@@ -473,3 +481,257 @@ async def follow(conn: Connection, argv: Sequence[str]) -> AsyncIterator[Followe
         process.close()
         with suppress(asyncssh.Error, OSError, TimeoutError):
             await asyncio.wait_for(process.wait_closed(), CLOSE_TIMEOUT)
+
+
+FileReason = Literal[
+    "no_such_file", "permission_denied", "exists", "not_empty", "not_a_file", "is_a_directory", "not_a_folder",
+    "failure",
+]
+FileKind = Literal["file", "folder", "link", "other"]
+_KINDS: dict[int, FileKind] = {stat_module.S_IFREG: "file", stat_module.S_IFDIR: "folder", stat_module.S_IFLNK: "link"}
+# The SFTP errors that have a reason of their own; any other one is "failure". OpenSSH answers only the first two and
+# FAILURE, so Sftp checks the others itself before it acts.
+_REASONS: list[tuple[type[asyncssh.SFTPError], FileReason]] = [
+    (asyncssh.SFTPNoSuchFile, "no_such_file"),
+    (asyncssh.SFTPPermissionDenied, "permission_denied"),
+    (asyncssh.SFTPFileAlreadyExists, "exists"),
+    (asyncssh.SFTPFileIsADirectory, "is_a_directory"),
+    (asyncssh.SFTPNotADirectory, "not_a_folder"),
+    (asyncssh.SFTPDirNotEmpty, "not_empty"),
+]
+
+
+class FileRefused(Exception):
+    """The server refused a file action, for `reason`."""
+
+    def __init__(self, reason: FileReason) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _refused(error: Exception) -> Exception:
+    """What an asyncssh error of an SFTP call becomes: a FileRefused with its reason, or SshError for a broken
+    connection."""
+    if isinstance(error, asyncssh.SFTPError):
+        reason = next((reason for kind, reason in _REASONS if isinstance(error, kind)), "failure")
+        return FileRefused(reason)
+    return SshError()
+
+
+@contextmanager
+def _sftp_errors() -> Iterator[None]:
+    try:
+        yield
+    except (asyncssh.Error, OSError) as error:
+        raise _refused(error) from error
+
+
+@dataclass(frozen=True)
+class FileStat:
+    kind: FileKind
+    size: int | None
+    modified: int | None  # epoch seconds
+    mode: int | None  # the permission bits, & 0o7777
+
+
+def _stat_of(attrs: asyncssh.SFTPAttrs) -> FileStat:
+    permissions = attrs.permissions
+    kind = "other" if permissions is None else _KINDS.get(stat_module.S_IFMT(permissions), "other")
+    return FileStat(
+        kind=kind,
+        size=attrs.size,
+        modified=None if attrs.mtime is None else int(attrs.mtime),
+        mode=None if permissions is None else permissions & 0o7777,
+    )
+
+
+@dataclass(frozen=True)
+class FileEntry:
+    name: bytes  # raw, so a name that is not UTF-8 is still listed
+    stat: FileStat  # not followed: a link is "link"
+    link_target: bytes | None  # a link's target, None for anything else or when it could not be read
+
+
+class SftpReader:
+    """The bytes of a remote file, in pieces."""
+
+    def __init__(self, file: asyncssh.SFTPClientFile) -> None:
+        self._file = file
+
+    async def read(self, size: int = SFTP_CHUNK) -> bytes:
+        """At most `size` bytes; b"" at the end of the file."""
+        with _sftp_errors():
+            return await self._file.read(size)
+
+
+class SftpWriter:
+    """Bytes into a remote file, in pieces."""
+
+    def __init__(self, file: asyncssh.SFTPClientFile) -> None:
+        self._file = file
+
+    async def write(self, data: bytes) -> None:
+        with _sftp_errors():
+            await self._file.write(data)
+
+
+class Sftp:
+    """The SFTP subsystem of a signed-in connection. Paths are text; names in a listing are bytes. A server's refusal
+    raises FileRefused with its reason, a broken connection SshError."""
+
+    def __init__(self, client: asyncssh.SFTPClient) -> None:
+        self._client = client
+
+    async def home(self) -> str:
+        """The folder the account starts in: its home folder."""
+        with _sftp_errors():
+            return await self._client.realpath(".")
+
+    async def list(self, path: str, limit: int) -> tuple[list[FileEntry], bool]:
+        """At most `limit` entries of the folder, without "." and "..", and whether more were left out."""
+        if (await self.stat(path)).kind != "folder":
+            raise FileRefused("not_a_folder")
+        with _sftp_errors():
+            names = await self._client.readdir(path.encode())
+        entries: list[FileEntry] = []
+        for name in names:
+            if name.filename in (b".", b".."):
+                continue
+            if len(entries) == limit:
+                return entries, True
+            entry_stat = _stat_of(name.attrs)
+            target = None
+            if entry_stat.kind == "link":
+                with suppress(FileRefused):
+                    with _sftp_errors():
+                        target = await self._client.readlink(path.encode().rstrip(b"/") + b"/" + name.filename)
+            entries.append(FileEntry(name=name.filename, stat=entry_stat, link_target=target))
+        return entries, False
+
+    async def lstat(self, path: str) -> FileStat:
+        """The path itself: a link is "link"."""
+        with _sftp_errors():
+            return _stat_of(await self._client.lstat(path))
+
+    async def stat(self, path: str) -> FileStat:
+        """What the path leads to, following links."""
+        with _sftp_errors():
+            return _stat_of(await self._client.stat(path))
+
+    async def readlink(self, path: str) -> str | None:
+        """A link's target; None for anything else, or when it could not be read."""
+        with suppress(FileRefused):
+            with _sftp_errors():
+                target = await self._client.readlink(path.encode())
+            return target.decode("utf-8", "replace")
+        return None
+
+    @asynccontextmanager
+    async def reader(self, path: str) -> AsyncIterator[SftpReader]:
+        """Opens the file for reading; FileRefused("is_a_directory") for a folder."""
+        if (await self.stat(path)).kind == "folder":
+            raise FileRefused("is_a_directory")
+        # block_size=-1: the server's own limits (OpenSSH closes the connection on a message over 256 KB).
+        with _sftp_errors():
+            file = await self._client.open(path, "rb", block_size=-1)
+        try:
+            yield SftpReader(file)
+        finally:
+            with suppress(asyncssh.Error, OSError):
+                await file.close()
+
+    @asynccontextmanager
+    async def writer(self, path: str, *, exclusive: bool) -> AsyncIterator[SftpWriter]:
+        """Opens the file for writing. Exclusive: a new file, FileRefused("exists") when the path is taken. Otherwise
+        an existing file is truncated in place, so its owner and mode stay."""
+        if exclusive:
+            await self._absent(path)
+        with _sftp_errors():
+            file = await self._client.open(path, "xb" if exclusive else "wb", block_size=-1)
+        try:
+            yield SftpWriter(file)
+        finally:
+            with suppress(asyncssh.Error, OSError):
+                await file.close()
+
+    async def rename(self, old: str, new: str) -> None:
+        """Renames, and never replaces: FileRefused("exists") when `new` is taken."""
+        await self._absent(new)
+        with _sftp_errors():
+            await self._client.rename(old, new)
+
+    async def replace(self, old: str, new: str) -> None:
+        """Renames, replacing what `new` held (posix-rename)."""
+        with _sftp_errors():
+            await self._client.posix_rename(old, new)
+
+    async def remove(self, path: str) -> None:
+        with _sftp_errors():
+            await self._client.remove(path)
+
+    async def rmdir(self, path: str) -> None:
+        """Removes an empty folder: FileRefused("not_empty") when it holds anything."""
+        entries, _ = await self.list(path, 1)
+        if entries:
+            raise FileRefused("not_empty")
+        with _sftp_errors():
+            await self._client.rmdir(path)
+
+    async def chmod(self, path: str, mode: int) -> None:
+        with _sftp_errors():
+            await self._client.chmod(path, mode)
+
+    async def close(self) -> None:
+        """Ends the SFTP session, waiting at most CLOSE_TIMEOUT seconds. The connection stays open."""
+        self._client.exit()
+        with suppress(asyncssh.Error, OSError, TimeoutError):
+            await asyncio.wait_for(self._client.wait_closed(), CLOSE_TIMEOUT)
+
+    async def _absent(self, path: str) -> None:
+        try:
+            await self.lstat(path)
+        except FileRefused as refused:
+            if refused.reason == "no_such_file":
+                return
+            raise
+        raise FileRefused("exists")
+
+
+async def sftp(conn: Connection) -> Sftp:
+    """Starts the SFTP subsystem on the connection. SftpUnavailable when the server does not offer it, SshError on a
+    broken connection."""
+    try:
+        client = await conn.start_sftp_client()
+    except (asyncssh.ChannelOpenError, asyncssh.SFTPError) as error:
+        raise SftpUnavailable() from error
+    except (asyncssh.Error, OSError) as error:
+        raise SshError() from error
+    return Sftp(client)
+
+
+class HashUnavailable(Exception):
+    """sha256sum did not finish on the server within HASH_TIMEOUT seconds."""
+
+
+_SHA256 = re.compile(rb"\\?([0-9a-f]{64}) ")
+
+
+async def file_sha256(conn: Connection, path: str) -> str | None:
+    """The file's SHA-256 as sha256sum computes it on the server, as 64 hex characters. None when the server has no
+    sha256sum, the path is one a command cannot carry, or it fails: the caller then hashes the file itself.
+    HashUnavailable when it took longer than HASH_TIMEOUT seconds. SshError on a broken connection."""
+    try:
+        result = await run_command(
+            conn, ["timeout", str(HASH_TIMEOUT), "sha256sum", "--", path], timeout=HASH_TIMEOUT + 10, max_output=8192
+        )
+    except ValueError:
+        return None
+    except ScriptTimeout as error:
+        raise HashUnavailable() from error
+    if result.exit_status == 124:
+        raise HashUnavailable()
+    if result.exit_status != 0:
+        return None
+    # A name with a backslash or a newline is escaped, and its line starts with "\".
+    found = _SHA256.match(result.output)
+    return found.group(1).decode() if found else None

@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     log_stream_idle_minutes: int = Field(default=30, ge=1)
     # The most terminal data a session records, in MiB; the session ends when it passes it.
     recording_max_mb: int = Field(default=256, ge=1)
+    # The largest upload or download of the Files panel, in MiB.
+    file_transfer_max_mb: int = Field(default=1024, ge=1)
     # It encrypts the authenticator secrets, so a lost key locks every account out of its second factor. The API
     # refuses to start without it (create_app and the entrypoint). The collector never gets it.
     auth_secret_key: str | None = Field(default=None, repr=False)
@@ -72,6 +74,9 @@ class Settings(BaseSettings):
 
     def recording_max_bytes(self) -> int:
         return self.recording_max_mb * 1024 * 1024
+
+    def file_transfer_max_bytes(self) -> int:
+        return self.file_transfer_max_mb * 1024 * 1024
 
     def alembic_url(self) -> str:
         """The owner's URL for Alembic's config, where % starts an interpolation. Never DATABASE_URL: the API role

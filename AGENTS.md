@@ -61,7 +61,9 @@ Run these before any merge:
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, socket-coverage and remote-access suites. The secret-leak and approval-bypass
   suites join it with Phases 3 and 4. The remote-access suite covers the terminal (`WS /api/ws/terminal`), the
   Owner's watch socket (`WS /api/ws/terminal/watch`) and the recordings: encrypted pieces in
-  `session_recording_chunks`, replayed only by Owners and Auditors.
+  `session_recording_chunks`, replayed only by Owners and Auditors. It also covers the Files panel's routes
+  (`/api/remote-sessions/{id}/files…`): only the session's own person and sign-in, the File transfer switch,
+  normalized paths, and no file content in events.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
   `python tools/release/versions.py check`. `make release-check` runs `check` and `plan` and belongs to a release
   (step 6 below), because `plan` passes only there.

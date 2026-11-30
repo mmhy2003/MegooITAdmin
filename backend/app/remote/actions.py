@@ -1,4 +1,5 @@
-"""The audit action names of terminal sessions, of their recordings and of a group's remote access policy."""
+"""The audit action names of terminal sessions, of their recordings, of their file actions and of a group's remote
+access policy."""
 
 REMOTE_SESSION_OPENED = "remote_session.opened"
 REMOTE_SESSION_CLOSED = "remote_session.closed"
@@ -19,6 +20,14 @@ RECORDING_ACTIONS = frozenset(
     }
 )
 
+SFTP_UPLOADED = "sftp.uploaded"
+SFTP_DOWNLOADED = "sftp.downloaded"
+SFTP_EDITED = "sftp.edited"
+SFTP_RENAMED = "sftp.renamed"
+SFTP_DELETED = "sftp.deleted"
+
+FILE_ACTIONS = frozenset({SFTP_UPLOADED, SFTP_DOWNLOADED, SFTP_EDITED, SFTP_RENAMED, SFTP_DELETED})
+
 SERVER_GROUP_SESSION_POLICY_CHANGED = "server_group.session_policy_changed"
 
-ALL_ACTIONS = SESSION_ACTIONS | RECORDING_ACTIONS | {SERVER_GROUP_SESSION_POLICY_CHANGED}
+ALL_ACTIONS = SESSION_ACTIONS | RECORDING_ACTIONS | FILE_ACTIONS | {SERVER_GROUP_SESSION_POLICY_CHANGED}

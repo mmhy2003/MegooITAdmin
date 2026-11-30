@@ -1,11 +1,18 @@
 import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { TerminalPane } from "@/components/terminal/terminal-pane";
 import { TerminalProvider, useTerminals, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { stubFactory } from "@/lib/terminal/__tests__/stub-terminal";
+import { listFolder } from "@/lib/terminal/files";
 import type { TerminalStore } from "@/lib/terminal/store";
+
+vi.mock("@/lib/terminal/files", async (orig) => ({
+  ...(await orig<typeof import("@/lib/terminal/files")>()),
+  listFolder: vi.fn(),
+}));
 
 let store: TerminalStore;
 
@@ -34,7 +41,7 @@ function renderPane() {
 }
 
 /** Open a terminal on web-1 that the socket accepts and opens. */
-async function connect(): Promise<FakeWebSocket> {
+async function connect(fileTransfer = false): Promise<FakeWebSocket> {
   let result!: Promise<unknown>;
   act(() => {
     result = store.open({ serverId: "id-web-1", serverName: "web-1", account: "ops", reason: null });
@@ -44,13 +51,16 @@ async function connect(): Promise<FakeWebSocket> {
     ws.open();
     ws.receive({ type: "accepted" });
     await result;
-    ws.receive({ type: "opened", session_id: "r-1", idle_seconds: 900 });
+    ws.receive({ type: "opened", session_id: "r-1", idle_seconds: 900, file_transfer: fileTransfer });
   });
   return ws;
 }
 
 beforeEach(() => {
   installFakeWebSocket();
+  vi.mocked(listFolder).mockReset();
+  const home = { path: "/home/ops", parent: "/home", entries: [], truncated: false, max_bytes: 1 };
+  vi.mocked(listFolder).mockResolvedValue(home);
 });
 
 afterEach(() => {
@@ -96,5 +106,32 @@ describe("TerminalPane", () => {
     const overlay = screen.getByRole("alertdialog", { name: "Session ended" });
     expect(within(overlay).getByText("An Owner ended this session.")).toBeInTheDocument();
     expect(within(overlay).queryByText(/^Note:/)).not.toBeInTheDocument();
+  });
+
+  it("has no Files button when the group does not allow file transfer", async () => {
+    renderPane();
+    await connect(false);
+    expect(screen.queryByRole("button", { name: "Files" })).not.toBeInTheDocument();
+  });
+
+  it("opens the Files panel beside the terminal, and closes it", async () => {
+    renderPane();
+    await connect(true);
+    const fit = vi.spyOn(store.session(store.snapshot().activeId as string)!, "fit");
+    const button = within(screen.getByRole("region", { name: "Session" })).getByRole("button", { name: "Files" });
+    expect(button).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("region", { name: "Files" })).not.toBeInTheDocument();
+
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByRole("region", { name: "Files" })).toBeInTheDocument();
+    expect(await screen.findByText("This folder is empty.")).toBeInTheDocument();
+    expect(fit).toHaveBeenCalled();
+
+    fit.mockClear();
+    await userEvent.click(button);
+    expect(button).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("region", { name: "Files" })).not.toBeInTheDocument();
+    expect(fit).toHaveBeenCalled();
   });
 });

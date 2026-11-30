@@ -20,10 +20,14 @@ from auth_helpers import (
 from collector_helpers import eventually
 from remote_helpers import next_text, open_terminal, read_until, session_rows, set_accounts, set_policy, terminal_server
 from socket_helpers import close_code, connect, serving
+from sqlalchemy import select
 from websockets.exceptions import InvalidStatus
 
-from app.auth.sessions import COOKIE
+from app.auth.models import AuthSession
+from app.auth.sessions import COOKIE, hash_token
+from app.core.db import SessionLocal
 from app.main import create_app
+from app.remote import live
 from app.remote.policy import SessionHours, SessionPolicy
 
 PATH = "/api/ws/terminal"
@@ -317,3 +321,34 @@ async def test_a_changed_host_key_fails_and_flags_the_server(api, clock, socket_
     await assert_attempt(server, "host_key_changed")
     assert len(await events("server.host_key_mismatch")) == 1
     assert fake_server.sign_ins() == sign_ins
+
+
+async def test_opened_says_whether_file_transfer_is_on(api, clock, socket_base, fake_server):
+    on, off = await make_group("staging"), await make_group("production")
+    await set_policy(on.id, SessionPolicy(file_transfer=True))
+    async with signed_in(api, clock, OWNER, "owner") as (_, browser):
+        allowed = await terminal_server(browser, fake_server, on.id, name="shell-1")
+        plain = await terminal_server(browser, fake_server, off.id, name="shell-2")
+        for server, file_transfer in ((allowed, True), (plain, False)):
+            async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
+                assert await open_terminal(ws, server.id) == {"type": "accepted"}
+                opened = await next_text(ws)
+                assert opened["type"] == "opened" and opened["file_transfer"] is file_transfer
+
+
+async def test_the_live_session_holds_its_files_account_and_sign_in(api, clock, socket_base, fake_server):
+    group = await make_group("staging")
+    async with signed_in(api, clock, OWNER, "owner") as (_, browser):
+        server = await terminal_server(browser, fake_server, group.id)
+        cookie = browser.cookies.get(COOKIE)
+        async with SessionLocal() as db:
+            auth_session = await db.scalar(select(AuthSession).where(AuthSession.token_hash == hash_token(cookie)))
+        async with connect(socket_base, PATH, cookie) as ws:
+            assert await open_terminal(ws, server.id) == {"type": "accepted"}
+            opened = await next_text(ws)
+            live_session = live.get(uuid.UUID(opened["session_id"]))
+            assert live_session.account == "ops"
+            assert live_session.auth_session_id == auth_session.id
+            files = live_session.files
+            assert files is not None and not files.closed
+        await eventually(lambda: files.closed, timeout=10)

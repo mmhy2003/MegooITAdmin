@@ -43,8 +43,8 @@ function newHours(): SessionHours {
 }
 
 /**
- * The Owner sets what a group's remote access requires (a reason, a code, allowed hours and the idle timeout) and how
- * long the group keeps its recordings.
+ * The Owner sets what a group's remote access requires (a reason, a code, allowed hours and the idle timeout), whether
+ * it allows file transfer, and how long the group keeps its recordings.
  */
 export function SessionPolicyDialog({ group, open, onOpenChange, onSaved }: Props) {
   return (
@@ -61,6 +61,7 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
   const saved = group.session_policy;
   const [requireReason, setRequireReason] = useState(saved.require_reason);
   const [requireCode, setRequireCode] = useState(saved.require_second_factor);
+  const [fileTransfer, setFileTransfer] = useState(saved.file_transfer);
   const [limited, setLimited] = useState(saved.hours !== null);
   // Kept while the switch is off, so turning it on again brings the same hours back.
   const [hours, setHours] = useState<SessionHours>(saved.hours ?? newHours);
@@ -84,6 +85,7 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
     hours: limited ? { ...hours, days: [...hours.days].sort((a, b) => a - b) } : null,
     idle_minutes: idleMinutes,
     recording_days: recordingDays,
+    file_transfer: fileTransfer,
   };
   const unchanged = JSON.stringify(policy) === JSON.stringify(saved);
 
@@ -134,6 +136,21 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
           </div>
           <p id="policy-code-hint" className="text-sm text-muted-foreground">
             A code covers this group for 10 minutes in that browser.
+          </p>
+        </div>
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Switch
+              id="policy-files"
+              aria-describedby="policy-files-hint"
+              checked={fileTransfer}
+              onCheckedChange={setFileTransfer}
+            />
+            <Label htmlFor="policy-files">Allow file transfer</Label>
+          </div>
+          <p id="policy-files-hint" className="text-sm text-muted-foreground">
+            Upload, download, rename, delete and edit in the terminal&apos;s Files panel. Every action is recorded with
+            its hash.
           </p>
         </div>
         <div className="space-y-3">

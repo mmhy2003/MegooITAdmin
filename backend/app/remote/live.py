@@ -1,13 +1,20 @@
 """The live terminal sessions of this process. It holds this process's live sessions only, as the one backend runs
 them: watching and ending a session work inside that process, with no Valkey. Each live session keeps the last
 TAIL_BYTES of its output for a new watcher, feeds its watchers what the server prints, and takes an Owner's request to
-end. A watcher that falls more than WATCHER_QUEUE_BYTES behind is dropped. Nothing here awaits but Watcher.next."""
+end. A watcher that falls more than WATCHER_QUEUE_BYTES behind is dropped. It also holds the session's file side, its
+account and the sign-in that opened it, and when it was last active: typing, or a file action, which touch() tells the
+bridge about. Nothing here awaits but Watcher.next."""
 
 import asyncio
+import time
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from app.remote.sessions import SessionFacts
+
+if TYPE_CHECKING:
+    from app.remote.files import SessionFiles
 
 TAIL_BYTES = 262_144
 WATCHER_QUEUE_BYTES = 1_048_576
@@ -61,6 +68,22 @@ class LiveSession:
     end_note: str | None = None
     # Set once the session's row is closed.
     closed: asyncio.Event = field(default_factory=asyncio.Event)
+    account: str = ""
+    # The browser sign-in (AuthSession) that opened the terminal.
+    auth_session_id: UUID | None = None
+    files: "SessionFiles | None" = None
+    # When the person last typed or acted on a file, on the monotonic clock.
+    last_active: float = field(default_factory=time.monotonic)
+    # Set by touch(): a file action the browser is not told about yet.
+    activity: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def touch(self) -> None:
+        """A file action: moves the idle clock and wakes the task that tells the browser."""
+        self.last_active = time.monotonic()
+        self.activity.set()
+
+    def transfers_running(self) -> int:
+        return 0 if self.files is None else self.files.running
 
     def output(self, data: bytes) -> None:
         self.tail += data
@@ -104,8 +127,18 @@ class LiveSession:
 _live: dict[UUID, LiveSession] = {}
 
 
-def new_live(facts: SessionFacts, cols: int, rows: int) -> LiveSession:
-    return LiveSession(facts=facts, cols=cols, rows=rows)
+def new_live(
+    facts: SessionFacts,
+    cols: int,
+    rows: int,
+    *,
+    account: str = "",
+    auth_session_id: UUID | None = None,
+    files: "SessionFiles | None" = None,
+) -> LiveSession:
+    return LiveSession(
+        facts=facts, cols=cols, rows=rows, account=account, auth_session_id=auth_session_id, files=files
+    )
 
 
 def register(live: LiveSession) -> None:

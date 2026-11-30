@@ -6,6 +6,7 @@ import contextlib
 import itertools
 import json
 import logging
+import uuid
 
 import pytest
 from auth_helpers import add_grant, events, make_group, set_switch, signed_in
@@ -19,6 +20,7 @@ from app.auth.sessions import COOKIE
 from app.core.db import SessionLocal
 from app.inventory.models import Server
 from app.main import create_app
+from app.remote import live
 from app.remote.policy import SessionPolicy
 
 PATH = "/api/ws/terminal"
@@ -120,6 +122,47 @@ async def test_a_later_policy_change_does_not_move_the_idle_timeout(api, clock, 
             assert (await opened_terminal(ws, server.id))["idle_seconds"] == 0.5
             await set_policy(group.id, SessionPolicy(idle_minutes=240))
             await assert_ended(ws, "idle", timeout=3)
+
+
+async def test_a_touch_keeps_the_session_open_and_sends_active(api, clock, socket_base, fake_server, short_idle,
+                                                               monkeypatch):
+    monkeypatch.setattr("app.remote.terminal.ACTIVE_EVERY", 0.3)
+    group = await make_group("staging")
+    async with signed_in(api, clock, OWNER, "owner") as (_, browser):
+        server = await terminal_server(browser, fake_server, group.id)
+        async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
+            live_session = live.get(uuid.UUID((await opened_terminal(ws, server.id))["session_id"]))
+            texts = []
+
+            async def collect() -> None:
+                while True:
+                    message = await ws.recv()
+                    if isinstance(message, str):
+                        texts.append(json.loads(message))
+
+            collecting = asyncio.create_task(collect())
+            try:
+                for _ in range(8):
+                    live_session.touch()
+                    await asyncio.sleep(0.2)
+                assert (await session_rows())[0].ended_at is None
+            finally:
+                collecting.cancel()
+    assert texts and all(text == {"type": "active"} for text in texts)
+    assert len(texts) <= 6  # at most once per ACTIVE_EVERY over 1.6 s
+
+
+async def test_a_running_transfer_keeps_an_idle_session_open(api, clock, socket_base, fake_server, short_idle):
+    group = await make_group("staging")
+    async with signed_in(api, clock, OWNER, "owner") as (_, browser):
+        server = await terminal_server(browser, fake_server, group.id)
+        async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
+            live_session = live.get(uuid.UUID((await opened_terminal(ws, server.id))["session_id"]))
+            async with live_session.files.transfer():
+                await asyncio.sleep(1.5)
+                assert (await session_rows())[0].ended_at is None
+            await assert_ended(ws, "idle")
+    await assert_closed_row("idle")
 
 
 @pytest.fixture
