@@ -1,0 +1,22 @@
+#!/bin/bash
+# Makes a new self-signed certificate for the shadow server and, unless --no-restart, stops the running shadow server
+# (entrypoint.sh starts it again with the new one) and waits until the RDP port answers again.
+set -e
+CONFIG=/root/.config/freerdp/shadow
+mkdir -p "$CONFIG"
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=fake-desktop" \
+  -keyout "$CONFIG/shadow.key.new" -out "$CONFIG/shadow.crt.new" 2> /dev/null
+mv "$CONFIG/shadow.key.new" "$CONFIG/shadow.key"
+mv "$CONFIG/shadow.crt.new" "$CONFIG/shadow.crt"
+[ "$1" = "--no-restart" ] && exit 0
+pkill -f "^freerdp-shadow-cli3 " || true
+port=${RDP_PORT:-3389}
+for _ in $(seq 1 100); do
+  sleep 0.2
+  if pgrep -f "^freerdp-shadow-cli3 " > /dev/null && (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null; then
+    echo "The fake desktop has a new certificate."
+    exit 0
+  fi
+done
+echo "The shadow server did not come back." >&2
+exit 1

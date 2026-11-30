@@ -49,10 +49,10 @@ Run these before any merge:
 
 - **Backend** (`backend/`): `megoocolab-runner services run test -- uv run pytest`, then the container start-up
   tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts PostgreSQL with
-  TimescaleDB and pgvector, Valkey and the fake server, and sets `TEST_DATABASE_COLLECTOR_URL` for the
-  collector's role and `TEST_DATABASE_LOGS_URL` for the logs worker's role. The tests set `RECORDING_SWEEPER=false`,
-  so the hourly sweeper that deletes recordings past their group's retention does not start; its tests call
-  `sweep()` themselves.
+  TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
+  `TEST_DATABASE_COLLECTOR_URL` for the collector's role and `TEST_DATABASE_LOGS_URL` for the logs worker's role.
+  The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
+  does not start; its tests call `sweep()` themselves.
 - **Frontend** (`frontend/`): `npx tsc --noEmit`, `npx eslint <changed files>` and `npm test`, then the image
   check: `megoocolab-runner services run web -- npm run test:image`.
 - **Stack** (`backend/`): `megoocolab-runner services run stack -- uv run pytest -m stack`. It starts the whole
@@ -106,6 +106,9 @@ that file. CI does not replace the checks above: run them before you push.
 - The test set starts its own fake server. `make up STACK=dev` and `make up STACK=e2e` start one too and authorize
   that stack's key on it: register it as address `fake-server`, port 22. `make fake-server-swap STACK=dev` gives
   it new host keys. Never run `fake-server-swap` without `STACK=`.
+- The test set also starts its own fake desktop (`tools/fake-desktop`): an X screen served over RDP with NLA by
+  FreeRDP's shadow server (account `desk`, a self-signed certificate) and over VNC by x11vnc, with `guacd` in its
+  network, so both reach it at `127.0.0.1` on `RDP_PORT` and `VNC_PORT`. Never connect to a real desktop.
 - The fake server is prepared by `backend/app/ssh/megoo-setup.sh`, like a real one. It has `megoo` plus the wrong
   accounts `megoo-docker`, `megoo-root`, `megoo-nologs`, `megoo-nosudo` and `megoo-wide`, and `ops`, a plain
   terminal account without sudo.
