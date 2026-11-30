@@ -138,9 +138,44 @@ describe("TerminalSession.start", () => {
     });
   });
 
-  it("has no watchers and no end note at first", () => {
+  it("has no watchers, no end note and no file transfer at first", () => {
     const s = make();
-    expect(s.snapshot()).toMatchObject({ watchers: 0, endNote: null });
+    expect(s.snapshot()).toMatchObject({ watchers: 0, endNote: null, fileTransfer: false });
+  });
+
+  it("knows on opened whether file transfer is on", async () => {
+    const s = make();
+    const started = s.start();
+    const ws = socket();
+    ws.open();
+    ws.receive({ type: "accepted" });
+    await started;
+    ws.receive({ type: "opened", session_id: "r1", idle_seconds: 900, file_transfer: true });
+    expect(s.snapshot().fileTransfer).toBe(true);
+  });
+
+  it("moves the last input to now on active", async () => {
+    const { s, ws } = await connected();
+    clock += 5_000;
+    ws.receive({ type: "active" });
+    expect(s.snapshot().lastInputAt).toBe(clock);
+  });
+
+  it("moves the last input to now on touch() while connected, and not otherwise", async () => {
+    const fresh = make();
+    fresh.touch();
+    expect(fresh.snapshot().lastInputAt).toBeNull();
+    fresh.dispose();
+
+    const { s, ws } = await connected();
+    clock += 5_000;
+    s.touch();
+    expect(s.snapshot().lastInputAt).toBe(clock);
+    ws.receive({ type: "ended", reason: "exited", exit_status: 0, duration_seconds: 5 });
+    const ended = clock;
+    clock += 5_000;
+    s.touch();
+    expect(s.snapshot().lastInputAt).toBe(ended);
   });
 
   it("keeps the count of watchers", async () => {

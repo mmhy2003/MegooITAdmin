@@ -1,4 +1,7 @@
-/** The terminal socket's messages (see `backend/app/remote/terminal.py`), and the texts of its refusals and ends. */
+/**
+ * The terminal socket's messages (see `backend/app/remote/terminal.py`), and the texts of its refusals and ends.
+ * `opened` says whether the group allows file transfer; `active` says a file action moved the backend's idle clock.
+ */
 
 export const TERMINAL_PATH = "/api/ws/terminal";
 /** The largest binary frame the browser sends: a paste goes in frames of this size, under the backend's 64 KiB. */
@@ -47,7 +50,8 @@ export type ServerMessage =
   | { type: "refused"; detail: string }
   | { type: "accepted" }
   | { type: "failed"; detail: string }
-  | { type: "opened"; session_id: string; idle_seconds: number }
+  | { type: "opened"; session_id: string; idle_seconds: number; file_transfer: boolean }
+  | { type: "active" }
   | { type: "data"; bytes: Uint8Array }
   | { type: "watchers"; count: number }
   | { type: "ended"; reason: string; exit_status: number | null; duration_seconds: number; note: string | null };
@@ -76,12 +80,19 @@ export function parseServerMessage(data: unknown): ServerMessage | null {
   switch (m.type) {
     case "accepted":
       return { type: "accepted" };
+    case "active":
+      return { type: "active" };
     case "refused":
     case "failed":
       return typeof m.detail === "string" ? { type: m.type, detail: m.detail } : null;
     case "opened":
       return typeof m.session_id === "string" && typeof m.idle_seconds === "number"
-        ? { type: "opened", session_id: m.session_id, idle_seconds: m.idle_seconds }
+        ? {
+            type: "opened",
+            session_id: m.session_id,
+            idle_seconds: m.idle_seconds,
+            file_transfer: m.file_transfer === true,
+          }
         : null;
     case "watchers":
       return typeof m.count === "number" ? { type: "watchers", count: m.count } : null;

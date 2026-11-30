@@ -64,11 +64,25 @@ describe("parseServerMessage", () => {
       type: "opened",
       session_id: "s1",
       idle_seconds: 900,
+      file_transfer: false,
     });
     expect(
       parseServerMessage(JSON.stringify({ type: "ended", reason: "exited", exit_status: 0, duration_seconds: 12 })),
     ).toEqual({ type: "ended", reason: "exited", exit_status: 0, duration_seconds: 12, note: null });
     expect(parseServerMessage(JSON.stringify({ type: "watchers", count: 2 }))).toEqual({ type: "watchers", count: 2 });
+  });
+
+  it("reads file_transfer of opened, false from an older backend that does not send it", () => {
+    expect(
+      parseServerMessage(JSON.stringify({ type: "opened", session_id: "s1", idle_seconds: 900, file_transfer: true })),
+    ).toEqual({ type: "opened", session_id: "s1", idle_seconds: 900, file_transfer: true });
+    expect(parseServerMessage(JSON.stringify({ type: "opened", session_id: "s1", idle_seconds: 900 }))).toMatchObject({
+      file_transfer: false,
+    });
+  });
+
+  it("reads active", () => {
+    expect(parseServerMessage(JSON.stringify({ type: "active" }))).toEqual({ type: "active" });
   });
 
   it("reads the note of ended, or null when there is none", () => {
