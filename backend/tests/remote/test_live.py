@@ -127,3 +127,23 @@ async def test_the_registry_registers_gets_and_unregisters():
 
     assert live.get(session.facts.id) is None
     live.unregister(session.facts.id)  # a second time is harmless
+
+
+async def test_touch_moves_the_clock_and_sets_activity():
+    session = live.new_live(_facts(), 80, 24, account="ops")
+    session.last_active -= 60
+    before = session.last_active
+    assert not session.activity.is_set()
+
+    session.touch()
+
+    assert session.last_active > before + 59
+    assert session.activity.is_set()
+    assert session.account == "ops"
+
+
+async def test_transfers_running_is_0_without_files():
+    session = live.new_live(_facts(), 80, 24)
+
+    assert session.files is None and session.auth_session_id is None
+    assert session.transfers_running() == 0

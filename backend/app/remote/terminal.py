@@ -13,12 +13,15 @@ Backend to browser:
     {"type":"accepted"}: the open is allowed and the backend connects.
     {"type":"failed","detail"}: the connection or the shell did not open: unreachable, key_refused, ssh_error or
         host_key_changed.
-    {"type":"opened","session_id","idle_seconds"}: the shell is up and its row recorded; bytes flow from now.
+    {"type":"opened","session_id","idle_seconds","file_transfer"}: the shell is up and its row recorded; bytes flow
+        from now. file_transfer is the group's File transfer switch at open.
     Binary frames: the shell's output, each sent before the next is read, so a slow browser holds the SSH window back.
     {"type":"watchers","count"}: how many Owners watch the session now, whenever it changes.
+    {"type":"active"}: a file action moved the idle clock; sent at most every ACTIVE_EVERY seconds.
     {"type":"ended","reason","exit_status","duration_seconds","note"}: the session ended, for one of these reasons:
         exited: the shell ended; exit_status is its status, or null after a signal.
-        idle: nothing was typed for the group's idle timeout, as it was at open. Resizes are not typing.
+        idle: nothing was typed, and no file acted on, for the group's idle timeout, as it was at open, while no
+            transfer ran. Resizes are not typing.
         signed_out: the recheck found the person's session ended; the socket then closes with 4401.
         forbidden: the recheck found Connect SSH no longer held in the server's current group.
         not_found: the recheck found the server deleted, or in a group the person no longer sees.
@@ -45,8 +48,12 @@ takes an Owner's request to end. Its recording's size, and who ended it, are sto
 
 Tasks of an open session, in one TaskGroup: _to_shell (the browser's frames and resizes), _to_browser (the shell's
 output), _idle (every WATCH_EVERY seconds), _recheck (every RECHECK_EVERY seconds), _flush (the recording, every
-recording.FLUSH_EVERY seconds), _tell_watchers (the watchers message) and _wait_end (an Owner's request to end). Each
-ends the session by raising _Ended, and the others are cancelled. One lock orders the sends of the tasks.
+recording.FLUSH_EVERY seconds), _tell_watchers (the watchers message), _tell_active (the active message) and _wait_end
+(an Owner's request to end). Each ends the session by raising _Ended, and the others are cancelled. One lock orders the
+sends of the tasks.
+
+The session's SessionFiles (app.remote.files) works on the same connection. It closes after the shell and before the
+connection, so a transfer still running then fails.
 """
 
 import asyncio
@@ -54,7 +61,6 @@ import logging
 import time
 from contextlib import AsyncExitStack
 from collections.abc import Awaitable
-from dataclasses import dataclass, field
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -73,6 +79,7 @@ from app.inventory.connection import ConnectionRefused, open_connection
 from app.inventory.models import Server, ServerGroup
 from app.core.config import get_settings
 from app.remote import live, recording, sessions, verification
+from app.remote.files import SessionFiles
 from app.remote.live import LiveSession
 from app.remote.policy import SessionPolicy, clean_reason, first_refusal, policy_of
 from app.remote.recording import Recorder, RecordingFailed, RecordingLimit
@@ -86,6 +93,7 @@ OPEN_TIMEOUT = 10.0
 RECHECK_EVERY = 30.0
 KEEPALIVE = 30.0
 WATCH_EVERY = 1.0
+ACTIVE_EVERY = 10.0
 MAX_FRAME = 65_536
 MAX_TEXT = 4096
 MAX_REASON = 500
@@ -151,13 +159,6 @@ class _Ended(Exception):
         self.code = code
         self.exit_status = exit_status
         self.tell = tell and code is not None
-
-
-@dataclass
-class _Typing:
-    """When the person last typed, on the monotonic clock."""
-
-    last: float = field(default_factory=time.monotonic)
 
 
 async def _close(websocket: WebSocket, code: int) -> None:
@@ -276,11 +277,9 @@ async def _recorded(step: Awaitable[None]) -> None:
         raise _Ended("recording_failed", NORMAL) from None
 
 
-async def _to_shell(
-    websocket: WebSocket, shell: client.Shell, typing: _Typing, recorder: Recorder, live_session: LiveSession
-) -> None:
+async def _to_shell(websocket: WebSocket, shell: client.Shell, recorder: Recorder, live_session: LiveSession) -> None:
     """Records the browser's binary frames and types them into the shell, and applies its resizes. Only a binary frame
-    is typing."""
+    is typing; it moves the idle clock without touch(), as the browser knows it typed."""
     while True:
         try:
             message = await _receive(websocket)
@@ -289,7 +288,7 @@ async def _to_shell(
         if isinstance(message, bytes):
             if len(message) > MAX_FRAME:
                 raise _too_large()
-            typing.last = time.monotonic()
+            live_session.last_active = time.monotonic()
             await _recorded(recorder.input(message))
             try:
                 await shell.write(message)
@@ -331,11 +330,11 @@ async def _to_browser(
             raise _Ended("disconnected", None) from None
 
 
-async def _idle(typing: _Typing, idle_after: float) -> None:
-    """Ends the session once nothing was typed for idle_after seconds."""
+async def _idle(live_session: LiveSession, idle_after: float) -> None:
+    """Ends the session once it was not active for idle_after seconds and no transfer runs."""
     while True:
         await asyncio.sleep(WATCH_EVERY)
-        if time.monotonic() - typing.last >= idle_after:
+        if live_session.transfers_running() == 0 and time.monotonic() - live_session.last_active >= idle_after:
             raise _Ended("idle", NORMAL)
 
 
@@ -375,6 +374,19 @@ async def _tell_watchers(websocket: WebSocket, live_session: LiveSession, send_l
             raise _Ended("disconnected", None) from None
 
 
+async def _tell_active(websocket: WebSocket, live_session: LiveSession, send_lock: asyncio.Lock) -> None:
+    """Tells the browser a file action moved the idle clock, at most every ACTIVE_EVERY seconds."""
+    while True:
+        await live_session.activity.wait()
+        live_session.activity.clear()
+        try:
+            async with send_lock:
+                await websocket.send_json({"type": "active"})
+        except WebSocketDisconnect:
+            raise _Ended("disconnected", None) from None
+        await asyncio.sleep(ACTIVE_EVERY)
+
+
 async def _wait_end(live_session: LiveSession) -> None:
     """Ends the session once an Owner asks."""
     await live_session.end_requested.wait()
@@ -394,22 +406,23 @@ async def _bridge(
     """Tells the browser the session opened, then moves bytes both ways until a task ends the session. The idle
     timeout is the policy's at open."""
     idle_after = idle_seconds(policy.idle_minutes)
-    message = {"type": "opened", "session_id": str(opened.id), "idle_seconds": idle_after}
+    message = {"type": "opened", "session_id": str(opened.id), "idle_seconds": idle_after,
+               "file_transfer": policy.file_transfer}
     try:
         await websocket.send_json(message)
     except WebSocketDisconnect:
         return _Ended("disconnected", None)
     ended = _Ended("error", NORMAL)
-    typing = _Typing()
     send_lock = asyncio.Lock()
     try:
         async with asyncio.TaskGroup() as group:
-            group.create_task(_to_shell(websocket, shell, typing, recorder, live_session))
+            group.create_task(_to_shell(websocket, shell, recorder, live_session))
             group.create_task(_to_browser(websocket, shell, recorder, live_session, send_lock))
-            group.create_task(_idle(typing, idle_after))
+            group.create_task(_idle(live_session, idle_after))
             group.create_task(_recheck(signed, asked.server_id, asked.account))
             group.create_task(_flush(recorder))
             group.create_task(_tell_watchers(websocket, live_session, send_lock))
+            group.create_task(_tell_active(websocket, live_session, send_lock))
             group.create_task(_wait_end(live_session))
     except* _Ended as ends:
         ended = ends.exceptions[0]
@@ -460,7 +473,7 @@ async def _session(
     websocket: WebSocket, signed: SocketSession, asked: OpenIn, server: Server, policy: SessionPolicy, source: Source
 ) -> None:
     """Connects, opens the shell, its row, its recording and its LiveSession, bridges it, then closes the shell, the
-    connection, the recording and the row, in that order."""
+    session's files, the connection, the recording and the row, in that order."""
     actor = actor_of(signed.user)
     try:
         await websocket.send_json({"type": "accepted"})
@@ -474,6 +487,8 @@ async def _session(
             conn = await stack.enter_async_context(
                 open_connection(server, actor=actor, source=source, username=asked.account, keepalive=KEEPALIVE)
             )
+            files = SessionFiles(conn)
+            stack.push_async_callback(files.close)
             shell = await stack.enter_async_context(client.shell(conn, asked.cols, asked.rows))
             try:
                 opened = await sessions.open_session(
@@ -488,7 +503,9 @@ async def _session(
                 facts = sessions.SessionFacts(
                     opened.id, server.id, server.name, server.server_group_id, signed.user.id, signed.user.name
                 )
-                live_session = live.new_live(facts, asked.cols, asked.rows)
+                live_session = live.new_live(
+                    facts, asked.cols, asked.rows, account=asked.account, auth_session_id=signed.session_id, files=files
+                )
                 live.register(live_session)
                 ended = await _bridge(websocket, signed, asked, shell, opened, policy, recorder, live_session)
     except (ConnectionRefused, client.SshFailure) as error:
