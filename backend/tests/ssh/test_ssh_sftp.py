@@ -163,6 +163,15 @@ async def test_stat_follows_a_link_and_lstat_does_not(here):
     assert (await here.s.lstat(f"{here.folder}/l")).kind == "link"
 
 
+async def test_readlink_gives_a_links_target_and_none_for_anything_else(here):
+    here.sh("printf abc > a.txt && ln -s a.txt l && ln -s gone broken")
+
+    assert await here.s.readlink(f"{here.folder}/l") == "a.txt"
+    assert await here.s.readlink(f"{here.folder}/broken") == "gone"
+    assert await here.s.readlink(f"{here.folder}/a.txt") is None
+    assert await here.s.readlink(f"{here.folder}/missing") is None
+
+
 async def test_each_refusal_has_its_reason(here):
     here.sh("touch a.txt && mkdir d")
 

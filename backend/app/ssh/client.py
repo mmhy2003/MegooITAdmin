@@ -618,6 +618,14 @@ class Sftp:
         with _sftp_errors():
             return _stat_of(await self._client.stat(path))
 
+    async def readlink(self, path: str) -> str | None:
+        """A link's target; None for anything else, or when it could not be read."""
+        with suppress(FileRefused):
+            with _sftp_errors():
+                target = await self._client.readlink(path.encode())
+            return target.decode("utf-8", "replace")
+        return None
+
     @asynccontextmanager
     async def reader(self, path: str) -> AsyncIterator[SftpReader]:
         """Opens the file for reading; FileRefused("is_a_directory") for a folder."""

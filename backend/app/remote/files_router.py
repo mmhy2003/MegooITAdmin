@@ -32,9 +32,21 @@ from app.core.config import get_settings
 from app.core.db import DbSession
 from app.inventory.models import Server, ServerGroup
 from app.remote import files, live
-from app.remote.actions import SFTP_DOWNLOADED, SFTP_UPLOADED
+from app.remote.actions import SFTP_DELETED, SFTP_DOWNLOADED, SFTP_EDITED, SFTP_RENAMED, SFTP_UPLOADED
 from app.remote.file_events import file_event
-from app.remote.file_schemas import DownloadCheckOut, EntryOut, FolderOut, TextFileOut, UploadOut
+from app.remote.file_schemas import (
+    DeletedOut,
+    DeleteIn,
+    DownloadCheckOut,
+    EntryOut,
+    FolderOut,
+    RenamedOut,
+    RenameIn,
+    TextFileOut,
+    TextSavedOut,
+    TextSaveIn,
+    UploadOut,
+)
 from app.remote.files import BadPath, HashFailed, SessionEnded, SessionFiles, TooManyTransfers
 from app.remote.live import LiveSession
 from app.remote.models import RemoteSession
@@ -66,6 +78,8 @@ FILE_STATUS: dict[str, tuple[int, str]] = {
     "too_large": (413, "too_large"),
     "not_text": (415, "not_text"),
     "cross_site": (403, "cross_site"),
+    # A save of a file that changed on the server since the editor opened it.
+    "changed_on_server": (409, "changed_on_server"),
     # An upload whose browser left: nobody reads the answer.
     "cancelled": (400, "cancelled"),
 }
@@ -503,3 +517,140 @@ async def _upload(own: Own, request: Request, db: DbSession, target: str, replac
     )
     await record(db, event)
     return UploadOut(path=target, size=size, sha256=digest)
+
+
+async def _before(own: Own, sftp: client.Sftp, path: str, size: int | None) -> dict:
+    """The size and hash of the file a save replaces. The editor opens at most files.TEXT_MAX bytes, so a larger file
+    is hashed on the server rather than read here."""
+    data = bytearray()
+    async with sftp.reader(path) as reader:
+        while len(data) <= files.TEXT_MAX and (chunk := await reader.read()):
+            data += chunk
+    if len(data) > files.TEXT_MAX:
+        return {"size": size, "sha256": await own.files.sha256_of(path)}
+    return {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+@router.put("/remote-sessions/{session_id}/files/text", dependencies=[audited(SFTP_EDITED)])
+async def save_text(own: OwnSession, db: DbSession, body: TextSaveIn) -> TextSavedOut:
+    """The editor's text as the file, following links, written in place so its owner and mode stay. The event holds
+    the size and hash before and after. A file whose hash is no longer the one the editor opened is refused
+    changed_on_server unless `overwrite`, which the event then says; the same content answers 409 no_change and is
+    not recorded. Refusals, each a failed sftp.edited event: bad_path, too_large (over files.TEXT_MAX bytes),
+    is_a_directory or not_a_file, changed_on_server, and the server's."""
+    path = body.path
+    try:
+        path = files.clean_path(body.path)
+    except BadPath:
+        await _refuse(own, SFTP_EDITED, "bad_path", path=path)
+    data = body.content.encode()
+    if len(data) > files.TEXT_MAX:
+        await _refuse(own, SFTP_EDITED, "too_large", path=path, kind="file", size=len(data))
+    try:
+        sftp = await own.files.sftp()
+        found = await sftp.stat(path)
+    except FILE_ERRORS as error:
+        await _refuse(own, SFTP_EDITED, _reason_of(error, own.files), path=path)
+    if found.kind != "file":
+        reason = "is_a_directory" if found.kind == "folder" else "not_a_file"
+        await _refuse(own, SFTP_EDITED, reason, path=path, kind=found.kind, size=found.size)
+    try:
+        before = await _before(own, sftp, path, found.size)
+    except FILE_ERRORS as error:
+        await _refuse(own, SFTP_EDITED, _reason_of(error, own.files), path=path, kind="file", size=found.size)
+    extra: dict = {"before": before}
+    overwritten = before["sha256"] != body.expected_sha256
+    if overwritten and not body.overwrite:
+        await _refuse(own, SFTP_EDITED, "changed_on_server", path=path, kind="file", size=len(data), extra=extra)
+    sha256 = hashlib.sha256(data).hexdigest()
+    if sha256 == before["sha256"]:
+        raise HTTPException(409, "no_change")
+    if overwritten:
+        extra["overwrite"] = True
+    try:
+        async with sftp.writer(path, exclusive=False) as writer:
+            for start in range(0, len(data), client.SFTP_CHUNK):
+                await writer.write(data[start : start + client.SFTP_CHUNK])
+        modified = (await sftp.stat(path)).modified
+    except FILE_ERRORS as error:
+        await _refuse(own, SFTP_EDITED, _reason_of(error, own.files), path=path, kind="file", extra=extra)
+    event = file_event(
+        SFTP_EDITED, own.live, own.user, own.source, path=path, kind="file", size=len(data), sha256=sha256, extra=extra
+    )
+    await record(db, event)
+    return TextSavedOut(path=path, size=len(data), sha256=sha256, modified=_time(modified))
+
+
+async def _subject(
+    own: Own, action: str, path: str, extra: dict
+) -> tuple[client.Sftp, client.FileStat, int | None, str | None]:
+    """What a rename or a delete acts on, not following links: the SFTP client, its stat, and a file's size and hash,
+    taken before the action. A link's target joins `extra`. Refuses with a failed event anything but a file, a folder
+    or a link (not_a_file), a file whose hash cannot be computed (hash_failed), and the server's refusals."""
+    kind = size = None
+    try:
+        sftp = await own.files.sftp()
+        found = await sftp.lstat(path)
+        kind = found.kind
+        size = found.size if kind == "file" else None
+        if kind == "other":
+            await _refuse(own, action, "not_a_file", path=path, kind=kind, extra=extra)
+        sha256 = await own.files.sha256_of(path) if kind == "file" else None
+        if kind == "link":
+            extra["link_target"] = await sftp.readlink(path)
+    except FILE_ERRORS as error:
+        await _refuse(own, action, _reason_of(error, own.files), path=path, kind=kind, size=size, extra=extra)
+    return sftp, found, size, sha256
+
+
+@router.post("/remote-sessions/{session_id}/files/rename", dependencies=[audited(SFTP_RENAMED)])
+async def rename(own: OwnSession, db: DbSession, body: RenameIn) -> RenamedOut:
+    """Renames a file, a folder or a link itself, never replacing what the new path holds (409 exists). A file is
+    hashed first: no hash, no rename. The event holds the new path, and a link's target. Refusals, each a failed
+    sftp.renamed event: bad_path (also "/"), not_a_file, hash_failed, exists and the server's."""
+    path, new_path = body.path, body.new_path
+    try:
+        path, new_path = files.clean_path(body.path), files.clean_path(body.new_path)
+    except BadPath:
+        await _refuse(own, SFTP_RENAMED, "bad_path", path=path, extra={"new_path": new_path})
+    extra: dict = {"new_path": new_path}
+    if "/" in (path, new_path):
+        await _refuse(own, SFTP_RENAMED, "bad_path", path=path, extra=extra)
+    sftp, found, size, sha256 = await _subject(own, SFTP_RENAMED, path, extra)
+    try:
+        await sftp.rename(path, new_path)
+    except FILE_ERRORS as error:
+        reason = _reason_of(error, own.files)
+        await _refuse(own, SFTP_RENAMED, reason, path=path, kind=found.kind, size=size, extra=extra)
+    event = file_event(
+        SFTP_RENAMED, own.live, own.user, own.source, path=path, kind=found.kind, size=size, sha256=sha256, extra=extra
+    )
+    await record(db, event)
+    return RenamedOut(path=path, new_path=new_path)
+
+
+@router.post("/remote-sessions/{session_id}/files/delete", dependencies=[audited(SFTP_DELETED)])
+async def delete(own: OwnSession, db: DbSession, body: DeleteIn) -> DeletedOut:
+    """Deletes a file, an empty folder or a link itself, never what it leads to. A file is hashed first: no hash, no
+    delete. A link's event holds its target. Refusals, each a failed sftp.deleted event: bad_path, not_a_file,
+    hash_failed, not_empty and the server's."""
+    path = body.path
+    try:
+        path = files.clean_path(body.path)
+    except BadPath:
+        await _refuse(own, SFTP_DELETED, "bad_path", path=path)
+    extra: dict = {}
+    sftp, found, size, sha256 = await _subject(own, SFTP_DELETED, path, extra)
+    try:
+        if found.kind == "folder":
+            await sftp.rmdir(path)
+        else:
+            await sftp.remove(path)
+    except FILE_ERRORS as error:
+        reason = _reason_of(error, own.files)
+        await _refuse(own, SFTP_DELETED, reason, path=path, kind=found.kind, size=size, extra=extra)
+    event = file_event(
+        SFTP_DELETED, own.live, own.user, own.source, path=path, kind=found.kind, size=size, sha256=sha256, extra=extra
+    )
+    await record(db, event)
+    return DeletedOut(path=path)
