@@ -160,6 +160,21 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
 - Passwords typed by hand are in the recording. The player keeps the typed input hidden until Typed input is
   switched on.
 
+### File transfer
+
+- The Owner switches Allow file transfer on per group in its Remote access (Settings → Server groups). It is off by
+  default, and with it off the terminal has no Files panel.
+- The Files panel works only in an open terminal, as that terminal's account, over its own SSH connection. There is
+  no folder jail: the account's own rights on the server are the limit.
+- The actions are upload (it never replaces a file without asking), download, rename (it never replaces a file),
+  delete (files and empty folders only) and edit (UTF-8 text up to 1 MiB).
+- A session runs at most 3 transfers at a time, and `FILE_TRANSFER_MAX_MB` (1024) is the largest file.
+- Each action is an audit event with the path, the size and the SHA-256: `sftp.uploaded`, `sftp.downloaded`,
+  `sftp.edited`, `sftp.renamed` and `sftp.deleted`, failures too. Owners and Auditors see them under File actions
+  on the session's Audit page.
+- File actions are not in the terminal's recording. They count as activity for the idle timeout.
+- An upload cut by a backend restart can leave its part file, `.<name>.<random>.megoo-part`, beside the target.
+
 ### Dashboard
 
 - The Dashboard lists every server the person sees, as cards or a table (Cards/Table switch; `?view=table` keeps
