@@ -105,6 +105,13 @@ describe("ConnectDialog", () => {
     expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/servers/s-1/terminal-access");
   });
 
+  it("says the session is recorded, with what is typed", async () => {
+    mockApi(OPEN);
+    renderDialog();
+
+    expect(await screen.findByText("This session is recorded, with what you type.")).toBeInTheDocument();
+  });
+
   it("opens a terminal as the first account with the trimmed reason, then goes to Sessions", async () => {
     const user = userEvent.setup();
     mockApi(OPEN);

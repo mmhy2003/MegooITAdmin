@@ -37,6 +37,9 @@ const ENDED = [
   "connection_lost",
   "error",
   "backend_restarted",
+  "terminated",
+  "recording_failed",
+  "recording_limit",
 ];
 
 describe("terminalSocketUrl", () => {
@@ -64,7 +67,19 @@ describe("parseServerMessage", () => {
     });
     expect(
       parseServerMessage(JSON.stringify({ type: "ended", reason: "exited", exit_status: 0, duration_seconds: 12 })),
-    ).toEqual({ type: "ended", reason: "exited", exit_status: 0, duration_seconds: 12 });
+    ).toEqual({ type: "ended", reason: "exited", exit_status: 0, duration_seconds: 12, note: null });
+    expect(parseServerMessage(JSON.stringify({ type: "watchers", count: 2 }))).toEqual({ type: "watchers", count: 2 });
+  });
+
+  it("reads the note of ended, or null when there is none", () => {
+    expect(
+      parseServerMessage(
+        JSON.stringify({ type: "ended", reason: "terminated", exit_status: null, duration_seconds: 5, note: "Leaving" }),
+      ),
+    ).toEqual({ type: "ended", reason: "terminated", exit_status: null, duration_seconds: 5, note: "Leaving" });
+    expect(parseServerMessage(JSON.stringify({ type: "ended", reason: "terminated", note: 3 }))).toMatchObject({
+      note: null,
+    });
   });
 
   it("reads a binary frame as output bytes", () => {
@@ -79,6 +94,8 @@ describe("parseServerMessage", () => {
     expect(parseServerMessage(JSON.stringify(null))).toBeNull();
     expect(parseServerMessage(JSON.stringify({ type: "refused" }))).toBeNull();
     expect(parseServerMessage(JSON.stringify({ type: "opened", session_id: "s1" }))).toBeNull();
+    expect(parseServerMessage(JSON.stringify({ type: "watchers", count: "2" }))).toBeNull();
+    expect(parseServerMessage(JSON.stringify({ type: "watchers" }))).toBeNull();
     expect(parseServerMessage(42)).toBeNull();
   });
 });
@@ -116,6 +133,12 @@ describe("texts", () => {
 
   it("says the platform's key was refused", () => {
     expect(failedText("key_refused")).toMatch(/platform's key/);
+  });
+
+  it("says an Owner ended the session, or that its recording stopped it", () => {
+    expect(endedText("terminated")).toBe("An Owner ended this session.");
+    expect(endedText("recording_failed")).toBe("The session ended because its recording could not be written.");
+    expect(endedText("recording_limit")).toBe("The session ended because its recording reached the size limit.");
   });
 
   it("words the limit and the hours plainly", () => {

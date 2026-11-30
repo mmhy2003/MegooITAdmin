@@ -27,7 +27,10 @@ export type EndReason =
   | "account_not_allowed"
   | "connection_lost"
   | "error"
-  | "backend_restarted";
+  | "backend_restarted"
+  | "terminated"
+  | "recording_failed"
+  | "recording_limit";
 
 export type OpenMessage = {
   type: "open";
@@ -46,7 +49,8 @@ export type ServerMessage =
   | { type: "failed"; detail: string }
   | { type: "opened"; session_id: string; idle_seconds: number }
   | { type: "data"; bytes: Uint8Array }
-  | { type: "ended"; reason: string; exit_status: number | null; duration_seconds: number };
+  | { type: "watchers"; count: number }
+  | { type: "ended"; reason: string; exit_status: number | null; duration_seconds: number; note: string | null };
 
 /** The address of the terminal socket on the page's own host. */
 export function terminalSocketUrl(location: Pick<Location, "protocol" | "host">): string {
@@ -79,6 +83,8 @@ export function parseServerMessage(data: unknown): ServerMessage | null {
       return typeof m.session_id === "string" && typeof m.idle_seconds === "number"
         ? { type: "opened", session_id: m.session_id, idle_seconds: m.idle_seconds }
         : null;
+    case "watchers":
+      return typeof m.count === "number" ? { type: "watchers", count: m.count } : null;
     case "ended":
       return typeof m.reason === "string"
         ? {
@@ -86,6 +92,7 @@ export function parseServerMessage(data: unknown): ServerMessage | null {
             reason: m.reason,
             exit_status: typeof m.exit_status === "number" ? m.exit_status : null,
             duration_seconds: typeof m.duration_seconds === "number" ? m.duration_seconds : 0,
+            note: typeof m.note === "string" ? m.note : null,
           }
         : null;
     default:
@@ -133,6 +140,9 @@ export const ENDED_TEXTS: Record<EndReason, string> = {
   connection_lost: "The connection to the server was lost.",
   error: "The session ended because of an unexpected error.",
   backend_restarted: "The session ended because MegooITAdmin restarted.",
+  terminated: "An Owner ended this session.",
+  recording_failed: "The session ended because its recording could not be written.",
+  recording_limit: "The session ended because its recording reached the size limit.",
 };
 
 /** The text for a `refused` detail. */
