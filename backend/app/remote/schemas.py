@@ -1,12 +1,14 @@
 """The request and response bodies of the remote access routes."""
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
-from app.remote.policy import SessionHours
+from app.remote.policy import SessionHours, clean_reason
+
+MAX_TERMINATE_REASON = 500
 
 
 class SecondFactorIn(BaseModel):
@@ -76,3 +78,24 @@ class RemoteSessionList(BaseModel):
     # Everyone with a session, by name, and every server name a session was on, sorted: the filters' choices.
     people: list[RemoteSessionPerson]
     servers: list[str]
+
+
+class TerminateIn(BaseModel):
+    """An Owner's reason for ending a live session: trimmed, at most 500 characters, or none."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: Annotated[str, StringConstraints(max_length=2000)] | None = None
+
+    @field_validator("reason")
+    @classmethod
+    def _cleaned(cls, reason: str | None) -> str | None:
+        reason = clean_reason(reason)
+        if reason is not None and len(reason) > MAX_TERMINATE_REASON:
+            raise ValueError(f"a reason is at most {MAX_TERMINATE_REASON} characters")
+        return reason
+
+
+class TerminateOut(BaseModel):
+    # Whether the session's row closed within TERMINATE_WAIT seconds.
+    closed: bool

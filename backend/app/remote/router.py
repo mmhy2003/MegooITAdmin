@@ -1,6 +1,8 @@
 """The routes of remote access: the Owner sets each group's policy, a person reads what a server's terminal needs, and
-gives a group's second factor, and an Owner or an Auditor lists the terminal sessions and replays their recordings."""
+gives a group's second factor, an Owner or an Auditor lists the terminal sessions and replays their recordings, and an
+Owner ends a live one."""
 
+import asyncio
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -23,7 +25,7 @@ from app.inventory.deps import group_of_server
 from app.inventory.models import Server, ServerGroup
 from app.inventory.schemas import ServerGroupOut
 from app.inventory.server_schemas import ConnectionSettings
-from app.remote import actions, history, recording, sessions, verification
+from app.remote import actions, history, live, recording, sessions, verification
 from app.remote.policy import SessionPolicy, allowed_at, apply_policy, hours_problem, local_time, policy_of
 from app.remote.recording_crypto import RecordingUndecryptable, unwrap_key
 from app.remote.schemas import (
@@ -32,9 +34,14 @@ from app.remote.schemas import (
     SecondFactorIn,
     SecondFactorOut,
     TerminalAccessOut,
+    TerminateIn,
+    TerminateOut,
 )
 
 router = APIRouter()
+
+# How long the terminate route waits for the session's row to close.
+TERMINATE_WAIT = 5.0
 
 
 @router.get(
@@ -175,3 +182,36 @@ async def replay_recording(session_id: UUID, request: Request, db: DbSession, us
     return StreamingResponse(
         recording.stream(row.id, key), media_type="application/octet-stream", headers={"Cache-Control": "no-store"}
     )
+
+
+@router.post(
+    "/remote-sessions/{session_id}/terminate",
+    dependencies=[Depends(require_owner), audited(actions.REMOTE_SESSION_TERMINATED)],
+)
+async def terminate_session(
+    session_id: UUID, request: Request, db: DbSession, user: CurrentUser, body: TerminateIn | None = None
+) -> TerminateOut:
+    """Records remote_session.terminated, asks the session's bridge to end it, and waits up to TERMINATE_WAIT seconds
+    for its row to close: closed says whether it did. A session not live in this process: 409 not_live."""
+    live_session = live.get(session_id)
+    if live_session is None:
+        raise HTTPException(409, "not_live")
+    reason = body.reason if body else None
+    await record(
+        db,
+        sessions.session_event(
+            actions.REMOTE_SESSION_TERMINATED,
+            live_session.facts,
+            actor_of(user),
+            source=source_of(request, auth_method="password", mfa=True),
+            reason=reason,
+        ),
+    )
+    # Commit first, as the bridge's close records its event under the same chain lock.
+    await db.commit()
+    live_session.request_end(user.name, reason)
+    try:
+        await asyncio.wait_for(live_session.closed.wait(), TERMINATE_WAIT)
+    except TimeoutError:
+        return TerminateOut(closed=False)
+    return TerminateOut(closed=True)
