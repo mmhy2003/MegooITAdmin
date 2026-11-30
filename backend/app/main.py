@@ -25,6 +25,7 @@ from app.notify.sender import Sender
 from app.remote.router import router as remote_router
 from app.remote.sessions import close_stale
 from app.remote.terminal import router as terminal_router
+from app.remote.watch import router as watch_router
 from app.users.router import router as users_router
 
 logger = logging.getLogger(__name__)
@@ -95,6 +96,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(notification_channels_router)
     api.include_router(remote_router)
     api.include_router(terminal_router)
+    api.include_router(watch_router)
     app.include_router(api)
     return app
 

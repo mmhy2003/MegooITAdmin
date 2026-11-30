@@ -12,6 +12,7 @@ SOCKETS: dict[str, str] = {
     "/api/ws/metrics": "live samples of the servers the person sees",
     "/api/ws/logs": "live log lines of the sources the person may read",
     "/api/ws/terminal": "a shell on a server, as an account it allows",
+    "/api/ws/terminal/watch": "an Owner watches a live terminal, read-only",
 }
 
 
