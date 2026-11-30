@@ -158,6 +158,7 @@ function ConnectBody({ server, onDone }: { server: Server; onDone: () => void })
           {!access.hours_allow_now && <Alert>{refusedText("outside_allowed_hours")}</Alert>}
         </>
       )}
+      <p className="text-sm text-muted-foreground">This session is recorded, with what you type.</p>
       <div className="flex justify-end">
         <Button type="submit" disabled={busy || !ready}>
           {busy ? "Connecting…" : "Connect"}

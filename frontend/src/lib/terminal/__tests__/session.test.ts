@@ -137,6 +137,19 @@ describe("TerminalSession.start", () => {
       lastInputAt: 2_000_000,
     });
   });
+
+  it("has no watchers and no end note at first", () => {
+    const s = make();
+    expect(s.snapshot()).toMatchObject({ watchers: 0, endNote: null });
+  });
+
+  it("keeps the count of watchers", async () => {
+    const { s, ws } = await connected();
+    ws.receive({ type: "watchers", count: 1 });
+    expect(s.snapshot().watchers).toBe(1);
+    ws.receive({ type: "watchers", count: 0 });
+    expect(s.snapshot().watchers).toBe(0);
+  });
 });
 
 describe("TerminalSession output and input", () => {
@@ -208,6 +221,12 @@ describe("TerminalSession ends", () => {
     ws.receive({ type: "ended", reason: "exited", exit_status: 0, duration_seconds: 42 });
     ws.drop(1000);
     expect(s.snapshot()).toMatchObject({ state: "ended", detail: "exited", exitStatus: 0, durationSeconds: 42 });
+  });
+
+  it("keeps the note of an Owner's end", async () => {
+    const { s, ws } = await connected();
+    ws.receive({ type: "ended", reason: "terminated", exit_status: null, duration_seconds: 7, note: "Maintenance" });
+    expect(s.snapshot()).toMatchObject({ state: "ended", detail: "terminated", endNote: "Maintenance" });
   });
 
   it("ends disconnected on a close after opened", async () => {

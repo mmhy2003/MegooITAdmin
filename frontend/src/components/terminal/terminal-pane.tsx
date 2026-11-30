@@ -3,6 +3,7 @@
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTerminalStore } from "@/components/terminal/terminal-provider";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { countdown, idleLeft, WARN_BEFORE_IDLE } from "@/lib/terminal/policy";
 import { endedText, failedText, refusedText } from "@/lib/terminal/protocol";
@@ -20,8 +21,8 @@ function useNow(ticking: boolean): number {
 }
 
 /**
- * One terminal of the Sessions page: the info bar, the idle warning, the terminal itself and, once it is not
- * connected, what happened. The terminal is attached while the pane is shown and detached, not disposed, when it goes.
+ * One terminal of the Sessions page: the info bar, the idle warning, whether an Owner watches, the terminal itself
+ * and, once it is not connected, what happened. The terminal is attached while the pane is shown and detached, not disposed, when it goes.
  */
 export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
   const store = useTerminalStore();
@@ -64,6 +65,7 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
             </div>
           )}
         </dl>
+        {connected && <Badge variant="outline">Recorded</Badge>}
         {connected && (
           <Button variant="outline" size="sm" onClick={() => store.session(id)?.disconnect()}>
             Disconnect
@@ -73,6 +75,11 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
       {left !== null && left <= WARN_BEFORE_IDLE && (
         <p role="status" className="rounded-lg border border-amber px-4 py-2 text-sm">
           {`Ends in ${countdown(left)} without typing.`}
+        </p>
+      )}
+      {snapshot.watchers > 0 && (
+        <p role="status" className="rounded-lg border border-violet px-4 py-2 text-sm">
+          An Owner is watching this session.
         </p>
       )}
       <div className="relative min-h-80 flex-1 overflow-hidden rounded-lg border bg-background p-2">
@@ -114,6 +121,7 @@ function Overlay({ snapshot }: { snapshot: SessionSnapshot }) {
           {ended ? "Session ended" : "Could not connect"}
         </h2>
         <p>{text}</p>
+        {ended && detail === "terminated" && snapshot.endNote && <p>{`Note: ${snapshot.endNote}`}</p>}
         {ended && (
           <p className="text-sm text-muted-foreground">
             {snapshot.exitStatus !== null && <span className="mr-4">{`Exit status ${snapshot.exitStatus}`}</span>}

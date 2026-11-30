@@ -23,7 +23,10 @@ export type TerminalInfo = { serverId: string; serverName: string; account: stri
 export type TerminalState = "connecting" | "connected" | "ended" | "refused" | "failed";
 export type StartResult = { ok: true } | { ok: false; detail: string };
 
-/** One terminal as the page reads it. `detail` is the refusal, the failure or the end reason; times are epoch ms. */
+/**
+ * One terminal as the page reads it. `detail` is the refusal, the failure or the end reason; times are epoch ms.
+ * `watchers` is how many Owners watch it now, and `endNote` the note an Owner gave when they ended it.
+ */
 export type SessionSnapshot = {
   id: string;
   info: TerminalInfo;
@@ -35,6 +38,8 @@ export type SessionSnapshot = {
   openedAt: number | null;
   exitStatus: number | null;
   durationSeconds: number | null;
+  watchers: number;
+  endNote: string | null;
 };
 
 export type TerminalSessionOptions = {
@@ -92,6 +97,8 @@ export class TerminalSession {
       openedAt: null,
       exitStatus: null,
       durationSeconds: null,
+      watchers: 0,
+      endNote: null,
     };
   }
 
@@ -225,12 +232,16 @@ export class TerminalSession {
         if (this.#handle !== null) this.#handle.terminal.write(m.bytes);
         else this.#pending.push(m.bytes);
         return;
+      case "watchers":
+        this.#update({ watchers: m.count });
+        return;
       case "ended":
         this.#update({
           state: "ended",
           detail: m.reason,
           exitStatus: m.exit_status,
           durationSeconds: m.duration_seconds,
+          endNote: m.note,
         });
         return;
     }

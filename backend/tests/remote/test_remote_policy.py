@@ -156,7 +156,9 @@ def test_from_is_read_and_written_by_its_alias():
 def test_a_policy_has_defaults():
     policy = SessionPolicy()
 
-    assert policy == SessionPolicy(require_reason=False, require_second_factor=False, hours=None, idle_minutes=15)
+    assert policy == SessionPolicy(
+        require_reason=False, require_second_factor=False, hours=None, idle_minutes=15, recording_days=90
+    )
 
 
 @pytest.mark.parametrize("minutes", [0, 241])
@@ -168,6 +170,17 @@ def test_idle_minutes_outside_1_to_240_are_refused(minutes):
 def test_idle_minutes_of_1_and_240_pass():
     assert SessionPolicy(idle_minutes=1).idle_minutes == 1
     assert SessionPolicy(idle_minutes=240).idle_minutes == 240
+
+
+@pytest.mark.parametrize("days", [0, 3651])
+def test_recording_days_outside_1_to_3650_are_refused(days):
+    with pytest.raises(ValidationError):
+        SessionPolicy(recording_days=days)
+
+
+def test_recording_days_of_1_and_3650_pass():
+    assert SessionPolicy(recording_days=1).recording_days == 1
+    assert SessionPolicy(recording_days=3650).recording_days == 3650
 
 
 def test_a_policy_with_an_unknown_field_is_refused():
@@ -182,12 +195,15 @@ def group(**fields) -> ServerGroup:
         "session_require_second_factor": False,
         "session_hours": None,
         "session_idle_minutes": 15,
+        "session_recording_days": 90,
     }
     return ServerGroup(**(body | fields))
 
 
 def test_a_policy_applied_to_a_group_is_read_back():
-    policy = SessionPolicy(require_reason=True, require_second_factor=True, hours=hours(), idle_minutes=30)
+    policy = SessionPolicy(
+        require_reason=True, require_second_factor=True, hours=hours(), idle_minutes=30, recording_days=30
+    )
     production = group()
 
     apply_policy(production, policy)
@@ -201,6 +217,7 @@ def test_a_policy_applied_to_a_group_is_read_back():
         "time_zone": "Africa/Cairo",
     }
     assert production.session_idle_minutes == 30
+    assert production.session_recording_days == 30
     assert policy_of(production) == policy
 
 

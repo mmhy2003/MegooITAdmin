@@ -619,5 +619,47 @@ def test_0013_goes_down_and_up_again():
     assert _log_views_objects() == [("log_views", True)]
 
 
+def _recordings_objects() -> list:
+    return _fetch(
+        "SELECT to_regclass('session_recording_chunks'),"
+        " to_regclass('session_recording_chunks') IS NOT NULL"
+        " AND has_table_privilege('megooitadmin_api', 'session_recording_chunks', 'DELETE'),"
+        " EXISTS (SELECT FROM information_schema.columns"
+        " WHERE table_name = 'server_groups' AND column_name = 'session_recording_days')"
+    )
+
+
+def test_0015_goes_down_and_up_again():
+    command.downgrade(_config(), "0014")
+    try:
+        assert _recordings_objects() == [(None, False, False)]
+    finally:
+        upgrade_to_head()
+    assert _recordings_objects() == [("session_recording_chunks", True, True)]
+
+
+def test_the_database_refuses_recording_days_of_0_and_a_long_end_note():
+    _execute("INSERT INTO server_groups (id, name) VALUES (gen_random_uuid(), 'Migration probe group 0015')")
+    try:
+        with pytest.raises(IntegrityError, match="server_groups_session_recording_days_check"):
+            _execute("UPDATE server_groups SET session_recording_days = 0 WHERE name = 'Migration probe group 0015'")
+        _execute(
+            "INSERT INTO users (id, email, name, password_changed_at)"
+            " VALUES (gen_random_uuid(), 'probe-0015@example.com', 'Probe 0015', now())"
+        )
+        with pytest.raises(IntegrityError, match="remote_sessions_end_note_check"):
+            _execute(
+                "INSERT INTO remote_sessions (id, user_id, server_name, server_group_id, account, ended_at,"
+                " end_reason, end_note)"
+                " SELECT gen_random_uuid(), u.id, 'probe-0015', g.id, 'ops', now(), 'terminated', repeat('x', 501)"
+                " FROM users u, server_groups g"
+                " WHERE u.email = 'probe-0015@example.com' AND g.name = 'Migration probe group 0015'"
+            )
+    finally:
+        # Its sessions cascade.
+        _execute("DELETE FROM users WHERE email = 'probe-0015@example.com'")
+        _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0015'")
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

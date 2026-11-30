@@ -1,0 +1,215 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
+import { SessionPage } from "@/components/audit/session-page";
+import { formatTime } from "@/components/profile/profile-page";
+import type { PlatformRole } from "@/lib/access";
+import { ApiError, apiFetch } from "@/lib/api";
+import { fetchRecording, getSession, type RemoteSession } from "@/lib/remote-sessions";
+import { StubViewTerminal } from "@/lib/terminal/__tests__/stub-terminal";
+import type { ViewTerminalFactory } from "@/lib/terminal/xterm";
+
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
+vi.mock("@/lib/auth/navigate");
+vi.mock("@/lib/remote-sessions", async (orig) => ({
+  ...(await orig<typeof import("@/lib/remote-sessions")>()),
+  getSession: vi.fn(),
+  fetchRecording: vi.fn(),
+  terminateSession: vi.fn(),
+}));
+
+const LIVE: RemoteSession = {
+  id: "s-1",
+  user_id: "u-ada",
+  user_name: "Ada Admin",
+  server_id: "srv-db",
+  server_name: "db-01",
+  server_group_id: "g-production",
+  group_name: "production",
+  account: "deploy",
+  reason: "Restart the queue",
+  source_ip: "10.0.0.5",
+  started_at: "2026-11-30T09:00:00Z",
+  ended_at: null,
+  end_reason: null,
+  exit_status: null,
+  ended_by_name: null,
+  end_note: null,
+  recording_state: "live",
+  recording_bytes: null,
+  recording_until: null,
+};
+
+const ENDED: RemoteSession = {
+  ...LIVE,
+  ended_at: "2026-11-30T09:42:05Z",
+  end_reason: "terminated",
+  ended_by_name: "Olive Owner",
+  end_note: "Use the runbook instead",
+  recording_state: "available",
+  recording_bytes: 2048,
+  recording_until: "2027-02-28",
+};
+
+/** A recording of one prompt, complete. */
+const RECORDING = new Uint8Array([
+  ...[0x4d, 0x52, 0x43, 0x31],
+  ...[0x72, 0, 0, 0, 0, 0, 0, 0, 4, 0, 80, 0, 24],
+  ...[0x65, 0, 0, 0x03, 0xe8, 0, 0, 0, 0],
+]);
+
+const factory: ViewTerminalFactory = async () => ({ terminal: new StubViewTerminal(), dispose: () => {} });
+
+function mockMe(platform_role: PlatformRole | null) {
+  vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+    if (path === "/auth/me") {
+      return {
+        user: { id: "u-me", name: "Me", email: "me@example.com", platform_role },
+        password_changed_at: "2026-11-01T00:00:00Z",
+        totp_confirmed_at: null,
+        recovery_codes_left: 10,
+        grants: [],
+      };
+    }
+    throw new Error(`unexpected ${path}`);
+  });
+}
+
+function renderPage(session: RemoteSession, role: PlatformRole | null = "owner") {
+  mockMe(role);
+  vi.mocked(getSession).mockResolvedValue(session);
+  return render(<SessionPage sessionId="s-1" createTerminal={factory} />);
+}
+
+function socket(): FakeWebSocket {
+  return FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+}
+
+/** The value next to `term` in the facts. */
+function fact(term: string): string | null {
+  const dt = within(screen.getByRole("region", { name: "Session" })).getByText(term, { selector: "dt" });
+  return dt.nextElementSibling?.textContent ?? null;
+}
+
+beforeEach(() => {
+  installFakeWebSocket();
+  vi.mocked(apiFetch).mockReset();
+  vi.mocked(getSession).mockReset();
+  vi.mocked(fetchRecording).mockReset();
+  vi.mocked(fetchRecording).mockResolvedValue(RECORDING);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("SessionPage", () => {
+  it("shows the facts of an ended session, and who ended it with the note", async () => {
+    renderPage(ENDED);
+
+    expect(await screen.findByRole("heading", { name: "Ada Admin on db-01" })).toBeInTheDocument();
+    expect(getSession).toHaveBeenCalledWith("s-1");
+    expect(fact("Person")).toBe("Ada Admin");
+    expect(fact("Server")).toBe("db-01");
+    expect(fact("Group")).toBe("production");
+    expect(fact("Account")).toBe("deploy");
+    expect(fact("Reason")).toBe("Restart the queue");
+    expect(fact("Source IP")).toBe("10.0.0.5");
+    expect(fact("Started")).toBe(formatTime(ENDED.started_at));
+    expect(fact("Ended")).toBe(formatTime(ENDED.ended_at!));
+    expect(fact("End reason")).toBe("Ended by an Owner");
+    expect(screen.getByText("Ended by Olive Owner")).toBeInTheDocument();
+    expect(screen.getByText("Note: Use the runbook instead")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit");
+  });
+
+  it("says what is missing from a session's facts", async () => {
+    renderPage({ ...LIVE, group_name: null, reason: null, source_ip: null });
+
+    await screen.findByRole("heading", { name: "Ada Admin on db-01" });
+    expect(fact("Group")).toBe("Deleted");
+    expect(fact("Reason")).toBe("None given");
+    expect(fact("Source IP")).toBe("Unknown");
+    expect(fact("Ended")).toBe("Live");
+    expect(fact("End reason")).toBe("");
+    expect(screen.queryByText(/^Ended by /)).not.toBeInTheDocument();
+  });
+
+  it("lets an Owner watch a live session and end it", async () => {
+    renderPage(LIVE, "owner");
+
+    expect(await screen.findByText("Connecting…")).toBeInTheDocument();
+    const ws = socket();
+    act(() => ws.open());
+    expect(ws.sent).toEqual([{ type: "watch", session_id: "s-1" }]);
+    expect(fetchRecording).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "End session" }));
+
+    expect(await screen.findByRole("dialog", { name: "End this session?" })).toBeInTheDocument();
+  });
+
+  it("reads the session again when the watched session ends, and replays it", async () => {
+    renderPage(LIVE, "owner");
+    await screen.findByText("Connecting…");
+    const ws = socket();
+    vi.mocked(getSession).mockResolvedValue(ENDED);
+
+    act(() => {
+      ws.open();
+      ws.receive({ type: "watching", cols: 80, rows: 24 });
+      ws.receive({ type: "ended", reason: "terminated" });
+    });
+
+    expect(await screen.findByRole("button", { name: "Play" })).toBeInTheDocument();
+    expect(getSession).toHaveBeenCalledTimes(2);
+    expect(fetchRecording).toHaveBeenCalledWith("s-1", expect.any(Function));
+    expect(screen.queryByRole("button", { name: "End session" })).not.toBeInTheDocument();
+  });
+
+  it("tells an Auditor to replay a live session after it ends", async () => {
+    renderPage(LIVE, "auditor");
+
+    expect(await screen.findByText("You can replay this session after it ends.")).toBeInTheDocument();
+    expect(FakeWebSocket.instances).toEqual([]);
+    expect(screen.queryByRole("button", { name: "End session" })).not.toBeInTheDocument();
+  });
+
+  it.each<PlatformRole>(["owner", "auditor"])("replays an available recording for the %s", async (role) => {
+    renderPage(ENDED, role);
+
+    expect(await screen.findByRole("button", { name: "Play" })).toBeInTheDocument();
+    expect(fetchRecording).toHaveBeenCalledWith("s-1", expect.any(Function));
+    expect(FakeWebSocket.instances).toEqual([]);
+  });
+
+  it("says a recording was deleted after the retention", async () => {
+    renderPage({ ...ENDED, recording_state: "deleted" });
+
+    expect(await screen.findByText("This recording was deleted after the group's retention.")).toBeInTheDocument();
+    expect(fetchRecording).not.toHaveBeenCalled();
+  });
+
+  it("says a session was not recorded", async () => {
+    renderPage({ ...ENDED, recording_state: "not_recorded" });
+
+    expect(await screen.findByText("This session was not recorded.")).toBeInTheDocument();
+    expect(fetchRecording).not.toHaveBeenCalled();
+  });
+
+  it("says a session that does not exist does not exist", async () => {
+    mockMe("owner");
+    vi.mocked(getSession).mockRejectedValue(new ApiError(404, "not_found"));
+    render(<SessionPage sessionId="s-1" createTerminal={factory} />);
+
+    expect(await screen.findByText("This session does not exist.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit");
+  });
+
+  it("gives an Admin the placeholder and does not read the session", async () => {
+    renderPage(ENDED, null);
+
+    expect(await screen.findByText("Not built yet")).toBeInTheDocument();
+    expect(getSession).not.toHaveBeenCalled();
+  });
+});

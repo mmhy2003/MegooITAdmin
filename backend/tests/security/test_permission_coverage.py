@@ -3,7 +3,13 @@
 from fastapi import APIRouter, Depends, FastAPI
 from routes import access_requirement, api_routes, undeclared_routes
 
-from app.access.deps import require_grant, require_group_admin, require_group_visible, require_owner
+from app.access.deps import (
+    require_grant,
+    require_group_admin,
+    require_group_visible,
+    require_owner,
+    require_owner_or_auditor,
+)
 from app.access.permissions import Permission
 from app.auth.deps import CurrentUser
 from app.main import create_app
@@ -56,6 +62,9 @@ def sample_app() -> FastAPI:
     @app.get("/admin", dependencies=[Depends(require_owner)])
     async def admin() -> None: ...
 
+    @app.get("/watch", dependencies=[Depends(require_owner_or_auditor)])
+    async def watch() -> None: ...
+
     @app.get("/g/{group_id}", dependencies=[Depends(require_grant(Permission.VIEW_LOGS))])
     async def logs() -> None: ...
 
@@ -86,6 +95,7 @@ def test_access_requirement_names_what_the_route_needs():
         "/open": None,
         "/mine": None,
         "/admin": "owner",
+        "/watch": "owner_or_auditor",
         "/g/{group_id}": "view_logs",
         "/v/{group_id}": "group",
         "/a/{group_id}": "admin",
@@ -115,3 +125,9 @@ def test_the_log_listing_routes_need_view_logs():
     requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
     for path in ("/api/servers/{server_id}/log-units", "/api/servers/{server_id}/log-files"):
         assert requirements.get(path) == "view_logs", path
+
+
+def test_the_remote_session_routes_need_an_owner_or_an_auditor():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    for path in ("/api/remote-sessions", "/api/remote-sessions/{session_id}"):
+        assert requirements.get(path) == "owner_or_auditor", path

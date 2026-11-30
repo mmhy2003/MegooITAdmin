@@ -32,6 +32,9 @@ class ServerGroup(Base):
         # Names are unique without regard to case.
         Index("server_groups_name_key", text("lower(name)"), unique=True),
         CheckConstraint("session_idle_minutes BETWEEN 1 AND 240", name="server_groups_session_idle_minutes_check"),
+        CheckConstraint(
+            "session_recording_days BETWEEN 1 AND 3650", name="server_groups_session_recording_days_check"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
@@ -44,6 +47,8 @@ class ServerGroup(Base):
     session_hours: Mapped[dict | None] = mapped_column(JSONB)
     # Minutes without input after which a session is closed, 1 to 240.
     session_idle_minutes: Mapped[int] = mapped_column(SmallInteger, server_default=text("15"))
+    # Days a terminal recording is kept after its session ended, 1 to 3650.
+    session_recording_days: Mapped[int] = mapped_column(SmallInteger, server_default=text("90"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

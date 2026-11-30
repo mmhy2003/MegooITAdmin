@@ -1,5 +1,6 @@
 import { vi } from "vitest";
 import type { TerminalFactory, TerminalLike } from "@/lib/terminal/session";
+import type { ViewTerminal } from "@/lib/recording/player";
 
 type Listener<T> = (value: T) => void;
 
@@ -78,4 +79,35 @@ export function stubFactory(): { factory: TerminalFactory; terminals: StubTermin
     return { terminal, fit: () => terminal.fit(), dispose: () => terminal.dispose() };
   };
   return { factory, terminals };
+}
+
+/** A read-only terminal for the player and the watch pane: it records what it is written, its resets and sizes. */
+export class StubViewTerminal implements ViewTerminal {
+  written: (string | Uint8Array)[] = [];
+  resets = 0;
+  resizes: [number, number][] = [];
+  opened: HTMLElement[] = [];
+
+  open(el: HTMLElement): void {
+    this.opened.push(el);
+  }
+
+  write(data: string | Uint8Array): void {
+    this.written.push(data);
+  }
+
+  reset(): void {
+    this.resets += 1;
+    this.written = [];
+  }
+
+  resize(cols: number, rows: number): void {
+    this.resizes.push([cols, rows]);
+  }
+
+  /** The text written since the last reset, with byte chunks decoded. */
+  text(): string {
+    const decoder = new TextDecoder();
+    return this.written.map((part) => (typeof part === "string" ? part : decoder.decode(part))).join("");
+  }
 }

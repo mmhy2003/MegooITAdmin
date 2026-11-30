@@ -1,15 +1,19 @@
 """The routes of remote access: the Owner sets each group's policy, a person reads what a server's terminal needs, and
-gives a group's second factor."""
+gives a group's second factor, an Owner or an Auditor lists the terminal sessions and replays their recordings, and an
+Owner ends a live one."""
 
+import asyncio
+from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 
-from app.access.deps import require_grant, require_owner
+from app.access.deps import require_grant, require_owner, require_owner_or_auditor
 from app.access.permissions import Permission
-from app.audit import Target, audited, changes, record
+from app.audit import Target, audited, changes, record, record_alone, source_of
 from app.auth import actions as auth_actions
 from app.auth import clock
 from app.auth.deps import CurrentSession, CurrentUser
@@ -21,11 +25,23 @@ from app.inventory.deps import group_of_server
 from app.inventory.models import Server, ServerGroup
 from app.inventory.schemas import ServerGroupOut
 from app.inventory.server_schemas import ConnectionSettings
-from app.remote import actions, verification
+from app.remote import actions, history, live, recording, sessions, verification
 from app.remote.policy import SessionPolicy, allowed_at, apply_policy, hours_problem, local_time, policy_of
-from app.remote.schemas import SecondFactorIn, SecondFactorOut, TerminalAccessOut
+from app.remote.recording_crypto import RecordingUndecryptable, unwrap_key
+from app.remote.schemas import (
+    RemoteSessionList,
+    RemoteSessionOut,
+    SecondFactorIn,
+    SecondFactorOut,
+    TerminalAccessOut,
+    TerminateIn,
+    TerminateOut,
+)
 
 router = APIRouter()
+
+# How long the terminate route waits for the session's row to close.
+TERMINATE_WAIT = 5.0
 
 
 @router.get(
@@ -111,3 +127,91 @@ async def give_second_factor(
     if isinstance(result, Refusal):
         return refused(result)
     return SecondFactorOut(fresh_until=result)
+
+
+@router.get("/remote-sessions", dependencies=[Depends(require_owner_or_auditor)])
+async def list_remote_sessions(
+    db: DbSession,
+    state: Literal["live", "ended"] | None = None,
+    person: UUID | None = None,
+    server: str | None = Query(None, max_length=200),
+    since: datetime | None = None,
+    page: int = Query(1, ge=1),
+) -> RemoteSessionList:
+    """The terminal sessions, newest first, 50 a page, of everyone on every server. Not audited: it only reads."""
+    return await history.list_sessions(db, state=state, person=person, server=server, since=since, page=page)
+
+
+@router.get("/remote-sessions/{session_id}", dependencies=[Depends(require_owner_or_auditor)])
+async def read_remote_session(session_id: UUID, db: DbSession) -> RemoteSessionOut:
+    """One terminal session, with its recording's state, size and last day. Not audited: it only reads."""
+    found = await history.one_session(db, session_id)
+    if found is None:
+        raise HTTPException(404, "not_found")
+    return found
+
+
+@router.get("/remote-sessions/{session_id}/recording", dependencies=[Depends(require_owner_or_auditor)])
+async def replay_recording(session_id: UUID, request: Request, db: DbSession, user: CurrentUser) -> StreamingResponse:
+    """The ended session's recording as one stream, decrypted piece by piece, never cached and never offered as a
+    download. A GET changes no state, so it records remote_session.recording_played with record_alone before the
+    stream starts and declares no audited(). A live session: 409 still_live; a deleted recording: 410
+    recording_deleted; none was made: 410 not_recorded; a key that no longer unwraps: 409 undecryptable."""
+    found = await history.facts_of(db, session_id)
+    if found is None:
+        raise HTTPException(404, "not_found")
+    row, facts = found
+    if row.ended_at is None:
+        raise HTTPException(409, "still_live")
+    if row.recording_deleted_at is not None:
+        raise HTTPException(410, "recording_deleted")
+    if row.recording_key is None:
+        raise HTTPException(410, "not_recorded")
+    try:
+        key = unwrap_key(row.recording_key, row.id)
+    except RecordingUndecryptable:
+        raise HTTPException(409, "undecryptable") from None
+    await record_alone(
+        sessions.session_event(
+            actions.REMOTE_SESSION_RECORDING_PLAYED,
+            facts,
+            actor_of(user),
+            source=source_of(request, auth_method="password", mfa=True),
+        )
+    )
+    return StreamingResponse(
+        recording.stream(row.id, key), media_type="application/octet-stream", headers={"Cache-Control": "no-store"}
+    )
+
+
+@router.post(
+    "/remote-sessions/{session_id}/terminate",
+    dependencies=[Depends(require_owner), audited(actions.REMOTE_SESSION_TERMINATED)],
+)
+async def terminate_session(
+    session_id: UUID, request: Request, db: DbSession, user: CurrentUser, body: TerminateIn | None = None
+) -> TerminateOut:
+    """Records remote_session.terminated, asks the session's bridge to end it, and waits up to TERMINATE_WAIT seconds
+    for its row to close: closed says whether it did. A session not live in this process: 409 not_live."""
+    live_session = live.get(session_id)
+    if live_session is None:
+        raise HTTPException(409, "not_live")
+    reason = body.reason if body else None
+    await record(
+        db,
+        sessions.session_event(
+            actions.REMOTE_SESSION_TERMINATED,
+            live_session.facts,
+            actor_of(user),
+            source=source_of(request, auth_method="password", mfa=True),
+            reason=reason,
+        ),
+    )
+    # Commit first, as the bridge's close records its event under the same chain lock.
+    await db.commit()
+    live_session.request_end(user.name, reason)
+    try:
+        await asyncio.wait_for(live_session.closed.wait(), TERMINATE_WAIT)
+    except TimeoutError:
+        return TerminateOut(closed=False)
+    return TerminateOut(closed=True)

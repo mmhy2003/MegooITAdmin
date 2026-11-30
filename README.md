@@ -31,6 +31,7 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   `.env.example` explains every variable.
   `make up` also writes `AUTH_SECRET_KEY`, which encrypts the authenticator secrets. Keep it: with another key no
   code can be checked and everyone needs `make reset-mfa`. `make up` adds it to an older `.env`.
+  It also protects the terminal recordings: with another key no recording can be replayed.
 - **The port.** Caddy is the only service with a published port, 80 by default. Set `MEGOOITADMIN_HTTP_PORT` in
   `.env` to use another one, or an address and port such as `127.0.0.1:8080` (for example when port 80 is taken
   or Docker is rootless).
@@ -140,6 +141,24 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   (fresh 10 minutes per browser), allowed hours for new sessions and the idle timeout (15 minutes by default). It
   binds everyone, the Owner too. Each session's open and close is in the audit log with the reason, the address
   and the duration.
+
+### Session recordings
+
+- Every terminal is recorded, with what was typed and what was printed. The terminal shows Recorded while it is
+  open.
+- Recordings live in PostgreSQL (`session_recording_chunks`), compressed and encrypted with AES-256-GCM under a key
+  of their own, which is wrapped by a key derived from `AUTH_SECRET_KEY`. Changing `AUTH_SECRET_KEY` makes the
+  older recordings unreadable. They are part of the database backup.
+- Each group keeps its recordings as long as its Remote access says (Keep recordings for, 90 days by default). The
+  backend deletes older ones at start-up and every hour, each with a `remote_session.recording_deleted` event.
+- `RECORDING_MAX_MB` (256) caps the terminal data of one session: the session ends when it passes it, and also when
+  a piece of the recording cannot be written.
+- Owners and Auditors replay a session at Audit → Sessions or at `/audit/sessions/{id}`, the link in every
+  `remote_session.*` event. Every replay is in the audit log, and a recording cannot be downloaded.
+- An Owner can watch a live session, read only (the person sees "An Owner is watching this session."), and end it
+  with a note that the person sees.
+- Passwords typed by hand are in the recording. The player keeps the typed input hidden until Typed input is
+  switched on.
 
 ### Dashboard
 

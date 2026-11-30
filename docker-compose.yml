@@ -58,6 +58,7 @@ services:
       API_DOCS: ${API_DOCS:-false}
       WEBHOOK_ALLOW_HTTP: ${WEBHOOK_ALLOW_HTTP:-false}
       LOG_STREAM_IDLE_MINUTES: ${LOG_STREAM_IDLE_MINUTES:-30}
+      RECORDING_MAX_MB: ${RECORDING_MAX_MB:-256}
       VALKEY_URL: valkey://valkey:6379/0
     volumes:
       # The platform's SSH private key. Back it up: a lost key means a new one on every server.

@@ -15,7 +15,8 @@ Backend to browser:
         host_key_changed.
     {"type":"opened","session_id","idle_seconds"}: the shell is up and its row recorded; bytes flow from now.
     Binary frames: the shell's output, each sent before the next is read, so a slow browser holds the SSH window back.
-    {"type":"ended","reason","exit_status","duration_seconds"}: the session ended, for one of these reasons:
+    {"type":"watchers","count"}: how many Owners watch the session now, whenever it changes.
+    {"type":"ended","reason","exit_status","duration_seconds","note"}: the session ended, for one of these reasons:
         exited: the shell ended; exit_status is its status, or null after a signal.
         idle: nothing was typed for the group's idle timeout, as it was at open. Resizes are not typing.
         signed_out: the recheck found the person's session ended; the socket then closes with 4401.
@@ -23,6 +24,9 @@ Backend to browser:
         not_found: the recheck found the server deleted, or in a group the person no longer sees.
         account_not_allowed: the recheck found the account no longer in the server's terminal accounts.
         connection_lost: the SSH connection or channel broke.
+        terminated: an Owner ended it; note is what they wrote, or null. It is null for every other reason.
+        recording_failed: a piece of the recording could not be written.
+        recording_limit: the session passed its cap of recorded terminal data, RECORDING_MAX_MB.
         error: an unexpected failure of the bridge, logged.
     A browser that leaves, or sends a frame over MAX_FRAME or a text over MAX_TEXT, ends it as disconnected, and gets
     nothing.
@@ -35,15 +39,21 @@ hidden group or a missing Connect SSH is an access.denied event instead. A shell
 inserted with its opened event, and closed with its remote_session.closed event once the shell and the connection are
 closed.
 
+Every session is recorded: what is typed goes to the Recorder before the shell, and what the shell prints before the
+browser. It is a LiveSession of app.remote.live while it runs, which feeds its watchers the output and the resizes and
+takes an Owner's request to end. Its recording's size, and who ended it, are stored on the row as it closes.
+
 Tasks of an open session, in one TaskGroup: _to_shell (the browser's frames and resizes), _to_browser (the shell's
-output), _idle (every WATCH_EVERY seconds) and _recheck (every RECHECK_EVERY seconds). Each ends the session by raising
-_Ended, and the others are cancelled.
+output), _idle (every WATCH_EVERY seconds), _recheck (every RECHECK_EVERY seconds), _flush (the recording, every
+recording.FLUSH_EVERY seconds), _tell_watchers (the watchers message) and _wait_end (an Owner's request to end). Each
+ends the session by raising _Ended, and the others are cancelled. One lock orders the sends of the tasks.
 """
 
 import asyncio
 import logging
 import time
 from contextlib import AsyncExitStack
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 from uuid import UUID
@@ -54,15 +64,18 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from app.access.actions import ACCESS_DENIED
 from app.access.permissions import Permission
 from app.access.servers import record_hidden
-from app.audit import Event, Result, Source, Target, record_alone, source_of
+from app.audit import Actor, Event, Result, Source, Target, record_alone, source_of
 from app.auth import clock
 from app.auth.service import actor_of
 from app.auth.socket import NOT_SIGNED_IN_CLOSE, SocketSession, recheck, signed_in_socket
 from app.core.db import SessionLocal
 from app.inventory.connection import ConnectionRefused, open_connection
 from app.inventory.models import Server, ServerGroup
-from app.remote import sessions, verification
+from app.core.config import get_settings
+from app.remote import live, recording, sessions, verification
+from app.remote.live import LiveSession
 from app.remote.policy import SessionPolicy, clean_reason, first_refusal, policy_of
+from app.remote.recording import Recorder, RecordingFailed, RecordingLimit
 from app.ssh import client
 
 logger = logging.getLogger(__name__)
@@ -253,8 +266,21 @@ def _too_large() -> _Ended:
     return _Ended("disconnected", TOO_LARGE, tell=False)
 
 
-async def _to_shell(websocket: WebSocket, shell: client.Shell, typing: _Typing) -> None:
-    """Types the browser's binary frames into the shell and applies its resizes. Only a binary frame is typing."""
+async def _recorded(step: Awaitable[None]) -> None:
+    """Awaits a step of the recorder: a session past its cap, or a piece not written, ends."""
+    try:
+        await step
+    except RecordingLimit:
+        raise _Ended("recording_limit", NORMAL) from None
+    except RecordingFailed:
+        raise _Ended("recording_failed", NORMAL) from None
+
+
+async def _to_shell(
+    websocket: WebSocket, shell: client.Shell, typing: _Typing, recorder: Recorder, live_session: LiveSession
+) -> None:
+    """Records the browser's binary frames and types them into the shell, and applies its resizes. Only a binary frame
+    is typing."""
     while True:
         try:
             message = await _receive(websocket)
@@ -264,6 +290,7 @@ async def _to_shell(websocket: WebSocket, shell: client.Shell, typing: _Typing) 
             if len(message) > MAX_FRAME:
                 raise _too_large()
             typing.last = time.monotonic()
+            await _recorded(recorder.input(message))
             try:
                 await shell.write(message)
             except client.SshError:
@@ -279,10 +306,15 @@ async def _to_shell(websocket: WebSocket, shell: client.Shell, typing: _Typing) 
             shell.resize(resize.cols, resize.rows)
         except client.SshError:
             raise _Ended("connection_lost", NORMAL) from None
+        await recorder.resize(resize.cols, resize.rows)
+        live_session.resize(resize.cols, resize.rows)
 
 
-async def _to_browser(websocket: WebSocket, shell: client.Shell) -> None:
-    """Sends the shell's output, awaiting each send. The end of the output is the shell's exit."""
+async def _to_browser(
+    websocket: WebSocket, shell: client.Shell, recorder: Recorder, live_session: LiveSession, send_lock: asyncio.Lock
+) -> None:
+    """Records the shell's output, gives it to the watchers and sends it, awaiting each send. The end of the output is
+    the shell's exit."""
     while True:
         try:
             output = await shell.read()
@@ -290,8 +322,11 @@ async def _to_browser(websocket: WebSocket, shell: client.Shell) -> None:
             raise _Ended("connection_lost", NORMAL) from None
         if not output:
             raise _Ended("exited", NORMAL, await shell.exit_status())
+        await _recorded(recorder.output(output))
+        live_session.output(output)
         try:
-            await websocket.send_bytes(output)
+            async with send_lock:
+                await websocket.send_bytes(output)
         except WebSocketDisconnect:
             raise _Ended("disconnected", None) from None
 
@@ -321,6 +356,31 @@ async def _recheck(signed: SocketSession, server_id: UUID, account: str) -> None
             raise _Ended("account_not_allowed", NORMAL)
 
 
+async def _flush(recorder: Recorder) -> None:
+    """Writes what the recorder holds as its next piece, every FLUSH_EVERY seconds."""
+    while True:
+        await asyncio.sleep(recording.FLUSH_EVERY)
+        await _recorded(recorder.flush())
+
+
+async def _tell_watchers(websocket: WebSocket, live_session: LiveSession, send_lock: asyncio.Lock) -> None:
+    """Tells the person how many watch the session, whenever that changes."""
+    while True:
+        await live_session.watchers_changed.wait()
+        live_session.watchers_changed.clear()
+        try:
+            async with send_lock:
+                await websocket.send_json({"type": "watchers", "count": len(live_session.watchers)})
+        except WebSocketDisconnect:
+            raise _Ended("disconnected", None) from None
+
+
+async def _wait_end(live_session: LiveSession) -> None:
+    """Ends the session once an Owner asks."""
+    await live_session.end_requested.wait()
+    raise _Ended("terminated", NORMAL)
+
+
 async def _bridge(
     websocket: WebSocket,
     signed: SocketSession,
@@ -328,6 +388,8 @@ async def _bridge(
     shell: client.Shell,
     opened: sessions.Opened,
     policy: SessionPolicy,
+    recorder: Recorder,
+    live_session: LiveSession,
 ) -> _Ended:
     """Tells the browser the session opened, then moves bytes both ways until a task ends the session. The idle
     timeout is the policy's at open."""
@@ -339,12 +401,16 @@ async def _bridge(
         return _Ended("disconnected", None)
     ended = _Ended("error", NORMAL)
     typing = _Typing()
+    send_lock = asyncio.Lock()
     try:
         async with asyncio.TaskGroup() as group:
-            group.create_task(_to_shell(websocket, shell, typing))
-            group.create_task(_to_browser(websocket, shell))
+            group.create_task(_to_shell(websocket, shell, typing, recorder, live_session))
+            group.create_task(_to_browser(websocket, shell, recorder, live_session, send_lock))
             group.create_task(_idle(typing, idle_after))
             group.create_task(_recheck(signed, asked.server_id, asked.account))
+            group.create_task(_flush(recorder))
+            group.create_task(_tell_watchers(websocket, live_session, send_lock))
+            group.create_task(_wait_end(live_session))
     except* _Ended as ends:
         ended = ends.exceptions[0]
     except* Exception as failed:
@@ -352,17 +418,57 @@ async def _bridge(
     return ended
 
 
+async def _close_row(
+    opened: sessions.Opened,
+    ended: _Ended,
+    recorder: Recorder | None,
+    live_session: LiveSession | None,
+    *,
+    ended_by_name: str | None,
+    end_note: str | None,
+    actor: Actor,
+    source: Source,
+) -> int:
+    """Writes the recording's last piece, then closes the row with the recording's size. The LiveSession ends, tells
+    its watchers why, and leaves the registry either way. Returns the seconds close_session returns."""
+    try:
+        stored = None
+        if recorder is not None:
+            try:
+                await recorder.finish()
+            except Exception:
+                logger.exception("Could not write the last piece of a terminal session's recording")
+            stored = recorder.stored_bytes
+        return await sessions.close_session(
+            opened,
+            end_reason=ended.reason,
+            exit_status=ended.exit_status,
+            actor=actor,
+            source=source,
+            recording_bytes=stored,
+            ended_by_name=ended_by_name,
+            end_note=end_note,
+        )
+    finally:
+        if live_session is not None:
+            live_session.end(ended.reason)
+            live.unregister(opened.id)
+            live_session.closed.set()
+
+
 async def _session(
     websocket: WebSocket, signed: SocketSession, asked: OpenIn, server: Server, policy: SessionPolicy, source: Source
 ) -> None:
-    """Connects, opens the shell and its row, bridges it, then closes the shell, the connection and the row, in that
-    order."""
+    """Connects, opens the shell, its row, its recording and its LiveSession, bridges it, then closes the shell, the
+    connection, the recording and the row, in that order."""
     actor = actor_of(signed.user)
     try:
         await websocket.send_json({"type": "accepted"})
     except WebSocketDisconnect:
         return
     opened: sessions.Opened | None = None
+    recorder: Recorder | None = None
+    live_session: LiveSession | None = None
     try:
         async with AsyncExitStack() as stack:
             conn = await stack.enter_async_context(
@@ -377,7 +483,14 @@ async def _session(
                 logger.exception("Closed a terminal socket, its session cannot be recorded")
                 ended = _Ended("error", AUDIT_CLOSE)
             else:
-                ended = await _bridge(websocket, signed, asked, shell, opened, policy)
+                max_bytes = get_settings().recording_max_bytes()
+                recorder = Recorder(opened.id, opened.key, max_bytes=max_bytes, cols=asked.cols, rows=asked.rows)
+                facts = sessions.SessionFacts(
+                    opened.id, server.id, server.name, server.server_group_id, signed.user.id, signed.user.name
+                )
+                live_session = live.new_live(facts, asked.cols, asked.rows)
+                live.register(live_session)
+                ended = await _bridge(websocket, signed, asked, shell, opened, policy, recorder, live_session)
     except (ConnectionRefused, client.SshFailure) as error:
         if opened is not None:  # closing the connection failed: the session ran
             ended = _Ended("connection_lost", NORMAL)
@@ -397,9 +510,12 @@ async def _session(
 
     code = ended.code
     if opened is not None:
+        by_name = note = None
+        if ended.reason == "terminated" and live_session is not None:
+            by_name, note = live_session.ended_by_name, live_session.end_note
         try:
-            seconds = await sessions.close_session(
-                opened, end_reason=ended.reason, exit_status=ended.exit_status, actor=actor, source=source
+            seconds = await _close_row(
+                opened, ended, recorder, live_session, ended_by_name=by_name, end_note=note, actor=actor, source=source
             )
         except Exception:
             logger.exception("Closed a terminal socket, the end of its session cannot be recorded")
@@ -407,7 +523,7 @@ async def _session(
         else:
             if ended.tell:
                 message = {"type": "ended", "reason": ended.reason, "exit_status": ended.exit_status,
-                           "duration_seconds": seconds}
+                           "duration_seconds": seconds, "note": note}
                 try:
                     await websocket.send_json(message)
                 except WebSocketDisconnect:
