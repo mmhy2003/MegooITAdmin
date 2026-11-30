@@ -22,6 +22,7 @@ from app.metrics.socket import router as metrics_socket_router
 from app.notify.router import channels_router as notification_channels_router
 from app.notify.router import email_router as notification_email_router
 from app.notify.sender import Sender
+from app.remote.retention import Sweeper
 from app.remote.router import router as remote_router
 from app.remote.sessions import close_stale
 from app.remote.terminal import router as terminal_router
@@ -52,13 +53,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         task = None
         if settings.notification_sender:
             task = asyncio.create_task(Sender(SessionLocal, settings=settings).run())
+        # The sweeper deletes the recordings past their group's retention, at start-up and hourly. The tests switch it
+        # off (RECORDING_SWEEPER=false).
+        sweeper = None
+        if settings.recording_sweeper:
+            sweeper = asyncio.create_task(Sweeper().run())
         try:
             yield
         finally:
-            if task is not None:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+            for running in (task, sweeper):
+                if running is not None:
+                    running.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await running
 
     app = FastAPI(
         title="MegooITAdmin",
