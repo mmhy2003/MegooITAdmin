@@ -49,6 +49,8 @@ class ServerGroup(Base):
     session_idle_minutes: Mapped[int] = mapped_column(SmallInteger, server_default=text("15"))
     # Days a terminal recording is kept after its session ended, 1 to 3650.
     session_recording_days: Mapped[int] = mapped_column(SmallInteger, server_default=text("90"))
+    # Whether its terminals' Files panel may browse and move files (SFTP).
+    session_file_transfer: Mapped[bool] = mapped_column(Boolean, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

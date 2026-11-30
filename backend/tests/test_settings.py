@@ -146,6 +146,19 @@ def test_the_recording_settings_have_their_defaults(monkeypatch):
     assert settings.recording_sweeper is True
 
 
+def test_the_file_transfer_limit_has_its_default(monkeypatch):
+    monkeypatch.delenv("FILE_TRANSFER_MAX_MB", raising=False)
+    settings = Settings(database_url=URL)
+    assert settings.file_transfer_max_mb == 1024
+    assert settings.file_transfer_max_bytes() == 1024 * 1024 * 1024
+
+
+def test_the_file_transfer_limit_must_be_positive(monkeypatch):
+    monkeypatch.setenv("FILE_TRANSFER_MAX_MB", "0")
+    with pytest.raises(ValidationError):
+        Settings(database_url=URL)
+
+
 def test_the_recording_cap_must_be_positive(monkeypatch):
     monkeypatch.setenv("RECORDING_MAX_MB", "0")
     with pytest.raises(ValidationError):

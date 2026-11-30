@@ -161,6 +161,10 @@ def test_a_policy_has_defaults():
     )
 
 
+def test_file_transfer_starts_off():
+    assert SessionPolicy().file_transfer is False
+
+
 @pytest.mark.parametrize("minutes", [0, 241])
 def test_idle_minutes_outside_1_to_240_are_refused(minutes):
     with pytest.raises(ValidationError):
@@ -196,6 +200,7 @@ def group(**fields) -> ServerGroup:
         "session_hours": None,
         "session_idle_minutes": 15,
         "session_recording_days": 90,
+        "session_file_transfer": False,
     }
     return ServerGroup(**(body | fields))
 
@@ -219,6 +224,16 @@ def test_a_policy_applied_to_a_group_is_read_back():
     assert production.session_idle_minutes == 30
     assert production.session_recording_days == 30
     assert policy_of(production) == policy
+
+
+def test_policy_of_and_apply_policy_carry_file_transfer():
+    production = group()
+
+    apply_policy(production, SessionPolicy(file_transfer=True))
+
+    assert production.session_file_transfer is True
+    assert policy_of(production).file_transfer is True
+    assert policy_of(group(session_file_transfer=False)).file_transfer is False
 
 
 def test_a_policy_without_hours_stores_none():

@@ -661,5 +661,21 @@ def test_the_database_refuses_recording_days_of_0_and_a_long_end_note():
         _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0015'")
 
 
+def _file_transfer_column() -> list:
+    return _fetch(
+        "SELECT is_nullable, column_default FROM information_schema.columns"
+        " WHERE table_name = 'server_groups' AND column_name = 'session_file_transfer'"
+    )
+
+
+def test_0016_goes_down_and_up_again():
+    command.downgrade(_config(), "0015")
+    try:
+        assert _file_transfer_column() == []
+    finally:
+        upgrade_to_head()
+    assert _file_transfer_column() == [("NO", "false")]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())
