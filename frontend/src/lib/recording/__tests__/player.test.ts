@@ -89,6 +89,18 @@ describe("RecordingPlayer", () => {
     expect(player.state()).toMatchObject({ playing: false, finished: true, positionMs: 11_000 });
   });
 
+  it("catches up in one tick on every event it passed while its timer was late", () => {
+    const { terminal, onChange, player } = setup();
+    player.play();
+    onChange.mockClear();
+    vi.setSystemTime(Date.now() + 10_650);
+    vi.advanceTimersByTime(0);
+
+    expect(terminal.text()).toBe("$ a b\r\nlater");
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(player.state().positionMs).toBe(10_650);
+  });
+
   it("never writes what was typed", () => {
     const { terminal, player } = setup();
     player.play();
@@ -146,6 +158,15 @@ describe("RecordingPlayer", () => {
     expect(terminal.text()).toBe("$ a b\r\n");
     vi.advanceTimersByTime(1);
     expect(terminal.text()).toBe("$ a b\r\nlater");
+  });
+
+  it("counts a time that goes backwards as no gap when idle time is skipped", () => {
+    const { terminal, player } = setup(recording([output(100, "a"), output(50, "b"), output(5_000, "c")], 5_000));
+    player.setSkipIdle(true);
+
+    expect(player.state().durationMs).toBe(100 + IDLE_CAP_MS);
+    player.seek(100);
+    expect(terminal.text()).toBe("ab");
   });
 
   it("keeps its place among the events when idle skipping changes", () => {

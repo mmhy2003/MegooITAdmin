@@ -131,7 +131,8 @@ export class RecordingPlayer {
 
   #tick(target: number): void {
     this.#timer = null;
-    const position = Math.max(this.#position(), target);
+    // A late timer catches up on every event it passed, so playback keeps to the clock.
+    const position = Math.max(Math.min(this.#elapsed(), this.#duration()), target);
     const { events } = this.#recording;
     while (this.#next < events.length && this.#times[this.#next] <= position) {
       const event = events[this.#next];
@@ -150,9 +151,15 @@ export class RecordingPlayer {
     this.#changed();
   }
 
+  /** The position shown: it does not pass the next event before that event is applied. */
   #position(): number {
     if (!this.#playing) return this.#base;
-    return Math.min(this.#base + (Date.now() - this.#since) * this.#speed, this.#times[this.#next]);
+    return Math.min(this.#elapsed(), this.#times[this.#next]);
+  }
+
+  /** The position on the clock alone, which a late timer may have run past events on. */
+  #elapsed(): number {
+    return this.#base + (Date.now() - this.#since) * this.#speed;
   }
 
   #rebase(): void {
@@ -178,7 +185,7 @@ export class RecordingPlayer {
     let previous = 0;
     let at = 0;
     for (const t of recorded) {
-      at += Math.min(t - previous, IDLE_CAP_MS);
+      at += Math.min(Math.max(t - previous, 0), IDLE_CAP_MS);
       times.push(at);
       previous = t;
     }
