@@ -71,14 +71,18 @@ const HOME = folder("/home/ops", [
   entry("fifo", { kind: "other", size: 0 }),
 ]);
 
-/** Open a terminal with file transfer on, and show its Files panel. */
-async function showPanel(): Promise<FakeWebSocket> {
-  render(
+function Tree({ show }: { show: boolean }) {
+  return (
     <TerminalProvider createTerminal={stubFactory().factory}>
       <Grab />
-      <ActivePanel />
-    </TerminalProvider>,
+      {show && <ActivePanel />}
+    </TerminalProvider>
   );
+}
+
+/** Open a terminal with file transfer on, and show its Files panel; `endFirst` ends the session before. */
+async function showPanel({ endFirst = false } = {}): Promise<FakeWebSocket> {
+  const { rerender } = render(<Tree show={!endFirst} />);
   let result!: Promise<unknown>;
   act(() => {
     result = store.open({ serverId: "id-web-1", serverName: "web-1", account: "ops", reason: null });
@@ -90,6 +94,10 @@ async function showPanel(): Promise<FakeWebSocket> {
     await result;
     ws.receive({ type: "opened", session_id: "r-1", idle_seconds: 900, file_transfer: true });
   });
+  if (endFirst) {
+    act(() => ws.receive({ type: "ended", reason: "exit", exit_status: 0, duration_seconds: 7 }));
+    rerender(<Tree show />);
+  }
   return ws;
 }
 
@@ -352,5 +360,48 @@ describe("FilesPanel", () => {
     act(() => ws.receive({ type: "ended", reason: "exit", exit_status: 0, duration_seconds: 7 }));
     expect(screen.getByText("The session ended, and file access with it.")).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it("does not move away from the folder shown when an upload ends in another one", async () => {
+    vi.mocked(listFolder).mockImplementation(async (_s, path) =>
+      path === "/home/ops/logs" ? folder("/home/ops/logs", [entry("app.log")]) : HOME,
+    );
+    const uploads = fakeUploads();
+    await showPanel();
+    await screen.findByRole("button", { name: "Open app.conf" });
+
+    await userEvent.upload(screen.getByLabelText("Files to upload"), new File(["a"], "a.txt"));
+    await userEvent.click(screen.getByRole("button", { name: "Open logs" }));
+    await screen.findByRole("button", { name: "Open app.log" });
+    const before = vi.mocked(listFolder).mock.calls.length;
+
+    await act(async () => uploads[0].finish());
+    expect(vi.mocked(listFolder).mock.calls.length).toBe(before);
+    expect(screen.getByRole("button", { name: "Open app.log" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Path" })).toHaveValue("/home/ops/logs");
+  });
+
+  it("asks nothing of the server for a session that has ended", async () => {
+    vi.mocked(listFolder).mockResolvedValue(HOME);
+    await showPanel({ endFirst: true });
+
+    expect(screen.getByText("The session ended, and file access with it.")).toBeInTheDocument();
+    expect(listFolder).not.toHaveBeenCalled();
+  });
+
+  it("puts the shown folder back in the path field when a typed path is refused", async () => {
+    vi.mocked(listFolder).mockImplementation(async (_s, path) => {
+      if (path === "/nope") throw new ApiError(404, "no_such_file");
+      return HOME;
+    });
+    await showPanel();
+    await screen.findByRole("button", { name: "Open app.conf" });
+
+    const field = screen.getByRole("textbox", { name: "Path" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "/nope{Enter}");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("It does not exist any more.");
+    expect(field).toHaveValue("/home/ops");
   });
 });

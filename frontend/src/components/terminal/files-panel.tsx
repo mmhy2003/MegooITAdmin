@@ -54,26 +54,34 @@ export function FilesPanel({ snapshot }: { snapshot: SessionSnapshot }) {
   // Dropped files whose name exists here, asked about one at a time, with the folder they go to.
   const [asking, setAsking] = useState<{ files: File[]; folder: string } | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  // The folder the table shows now, for uploads that end after the person moved on.
+  const shownPath = useRef<string | null>(null);
+  const connected = snapshot.state === "connected";
 
   useEffect(() => {
-    if (sessionId === null) return;
+    if (sessionId === null || !connected) return;
     let live = true;
     listFolder(sessionId, request.path).then(
       (shown) => {
         if (!live) return;
+        shownPath.current = shown.path;
         setFolder(shown);
         setPathField(shown.path);
         setListed({ n: request.n, error: null });
         session?.touch();
       },
-      (e: unknown) => live && setListed({ n: request.n, error: detailOf(e) }),
+      (e: unknown) => {
+        if (!live) return;
+        if (shownPath.current !== null) setPathField(shownPath.current);
+        setListed({ n: request.n, error: detailOf(e) });
+      },
     );
     return () => {
       live = false;
     };
-  }, [sessionId, request, session]);
+  }, [sessionId, connected, request, session]);
 
-  if (snapshot.state !== "connected" || sessionId === null || session === undefined) {
+  if (!connected || sessionId === null || session === undefined) {
     return (
       <Panel>
         <p className="text-sm text-muted-foreground">{fileErrorText("not_live")}</p>
@@ -122,7 +130,9 @@ export function FilesPanel({ snapshot }: { snapshot: SessionSnapshot }) {
   }
 
   function upload(file: File, to: string, replace: boolean) {
-    void transfers.upload(file, to, replace).then(refresh);
+    void transfers.upload(file, to, replace).then(() => {
+      if (shownPath.current === to) go(to);
+    });
   }
 
   function uploadAll(files: File[]) {
