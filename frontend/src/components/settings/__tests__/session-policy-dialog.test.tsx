@@ -28,6 +28,7 @@ const PRODUCTION: ServerGroup = {
     require_second_factor: false,
     hours: { days: [1, 2, 3, 4, 5], from: "08:00", to: "18:00", time_zone: "Africa/Cairo" },
     idle_minutes: 30,
+    recording_days: 90,
   },
 };
 
@@ -62,6 +63,8 @@ describe("SessionPolicyDialog", () => {
     expect(screen.getByRole("combobox", { name: "Time zone" })).toHaveTextContent("Africa/Cairo");
     expect(screen.getByText(/A window that ends before it starts runs overnight/)).toBeInTheDocument();
     expect(screen.getByRole("spinbutton", { name: "Idle timeout (minutes)" })).toHaveValue(30);
+    expect(screen.getByRole("spinbutton", { name: "Keep recordings for (days)" })).toHaveValue(90);
+    expect(screen.getByText(/Shortening it deletes older recordings within the hour\./)).toBeInTheDocument();
     expect(screen.getByText("Applies to everyone, the Owner too. Changes apply to new sessions.")).toBeInTheDocument();
   });
 
@@ -95,6 +98,7 @@ describe("SessionPolicyDialog", () => {
         require_second_factor: true,
         hours: { days: [2, 3, 4, 5, 6], from: "22:00", to: "06:30", time_zone: "Africa/Cairo" },
         idle_minutes: 30,
+        recording_days: 90,
       },
     });
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
@@ -110,7 +114,7 @@ describe("SessionPolicyDialog", () => {
 
     expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-production/session-policy", {
       method: "PUT",
-      body: { require_reason: true, require_second_factor: false, hours: null, idle_minutes: 30 },
+      body: { require_reason: true, require_second_factor: false, hours: null, idle_minutes: 30, recording_days: 90 },
     });
   });
 
@@ -130,6 +134,7 @@ describe("SessionPolicyDialog", () => {
         require_second_factor: false,
         hours: { days: [1, 2, 3, 4, 5], from: "08:00", to: "18:00", time_zone: zone },
         idle_minutes: 15,
+        recording_days: 90,
       },
     });
   });
@@ -172,5 +177,33 @@ describe("SessionPolicyDialog", () => {
         body: { ...DEFAULT_POLICY, idle_minutes: value },
       });
     }
+  });
+
+  it("sends how long the group keeps its recordings", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(STAGING);
+    const { user } = renderDialog(STAGING);
+    const days = screen.getByRole("spinbutton", { name: "Keep recordings for (days)" });
+
+    await user.clear(days);
+    await user.type(days, "30");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-staging/session-policy", {
+      method: "PUT",
+      body: { ...DEFAULT_POLICY, recording_days: 30 },
+    });
+  });
+
+  it.each(["0", "3651", ""])("refuses keeping recordings for %j days without sending it", async (value) => {
+    const { user } = renderDialog(STAGING);
+    const days = screen.getByRole("spinbutton", { name: "Keep recordings for (days)" });
+
+    await user.clear(days);
+    if (value) await user.type(days, value);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(screen.getByText("Recordings are kept 1 to 3,650 days.")).toBeInTheDocument();
+    expect(days).toHaveAttribute("aria-invalid", "true");
+    expect(apiFetch).not.toHaveBeenCalled();
   });
 });

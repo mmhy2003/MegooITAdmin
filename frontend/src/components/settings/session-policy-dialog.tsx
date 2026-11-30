@@ -18,7 +18,7 @@ import { Switch } from "@/components/ui/switch";
 import type { ServerGroup } from "@/lib/access";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
-import type { SessionHours, SessionPolicy } from "@/lib/terminal/policy";
+import { MAX_RECORDING_DAYS, MIN_RECORDING_DAYS, type SessionHours, type SessionPolicy } from "@/lib/terminal/policy";
 
 type Props = {
   group: ServerGroup | null;
@@ -42,7 +42,10 @@ function newHours(): SessionHours {
   };
 }
 
-/** The Owner sets what a group's remote access requires: a reason, a code, allowed hours and the idle timeout. */
+/**
+ * The Owner sets what a group's remote access requires (a reason, a code, allowed hours and the idle timeout) and how
+ * long the group keeps its recordings.
+ */
 export function SessionPolicyDialog({ group, open, onOpenChange, onSaved }: Props) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -63,6 +66,8 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
   const [hours, setHours] = useState<SessionHours>(saved.hours ?? newHours);
   const [idle, setIdle] = useState(String(saved.idle_minutes));
   const [idleInvalid, setIdleInvalid] = useState(false);
+  const [keep, setKeep] = useState(String(saved.recording_days));
+  const [keepInvalid, setKeepInvalid] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -72,11 +77,13 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
   }, [hours.time_zone]);
 
   const idleMinutes = /^\d+$/.test(idle) ? Number(idle) : NaN;
+  const recordingDays = /^\d+$/.test(keep) ? Number(keep) : NaN;
   const policy: SessionPolicy = {
     require_reason: requireReason,
     require_second_factor: requireCode,
     hours: limited ? { ...hours, days: [...hours.days].sort((a, b) => a - b) } : null,
     idle_minutes: idleMinutes,
+    recording_days: recordingDays,
   };
   const unchanged = JSON.stringify(policy) === JSON.stringify(saved);
 
@@ -86,11 +93,11 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!(idleMinutes >= MIN_IDLE && idleMinutes <= MAX_IDLE)) {
-      setIdleInvalid(true);
-      return;
-    }
-    setIdleInvalid(false);
+    const badIdle = !(idleMinutes >= MIN_IDLE && idleMinutes <= MAX_IDLE);
+    const badKeep = !(recordingDays >= MIN_RECORDING_DAYS && recordingDays <= MAX_RECORDING_DAYS);
+    setIdleInvalid(badIdle);
+    setKeepInvalid(badKeep);
+    if (badIdle || badKeep) return;
     setBusy(true);
     setError(null);
     try {
@@ -223,6 +230,30 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
             {idleInvalid
               ? "The idle timeout is 1 to 240 minutes."
               : "A session ends when nothing is typed for this long. 1 to 240 minutes."}
+          </p>
+        </div>
+        <div className="space-y-2">
+          <Label htmlFor="policy-recording-days">Keep recordings for (days)</Label>
+          <Input
+            id="policy-recording-days"
+            type="number"
+            min={MIN_RECORDING_DAYS}
+            max={MAX_RECORDING_DAYS}
+            step={1}
+            required
+            aria-invalid={keepInvalid}
+            aria-describedby="policy-recording-days-hint"
+            value={keep}
+            onChange={(e) => setKeep(e.target.value)}
+          />
+          <p
+            id="policy-recording-days-hint"
+            className={keepInvalid ? "text-sm text-destructive" : "text-sm text-muted-foreground"}
+          >
+            {keepInvalid
+              ? "Recordings are kept 1 to 3,650 days."
+              : "A recording is deleted this long after its session ends. " +
+                "Shortening it deletes older recordings within the hour."}
           </p>
         </div>
         <DialogFooter>

@@ -22,6 +22,7 @@ const PRODUCTION: ServerGroup = {
     require_second_factor: true,
     hours: { days: [1, 2, 3, 4, 5], from: "08:00", to: "18:00", time_zone: "Africa/Cairo" },
     idle_minutes: 15,
+    recording_days: 90,
   },
 };
 const STAGING: ServerGroup = {
@@ -92,8 +93,14 @@ describe("GroupsPage", () => {
 
   it("sums up each group's remote access policy", async () => {
     const idle = { ...STAGING, id: "g-lab", name: "lab", session_policy: { ...DEFAULT_POLICY, idle_minutes: 30 } };
+    const kept = {
+      ...STAGING,
+      id: "g-vault",
+      name: "vault",
+      session_policy: { ...DEFAULT_POLICY, recording_days: 30 },
+    };
     vi.mocked(apiFetch).mockImplementation(async (path: string) => {
-      if (path === "/server-groups") return [PRODUCTION, STAGING, idle];
+      if (path === "/server-groups") return [PRODUCTION, STAGING, idle, kept];
       if (path === "/users") return USERS;
       throw new Error(`unexpected ${path}`);
     });
@@ -103,6 +110,7 @@ describe("GroupsPage", () => {
     expect(await cell(/production/)).toHaveTextContent("Reason · Code · Mon–Fri 08:00–18:00 · idle 15 min");
     expect(await cell(/staging/)).toHaveTextContent(/^None$/);
     expect(await cell(/lab/)).toHaveTextContent(/^idle 30 min$/);
+    expect(await cell(/vault/)).toHaveTextContent(/^recordings 30 days · idle 15 min$/);
   });
 
   it("sets a group's remote access from its button and puts the saved group in its row", async () => {

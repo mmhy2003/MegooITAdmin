@@ -8,6 +8,7 @@ export type SessionPolicy = {
   require_second_factor: boolean;
   hours: SessionHours | null;
   idle_minutes: number;
+  recording_days: number;
 };
 
 /** GET /api/servers/{id}/terminal-access. */
@@ -27,7 +28,12 @@ export const DEFAULT_POLICY: SessionPolicy = {
   require_second_factor: false,
   hours: null,
   idle_minutes: 15,
+  recording_days: 90,
 };
+
+/** The days a group may keep its recordings, as the backend checks them. */
+export const MIN_RECORDING_DAYS = 1;
+export const MAX_RECORDING_DAYS = 3650;
 
 /** The seconds before the idle end at which the terminal warns. */
 export const WARN_BEFORE_IDLE = 60;
