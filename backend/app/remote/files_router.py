@@ -8,9 +8,10 @@ that passes the guard counts as activity for the idle timeout."""
 import asyncio
 import hashlib
 import logging
+import secrets
 import urllib.parse
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, NoReturn
@@ -19,20 +20,21 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
+from starlette.requests import ClientDisconnect
 from starlette.types import Receive, Scope, Send
 
 from app.access.deps import FORBIDDEN, NOT_FOUND, deny, load_access
 from app.access.permissions import Permission
-from app.audit import Source, record_alone, source_of
+from app.audit import Source, audited, record, record_alone, source_of
 from app.auth.deps import CurrentSession, CurrentUser
 from app.auth.models import User
 from app.core.config import get_settings
 from app.core.db import DbSession
 from app.inventory.models import Server, ServerGroup
 from app.remote import files, live
-from app.remote.actions import SFTP_DOWNLOADED
+from app.remote.actions import SFTP_DOWNLOADED, SFTP_UPLOADED
 from app.remote.file_events import file_event
-from app.remote.file_schemas import DownloadCheckOut, EntryOut, FolderOut, TextFileOut
+from app.remote.file_schemas import DownloadCheckOut, EntryOut, FolderOut, TextFileOut, UploadOut
 from app.remote.files import BadPath, HashFailed, SessionEnded, SessionFiles, TooManyTransfers
 from app.remote.live import LiveSession
 from app.remote.models import RemoteSession
@@ -64,6 +66,8 @@ FILE_STATUS: dict[str, tuple[int, str]] = {
     "too_large": (413, "too_large"),
     "not_text": (415, "not_text"),
     "cross_site": (403, "cross_site"),
+    # An upload whose browser left: nobody reads the answer.
+    "cancelled": (400, "cancelled"),
 }
 
 # What a file action may raise, each with a reason in FILE_STATUS.
@@ -403,3 +407,99 @@ async def read_text(own: OwnSession, path: str = Query()) -> TextFileOut:
         )
     )
     return TextFileOut(path=path, content=text, size=size, sha256=sha256, modified=_time(modified))
+
+
+class _TooLarge(Exception):
+    """An upload's body grew past the limit."""
+
+
+def _max_bytes() -> int:
+    """The largest upload, in bytes."""
+    return get_settings().file_transfer_max_bytes()
+
+
+@router.put("/remote-sessions/{session_id}/files/content", dependencies=[audited(SFTP_UPLOADED)])
+async def upload(
+    own: OwnSession, request: Request, db: DbSession, path: str = Query(), replace: bool = Query(False)
+) -> UploadOut:
+    """The raw body as the file at the path. It is written to a hidden part file beside the target, hashed as it
+    passes, and takes the target's name only when complete; a file there is replaced only with `replace`, keeping its
+    mode, and the event then holds the replaced file's size and hash. Refusals, each a failed sftp.uploaded event:
+    bad_path (also "/"), too_large (a Content-Length or a body over the limit), too_many_transfers, exists,
+    is_a_directory or not_a_file at the target, cancelled (the browser left), and the server's."""
+    limit = _max_bytes()
+    try:
+        target = files.clean_path(path)
+    except BadPath:
+        await _refuse(own, SFTP_UPLOADED, "bad_path", path=path)
+    if target == "/":
+        await _refuse(own, SFTP_UPLOADED, "bad_path", path=path)
+    declared = request.headers.get("content-length")
+    if declared is not None and declared.isdigit() and int(declared) > limit:
+        await _refuse(own, SFTP_UPLOADED, "too_large", path=target, kind="file", size=int(declared))
+    try:
+        async with own.files.transfer():
+            return await _upload(own, request, db, target, replace, limit)
+    except TooManyTransfers:
+        await _refuse(own, SFTP_UPLOADED, "too_many_transfers", path=target, kind="file")
+
+
+async def _upload(own: Own, request: Request, db: DbSession, target: str, replace: bool, limit: int) -> UploadOut:
+    """The upload's steps once it holds a transfer slot."""
+    extra: dict = {}
+    mode = None
+    try:
+        sftp = await own.files.sftp()
+        try:
+            found = await sftp.lstat(target)
+        except client.FileRefused as refused:
+            if refused.reason != "no_such_file":
+                raise
+            found = None
+        if found is not None:
+            if found.kind != "file":
+                reason = "is_a_directory" if found.kind == "folder" else "not_a_file"
+                await _refuse(own, SFTP_UPLOADED, reason, path=target, kind=found.kind, size=found.size)
+            if not replace:
+                await _refuse(own, SFTP_UPLOADED, "exists", path=target, kind="file", size=found.size)
+            extra["replaced"] = {"size": found.size, "sha256": await own.files.sha256_of(target)}
+            mode = found.mode
+    except FILE_ERRORS as error:
+        await _refuse(own, SFTP_UPLOADED, _reason_of(error, own.files), path=target, kind="file", extra=extra)
+    part = files.part_path(target, secrets.token_hex(4))
+    made = False
+    size, sha256 = 0, hashlib.sha256()
+    try:
+        async with sftp.writer(part, exclusive=True) as writer:
+            made = True
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > limit:
+                    raise _TooLarge()
+                sha256.update(chunk)
+                await writer.write(chunk)
+                own.live.touch()
+        if found is not None:
+            if mode is not None:
+                await sftp.chmod(part, mode)
+            await sftp.replace(part, target)
+        else:
+            await sftp.rename(part, target)
+    except (_TooLarge, ClientDisconnect, *FILE_ERRORS) as error:
+        if made:
+            with suppress(client.FileRefused, client.SshError):
+                await sftp.remove(part)
+        match error:
+            case _TooLarge():
+                reason = "too_large"
+            case ClientDisconnect():
+                reason = "cancelled"
+            case _:
+                reason = _reason_of(error, own.files)
+        await _refuse(own, SFTP_UPLOADED, reason, path=target, kind="file", extra=extra)
+    digest = sha256.hexdigest()
+    event = file_event(
+        SFTP_UPLOADED, own.live, own.user, own.source, path=target, kind="file", size=size, sha256=digest, extra=extra
+    )
+    await record(db, event)
+    return UploadOut(path=target, size=size, sha256=digest)

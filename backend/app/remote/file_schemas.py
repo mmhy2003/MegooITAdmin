@@ -41,3 +41,9 @@ class TextFileOut(BaseModel):
     size: int
     sha256: str
     modified: datetime | None
+
+
+class UploadOut(BaseModel):
+    path: str
+    size: int
+    sha256: str
