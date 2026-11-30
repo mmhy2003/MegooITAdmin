@@ -50,14 +50,18 @@ Run these before any merge:
 - **Backend** (`backend/`): `megoocolab-runner services run test -- uv run pytest`, then the container start-up
   tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts PostgreSQL with
   TimescaleDB and pgvector, Valkey and the fake server, and sets `TEST_DATABASE_COLLECTOR_URL` for the
-  collector's role and `TEST_DATABASE_LOGS_URL` for the logs worker's role.
+  collector's role and `TEST_DATABASE_LOGS_URL` for the logs worker's role. The tests set `RECORDING_SWEEPER=false`,
+  so the hourly sweeper that deletes recordings past their group's retention does not start; its tests call
+  `sweep()` themselves.
 - **Frontend** (`frontend/`): `npx tsc --noEmit`, `npx eslint <changed files>` and `npm test`, then the image
   check: `megoocolab-runner services run web -- npm run test:image`.
 - **Stack** (`backend/`): `megoocolab-runner services run stack -- uv run pytest -m stack`. It starts the whole
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, socket-coverage and remote-access suites. The secret-leak and approval-bypass
-  suites join it with Phases 3 and 4.
+  suites join it with Phases 3 and 4. The remote-access suite covers the terminal (`WS /api/ws/terminal`), the
+  Owner's watch socket (`WS /api/ws/terminal/watch`) and the recordings: encrypted pieces in
+  `session_recording_chunks`, replayed only by Owners and Auditors.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
   `python tools/release/versions.py check`. `make release-check` runs `check` and `plan` and belongs to a release
   (step 6 below), because `plan` passes only there.
