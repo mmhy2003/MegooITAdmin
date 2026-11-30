@@ -1,5 +1,5 @@
-"""The route dependencies that say who may call a route: require_owner, require_grant, require_group_visible and
-require_group_admin.
+"""The route dependencies that say who may call a route: require_owner, require_owner_or_auditor, require_grant,
+require_group_visible and require_group_admin.
 
 Each refusal is recorded as access.denied in a transaction of its own, then raised, so the request's rollback
 keeps the event. Each guard carries an `access_requirement` attribute, read by tests/security/routes.py."""
@@ -83,6 +83,16 @@ async def require_owner(request: Request, user: CurrentUser, access: CurrentAcce
 
 
 require_owner.access_requirement = "owner"
+
+
+async def require_owner_or_auditor(request: Request, user: CurrentUser, access: CurrentAccess) -> Access:
+    """The person must hold a platform role: Owner or Auditor, who read across every group."""
+    if access.platform_role is None:
+        await deny(request, user, required="owner_or_auditor", status=403, detail=FORBIDDEN)
+    return access
+
+
+require_owner_or_auditor.access_requirement = "owner_or_auditor"
 
 
 async def group_from_path(group_id: UUID) -> UUID:

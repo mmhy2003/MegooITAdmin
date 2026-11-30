@@ -1,13 +1,15 @@
 """The routes of remote access: the Owner sets each group's policy, a person reads what a server's terminal needs, and
-gives a group's second factor."""
+gives a group's second factor, and an Owner or an Auditor lists the terminal sessions."""
 
+from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
-from app.access.deps import require_grant, require_owner
+from app.access.deps import require_grant, require_owner, require_owner_or_auditor
 from app.access.permissions import Permission
 from app.audit import Target, audited, changes, record
 from app.auth import actions as auth_actions
@@ -21,9 +23,15 @@ from app.inventory.deps import group_of_server
 from app.inventory.models import Server, ServerGroup
 from app.inventory.schemas import ServerGroupOut
 from app.inventory.server_schemas import ConnectionSettings
-from app.remote import actions, verification
+from app.remote import actions, history, verification
 from app.remote.policy import SessionPolicy, allowed_at, apply_policy, hours_problem, local_time, policy_of
-from app.remote.schemas import SecondFactorIn, SecondFactorOut, TerminalAccessOut
+from app.remote.schemas import (
+    RemoteSessionList,
+    RemoteSessionOut,
+    SecondFactorIn,
+    SecondFactorOut,
+    TerminalAccessOut,
+)
 
 router = APIRouter()
 
@@ -111,3 +119,25 @@ async def give_second_factor(
     if isinstance(result, Refusal):
         return refused(result)
     return SecondFactorOut(fresh_until=result)
+
+
+@router.get("/remote-sessions", dependencies=[Depends(require_owner_or_auditor)])
+async def list_remote_sessions(
+    db: DbSession,
+    state: Literal["live", "ended"] | None = None,
+    person: UUID | None = None,
+    server: str | None = Query(None, max_length=200),
+    since: datetime | None = None,
+    page: int = Query(1, ge=1),
+) -> RemoteSessionList:
+    """The terminal sessions, newest first, 50 a page, of everyone on every server. Not audited: it only reads."""
+    return await history.list_sessions(db, state=state, person=person, server=server, since=since, page=page)
+
+
+@router.get("/remote-sessions/{session_id}", dependencies=[Depends(require_owner_or_auditor)])
+async def read_remote_session(session_id: UUID, db: DbSession) -> RemoteSessionOut:
+    """One terminal session, with its recording's state, size and last day. Not audited: it only reads."""
+    found = await history.one_session(db, session_id)
+    if found is None:
+        raise HTTPException(404, "not_found")
+    return found
