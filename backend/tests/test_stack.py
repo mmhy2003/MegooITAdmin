@@ -1,6 +1,7 @@
 """Checks of the whole Compose stack, through Caddy. They start nothing themselves: the stack service set has
 built the stack from this checkout through docker-compose.build.yml and waited until every service was healthy."""
 
+import hashlib
 import json
 import os
 import re
@@ -957,15 +958,16 @@ def _output_until(socket, text: str, timeout: float = 20) -> str:
 
 
 def _ended_from(socket, timeout: float = 20) -> dict:
-    """The ended message of the terminal, after whatever output comes before it."""
+    """The ended message of the terminal, after whatever output and other messages (active, watchers) come before
+    it."""
     deadline = time.monotonic() + timeout
     while True:
         left = deadline - time.monotonic()
         if left <= 0:
             pytest.fail(f"No ended message within {timeout:.0f} s")
         message = socket.recv(timeout=left)
-        if isinstance(message, str):
-            return json.loads(message)
+        if isinstance(message, str) and (parsed := json.loads(message))["type"] == "ended":
+            return parsed
 
 
 def _terminal_lab(owner: httpx.Client, group_name: str) -> str:
@@ -1060,6 +1062,75 @@ def test_the_owner_replays_a_recorded_terminal_and_ends_another(owner):
     assert (ended["type"], ended["reason"], ended["note"]) == ("ended", "terminated", "stack test"), ended
     UUID(sid2)  # only a UUID goes into the SQL
     assert _owner_sql(f"SELECT end_reason FROM remote_sessions WHERE id = '{sid2}'").strip() == "terminated"
+
+
+def test_the_owner_moves_files_over_sftp_through_caddy(owner):
+    server_id = _terminal_lab(owner, "files-lab")
+    group_id = owner.get(f"/api/servers/{server_id}").json()["group_id"]
+    group = next(group for group in owner.get("/api/server-groups").json() if group["id"] == group_id)
+    policy = group["session_policy"] | {"file_transfer": True}
+    response = owner.put(f"/api/server-groups/{group_id}/session-policy", json=policy)
+    assert response.status_code == 200, response.text
+
+    data = os.urandom(2_000_000)
+    local = hashlib.sha256(data).hexdigest()
+    with _open_terminal(owner, server_id) as (socket, opened):
+        assert opened["file_transfer"] is True
+        sid = opened["session_id"]
+        base = f"/api/remote-sessions/{sid}/files"
+        home = owner.get(base).json()["path"]
+        assert home == "/home/ops"
+
+        # Through Caddy both ways: a body of 2 MB up, and the same bytes streamed back.
+        uploaded = owner.put(f"{base}/content", params={"path": f"{home}/stack.bin"}, content=data, timeout=60)
+        assert uploaded.status_code == 200, uploaded.text
+        assert uploaded.json()["sha256"] == local
+        checked = owner.get(f"{base}/check", params={"path": f"{home}/stack.bin"})
+        assert checked.status_code == 200, checked.text
+        assert checked.json()["size"] == len(data)
+        downloaded = owner.get(f"{base}/content", params={"path": f"{home}/stack.bin"}, timeout=60)
+        assert downloaded.status_code == 200, downloaded.text
+        assert downloaded.content == data
+
+        text = owner.put(f"{base}/content", params={"path": f"{home}/stack.txt"}, content=b"one\n")
+        assert text.status_code == 200, text.text
+        opened_text = owner.get(f"{base}/text", params={"path": f"{home}/stack.txt"})
+        assert opened_text.status_code == 200, opened_text.text
+        assert opened_text.json()["content"] == "one\n"
+        save = {"path": f"{home}/stack.txt", "content": "two\n", "expected_sha256": opened_text.json()["sha256"]}
+        saved = owner.put(f"{base}/text", json=save)
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["sha256"] == hashlib.sha256(b"two\n").hexdigest()
+
+        renamed = owner.post(f"{base}/rename", json={"path": f"{home}/stack.bin", "new_path": f"{home}/stack2.bin"})
+        assert renamed.status_code == 200, renamed.text
+        for name in ("stack2.bin", "stack.txt"):
+            deleted = owner.post(f"{base}/delete", json={"path": f"{home}/{name}"})
+            assert deleted.status_code == 200, deleted.text
+
+        found: list[dict] = []
+
+        def recorded() -> bool:
+            found[:] = owner.get(f"/api/remote-sessions/{sid}/file-actions").json()["items"]
+            return len(found) >= 8
+
+        _wait(recorded, 20, "the eight file actions of the session")
+        assert sorted(item["action"] for item in found) == sorted([
+            "sftp.uploaded", "sftp.downloaded", "sftp.uploaded", "sftp.downloaded",
+            "sftp.edited", "sftp.renamed", "sftp.deleted", "sftp.deleted",
+        ])
+        for item in found:
+            assert item["result"] == "success", item
+            assert re.fullmatch(r"[0-9a-f]{64}", item["sha256"] or ""), item
+        of_bin = {(item["action"], item["via"]) for item in found if item["path"] == f"{home}/stack.bin"}
+        assert of_bin == {("sftp.uploaded", None), ("sftp.downloaded", None), ("sftp.renamed", None)}
+        binary = (f"{home}/stack.bin", f"{home}/stack2.bin")
+        assert all(item["sha256"] == local for item in found if item["path"] in binary)
+        assert ("sftp.downloaded", "editor") in {(item["action"], item["via"]) for item in found}
+
+        socket.send(b"exit\n")
+        ended = _ended_from(socket)
+    assert (ended["type"], ended["reason"]) == ("ended", "exited"), ended
 
 
 def test_after_sign_out_pages_redirect_to_login(owner):
