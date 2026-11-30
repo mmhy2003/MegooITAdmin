@@ -441,6 +441,9 @@ async def upload(
     mode, and the event then holds the replaced file's size and hash. Refusals, each a failed sftp.uploaded event:
     bad_path (also "/"), too_large (a Content-Length or a body over the limit), too_many_transfers, exists,
     is_a_directory or not_a_file at the target, cancelled (the browser left), and the server's."""
+    # The sign-in lookup may have moved last_seen_at: commit it now, so the body's stream holds neither that row's
+    # lock nor a pooled connection idle in transaction. The event is recorded in a transaction of its own at the end.
+    await db.commit()
     limit = _max_bytes()
     try:
         target = files.clean_path(path)

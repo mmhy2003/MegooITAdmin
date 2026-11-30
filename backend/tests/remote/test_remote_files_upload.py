@@ -195,3 +195,34 @@ async def test_an_upload_moves_the_idle_clock(terminal, folder):
 
     assert (await put(terminal, f"{folder}/a.bin", b"x")).status_code == 200
     assert live_session.last_active > before
+
+
+async def test_a_slow_upload_does_not_hold_up_the_same_sign_in(terminal, folder, clock, socket_base):
+    """An upload that moves the sign-in's last_seen_at must not keep that row locked while its body streams in."""
+    browser, session_id = terminal
+    clock.advance(minutes=2)
+    listed = asyncio.Event()
+
+    async def slow():
+        yield b"x" * 65536
+        async with asyncio.timeout(10):
+            await listed.wait()
+        yield b"y"
+
+    async with httpx.AsyncClient(
+        base_url=f"http://{socket_base}", headers={"Cookie": f"{COOKIE}={browser.cookies.get(COOKIE)}"}, timeout=15
+    ) as served:
+        uploading = asyncio.create_task(
+            served.put(files_url(session_id, "/content"), params={"path": f"{folder}/a.bin"}, content=slow())
+        )
+        try:
+            async with asyncio.timeout(10):
+                while live.get(session_id).transfers_running() == 0:
+                    await asyncio.sleep(0.05)
+            clock.advance(minutes=2)
+            async with asyncio.timeout(5):
+                answer = await served.get(files_url(session_id), params={"path": folder})
+            assert answer.status_code == 200, answer.text
+        finally:
+            listed.set()
+        assert (await uploading).status_code == 200
