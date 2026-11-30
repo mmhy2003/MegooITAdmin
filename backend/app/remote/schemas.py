@@ -99,3 +99,43 @@ class TerminateIn(BaseModel):
 class TerminateOut(BaseModel):
     # Whether the session's row closed within TERMINATE_WAIT seconds.
     closed: bool
+
+
+class FileHashOut(BaseModel):
+    size: int | None
+    sha256: str | None
+
+
+class FileActionOut(BaseModel):
+    """A file event of a terminal session, as the session's Audit page lists it. Only what the event recorded is set."""
+
+    seq: int
+    time: datetime
+    action: str
+    result: str
+    actor_name: str
+    path: str | None
+    # A rename's new path.
+    new_path: str | None
+    kind: str | None
+    size: int | None
+    sha256: str | None
+    # Why a failure failed; None on a success.
+    reason: str | None
+    # "editor" when the editor loaded the file.
+    via: str | None
+    # How much of a cut download was sent.
+    bytes_sent: int | None
+    # A save that replaced a file changed on the server since it was opened.
+    overwrite: bool
+    # The file an upload replaced, and the file before an edit.
+    replaced: FileHashOut | None
+    before: FileHashOut | None
+    # Where a renamed or deleted link pointed.
+    link_target: str | None
+
+
+class FileActionList(BaseModel):
+    items: list[FileActionOut]
+    # More than the 500 listed were recorded.
+    truncated: bool

@@ -1,6 +1,6 @@
 """The routes of remote access: the Owner sets each group's policy, a person reads what a server's terminal needs, and
-gives a group's second factor, an Owner or an Auditor lists the terminal sessions and replays their recordings, and an
-Owner ends a live one."""
+gives a group's second factor, an Owner or an Auditor lists the terminal sessions, their file actions, and replays their
+recordings, and an Owner ends a live one."""
 
 import asyncio
 from datetime import datetime
@@ -13,7 +13,7 @@ from sqlalchemy import select
 
 from app.access.deps import require_grant, require_owner, require_owner_or_auditor
 from app.access.permissions import Permission
-from app.audit import Target, audited, changes, record, record_alone, source_of
+from app.audit import AuditEvent, Result, Target, audited, changes, record, record_alone, source_of
 from app.auth import actions as auth_actions
 from app.auth import clock
 from app.auth.deps import CurrentSession, CurrentUser
@@ -25,10 +25,12 @@ from app.inventory.deps import group_of_server
 from app.inventory.models import Server, ServerGroup
 from app.inventory.schemas import ServerGroupOut
 from app.inventory.server_schemas import ConnectionSettings
-from app.remote import actions, history, live, recording, sessions, verification
+from app.remote import actions, file_events, history, live, recording, sessions, verification
 from app.remote.policy import SessionPolicy, allowed_at, apply_policy, hours_problem, local_time, policy_of
 from app.remote.recording_crypto import RecordingUndecryptable, unwrap_key
 from app.remote.schemas import (
+    FileActionList,
+    FileActionOut,
     RemoteSessionList,
     RemoteSessionOut,
     SecondFactorIn,
@@ -149,6 +151,41 @@ async def read_remote_session(session_id: UUID, db: DbSession) -> RemoteSessionO
     if found is None:
         raise HTTPException(404, "not_found")
     return found
+
+
+@router.get("/remote-sessions/{session_id}/file-actions", dependencies=[Depends(require_owner_or_auditor)])
+async def list_file_actions(session_id: UUID, db: DbSession) -> FileActionList:
+    """The session's file events, oldest first, at most 500: truncated says more were recorded. Not audited: it only
+    reads."""
+    found = await history.facts_of(db, session_id)
+    if found is None:
+        raise HTTPException(404, "not_found")
+    row, _ = found
+    rows, truncated = await file_events.file_actions(db, session_id, since=row.started_at)
+    return FileActionList(items=[_file_action(event) for event in rows], truncated=truncated)
+
+
+def _file_action(event: AuditEvent) -> FileActionOut:
+    detail = event.result_detail or {}
+    return FileActionOut(
+        seq=event.seq,
+        time=event.time,
+        action=event.action,
+        result=event.result,
+        actor_name=event.actor_name,
+        path=detail.get("path"),
+        new_path=detail.get("new_path"),
+        kind=detail.get("kind"),
+        size=detail.get("size"),
+        sha256=detail.get("sha256"),
+        reason=detail.get("reason") if event.result == Result.FAILURE else None,
+        via=detail.get("via"),
+        bytes_sent=detail.get("bytes_sent"),
+        overwrite=detail.get("overwrite", False),
+        replaced=detail.get("replaced"),
+        before=detail.get("before"),
+        link_target=detail.get("link_target"),
+    )
 
 
 @router.get("/remote-sessions/{session_id}/recording", dependencies=[Depends(require_owner_or_auditor)])

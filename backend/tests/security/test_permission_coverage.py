@@ -131,3 +131,12 @@ def test_the_remote_session_routes_need_an_owner_or_an_auditor():
     requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
     for path in ("/api/remote-sessions", "/api/remote-sessions/{session_id}"):
         assert requirements.get(path) == "owner_or_auditor", path
+
+
+def test_the_file_routes_need_connect_ssh_and_file_actions_an_owner_or_an_auditor():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    files = [path for path in requirements if path.startswith("/api/remote-sessions/{session_id}/files")]
+    assert files
+    for path in files:
+        assert requirements[path] == "connect_ssh", path
+    assert requirements.get("/api/remote-sessions/{session_id}/file-actions") == "owner_or_auditor"
