@@ -27,3 +27,17 @@ class FolderOut(BaseModel):
     truncated: bool
     # The largest upload or download, in bytes.
     max_bytes: int
+
+
+class DownloadCheckOut(BaseModel):
+    path: str
+    name: str
+    size: int
+
+
+class TextFileOut(BaseModel):
+    path: str
+    content: str
+    size: int
+    sha256: str
+    modified: datetime | None

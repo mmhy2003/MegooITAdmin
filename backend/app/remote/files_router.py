@@ -5,13 +5,21 @@ sign-in that opened it, the caller still holds Connect SSH in the server's group
 A refused caller is an access.denied event; an ended session of the caller answers 409 not_live with no event. A route
 that passes the guard counts as activity for the idle timeout."""
 
+import asyncio
+import hashlib
+import logging
+import urllib.parse
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, NoReturn
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from sqlalchemy import select
+from starlette.types import Receive, Scope, Send
 
 from app.access.deps import FORBIDDEN, NOT_FOUND, deny, load_access
 from app.access.permissions import Permission
@@ -22,13 +30,16 @@ from app.core.config import get_settings
 from app.core.db import DbSession
 from app.inventory.models import Server, ServerGroup
 from app.remote import files, live
+from app.remote.actions import SFTP_DOWNLOADED
 from app.remote.file_events import file_event
-from app.remote.file_schemas import EntryOut, FolderOut
+from app.remote.file_schemas import DownloadCheckOut, EntryOut, FolderOut, TextFileOut
 from app.remote.files import BadPath, HashFailed, SessionEnded, SessionFiles, TooManyTransfers
 from app.remote.live import LiveSession
 from app.remote.models import RemoteSession
 from app.remote.policy import policy_of
 from app.ssh import client
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -52,10 +63,15 @@ FILE_STATUS: dict[str, tuple[int, str]] = {
     "too_many_transfers": (429, "too_many_transfers"),
     "too_large": (413, "too_large"),
     "not_text": (415, "not_text"),
+    "cross_site": (403, "cross_site"),
 }
 
 # What a file action may raise, each with a reason in FILE_STATUS.
 FILE_ERRORS = (BadPath, SessionEnded, TooManyTransfers, HashFailed, client.FileRefused, client.SshFailure)
+
+
+class DownloadCut(Exception):
+    """A download ended before the file's size: the stream is cut, so the browser reports the download failed."""
 
 
 @dataclass(frozen=True)
@@ -104,7 +120,10 @@ OwnSession = Annotated[Own, Depends(require_own_live_session)]
 
 
 def _reason_of(error: Exception, session_files: SessionFiles) -> str:
-    """The FILE_STATUS reason of one of FILE_ERRORS. A broken connection of a session that ended is session_ended."""
+    """The FILE_STATUS reason of one of FILE_ERRORS. Any error of a session whose files closed meanwhile is
+    session_ended: closing ends the SFTP client, whose calls then fail as a refusal or a broken connection."""
+    if session_files.closed:
+        return "session_ended"
     match error:
         case client.FileRefused(reason="failure"):
             return "sftp_failure"
@@ -120,7 +139,7 @@ def _reason_of(error: Exception, session_files: SessionFiles) -> str:
             return "too_many_transfers"
         case SessionEnded():
             return "session_ended"
-    return "session_ended" if session_files.closed else "connection_lost"
+    return "connection_lost"
 
 
 def _http(reason: str) -> HTTPException:
@@ -197,3 +216,190 @@ async def list_folder(own: OwnSession, path: str | None = Query(None)) -> Folder
         truncated=truncated,
         max_bytes=get_settings().file_transfer_max_bytes(),
     )
+
+
+async def _source(
+    own: Own, raw: str, limit: int, extra: dict | None = None
+) -> tuple[str, client.Sftp, int, int | None]:
+    """The file a download or the editor reads, following links: its clean path, the SFTP client, its size and when it
+    was modified. Refuses with a failed sftp.downloaded event what is not a file, is larger than `limit`, or fails."""
+    path = raw
+    try:
+        path = files.clean_path(raw)
+        sftp = await own.files.sftp()
+        found = await sftp.stat(path)
+    except FILE_ERRORS as error:
+        await _refuse(own, SFTP_DOWNLOADED, _reason_of(error, own.files), path=path, extra=extra)
+    if found.kind != "file":
+        reason = "is_a_directory" if found.kind == "folder" else "not_a_file"
+        await _refuse(own, SFTP_DOWNLOADED, reason, path=path, kind=found.kind, size=found.size, extra=extra)
+    size = found.size or 0
+    if size > limit:
+        await _refuse(own, SFTP_DOWNLOADED, "too_large", path=path, kind="file", size=size, extra=extra)
+    return path, sftp, size, found.modified
+
+
+@router.get("/remote-sessions/{session_id}/files/check")
+async def check_download(own: OwnSession, path: str = Query()) -> DownloadCheckOut:
+    """Whether a download of the path can start: it is a file the account may open, within the limit. The panel shows
+    a refusal before the browser navigates. A GET changes no state: it records only a refusal, a sftp.downloaded
+    failure with record_alone, and declares no audited()."""
+    path, sftp, size, _ = await _source(own, path, get_settings().file_transfer_max_bytes())
+    # Opening it is what the account may be refused, as for /etc/shadow, which any account may stat.
+    try:
+        async with sftp.reader(path):
+            pass
+    except FILE_ERRORS as error:
+        await _refuse(own, SFTP_DOWNLOADED, _reason_of(error, own.files), path=path, kind="file", size=size)
+    return DownloadCheckOut(path=path, name=files.name_of(path), size=size)
+
+
+class _Download:
+    """One download's stream. It holds a transfer slot and the file's reader until it ends, sends exactly the size the
+    file had when it opened, and holds the last piece back until the success is recorded, so no complete download
+    exists without its event. However it ends, one event is recorded."""
+
+    def __init__(self, own: Own, stack: AsyncExitStack, reader: client.SftpReader, path: str, size: int) -> None:
+        self.own, self.stack, self.reader, self.path, self.size = own, stack, reader, path, size
+        self.sent = 0
+        # Why it failed, should it end before its success is recorded: the browser left, unless set otherwise.
+        self.reason = "cancelled"
+        self.recorded = False
+        self._finishing: asyncio.Future | None = None
+
+    async def body(self) -> AsyncIterator[bytes]:
+        sha256 = hashlib.sha256()
+        held: bytes | None = None
+        read = 0
+        try:
+            while read < self.size:
+                try:
+                    chunk = await self.reader.read(min(client.SFTP_CHUNK, self.size - read))
+                except FILE_ERRORS as error:
+                    self.reason = _reason_of(error, self.own.files)
+                    raise DownloadCut(self.reason) from error
+                if not chunk:
+                    self.reason = "shorter"
+                    raise DownloadCut(self.reason)
+                read += len(chunk)
+                sha256.update(chunk)
+                self.own.live.touch()
+                if held is not None:
+                    yield held
+                    self.sent += len(held)
+                held = chunk
+            event = self._event(sha256=sha256.hexdigest())
+            # Recorded or not, no failure is due after this: a store that just failed would not take one either.
+            self.recorded = True
+            try:
+                await record_alone(event)
+            except Exception:
+                facts = self.own.live.facts
+                logger.exception("Cut a download whose event could not be recorded: %s %s", facts.id, self.path)
+                raise
+            yield held or b""
+            self.sent += len(held or b"")
+        finally:
+            # A cancel of this task may come again at every await: the shielded finish runs to its end regardless.
+            await asyncio.shield(self.finish())
+
+    def finish(self) -> asyncio.Future:
+        """Records the failure when no event was recorded, then lets the slot and the reader go. Runs once."""
+        if self._finishing is None:
+            self._finishing = asyncio.ensure_future(self._finish())
+        return self._finishing
+
+    async def _finish(self) -> None:
+        try:
+            if not self.recorded:
+                self.recorded = True
+                await record_alone(self._event(failure=self.reason, extra={"bytes_sent": self.sent}))
+        except Exception:
+            logger.exception("Could not record a failed download: %s %s", self.own.live.facts.id, self.path)
+        finally:
+            await self.stack.aclose()
+
+    def _event(self, *, sha256: str | None = None, failure: str | None = None, extra: dict | None = None):
+        own = self.own
+        return file_event(
+            SFTP_DOWNLOADED, own.live, own.user, own.source, path=self.path, kind="file", size=self.size,
+            sha256=sha256, failure=failure, extra=extra,
+        )
+
+
+class _DownloadResponse(StreamingResponse):
+    """Ends its download when the response ends, even one whose stream never started."""
+
+    def __init__(self, download: _Download, headers: dict[str, str]) -> None:
+        self._body = download.body()
+        self._download = download
+        super().__init__(self._body, headers=headers, media_type="application/octet-stream")
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._body.aclose()
+            await self._download.finish()
+
+
+@router.get("/remote-sessions/{session_id}/files/content")
+async def download(own: OwnSession, request: Request, path: str = Query()) -> StreamingResponse:
+    """The file as a download, following links, never cached nor sniffed. A request another site made is refused
+    cross_site. A GET changes no state: its sftp.downloaded event is recorded with record_alone when the stream ends,
+    with the hash of the bytes sent, and it declares no audited(). Refusals: too_many_transfers, too_large and the
+    server's."""
+    site = request.headers.get("sec-fetch-site")
+    if site is not None and site not in ("same-origin", "none"):
+        await _refuse(own, SFTP_DOWNLOADED, "cross_site", path=path)
+    stack = AsyncExitStack()
+    try:
+        try:
+            await stack.enter_async_context(own.files.transfer())
+        except TooManyTransfers:
+            await _refuse(own, SFTP_DOWNLOADED, "too_many_transfers", path=path)
+        path, sftp, size, _ = await _source(own, path, get_settings().file_transfer_max_bytes())
+        try:
+            reader = await stack.enter_async_context(sftp.reader(path))
+        except FILE_ERRORS as error:
+            await _refuse(own, SFTP_DOWNLOADED, _reason_of(error, own.files), path=path, kind="file", size=size)
+    except BaseException:
+        await stack.aclose()
+        raise
+    headers = {
+        "Content-Length": str(size),
+        "Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(files.name_of(path)),
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+    return _DownloadResponse(_Download(own, stack, reader, path, size), headers)
+
+
+@router.get("/remote-sessions/{session_id}/files/text")
+async def read_text(own: OwnSession, path: str = Query()) -> TextFileOut:
+    """The file for the editor, following links: UTF-8 text up to files.TEXT_MAX bytes, else 413 too_large or 415
+    not_text. Its content leaves the server, so it records sftp.downloaded with via "editor". A GET changes no state:
+    it records with record_alone and declares no audited()."""
+    editor = {"via": "editor"}
+    path, sftp, _, modified = await _source(own, path, files.TEXT_MAX, editor)
+    data = bytearray()
+    try:
+        async with sftp.reader(path) as reader:
+            while len(data) <= files.TEXT_MAX and (chunk := await reader.read()):
+                data += chunk
+    except FILE_ERRORS as error:
+        await _refuse(own, SFTP_DOWNLOADED, _reason_of(error, own.files), path=path, kind="file", extra=editor)
+    size = len(data)
+    if size > files.TEXT_MAX:
+        await _refuse(own, SFTP_DOWNLOADED, "too_large", path=path, kind="file", size=size, extra=editor)
+    text = files.text_of(bytes(data))
+    if text is None:
+        await _refuse(own, SFTP_DOWNLOADED, "not_text", path=path, kind="file", size=size, extra=editor)
+    sha256 = hashlib.sha256(data).hexdigest()
+    await record_alone(
+        file_event(
+            SFTP_DOWNLOADED, own.live, own.user, own.source, path=path, kind="file", size=size, sha256=sha256,
+            extra=editor,
+        )
+    )
+    return TextFileOut(path=path, content=text, size=size, sha256=sha256, modified=_time(modified))
