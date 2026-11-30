@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { TerminalSession, type TerminalInfo } from "@/lib/terminal/session";
 import { stubFactory, type StubTerminal } from "@/lib/terminal/__tests__/stub-terminal";
+import { FakeXhr } from "@/lib/terminal/__tests__/fake-xhr";
 
 const INFO: TerminalInfo = { serverId: "s1", serverName: "web-1", account: "ops", reason: "deploy" };
 const LOCATION = { protocol: "https:", host: "admin.example" };
@@ -176,6 +177,24 @@ describe("TerminalSession.start", () => {
     clock += 5_000;
     s.touch();
     expect(s.snapshot().lastInputAt).toBe(ended);
+  });
+
+  it("uploads into its own session once opened, and counts an upload's progress as activity", async () => {
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    FakeXhr.reset();
+    const fresh = make();
+    await expect(fresh.transfers.upload(new File(["hi"], "a.txt"), "/", false)).resolves.toMatchObject({
+      state: "failed",
+      detail: "not_live",
+    });
+    fresh.dispose();
+
+    const { s } = await connected();
+    void s.transfers.upload(new File(["hi"], "a.txt"), "/tmp", false);
+    expect(FakeXhr.made[0].url).toBe("/api/remote-sessions/r1/files/content?path=%2Ftmp%2Fa.txt&replace=false");
+    clock += 5_000;
+    FakeXhr.made[0].progress(1, 2);
+    expect(s.snapshot().lastInputAt).toBe(clock);
   });
 
   it("keeps the count of watchers", async () => {

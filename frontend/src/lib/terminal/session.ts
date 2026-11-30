@@ -1,5 +1,6 @@
 import { NOT_SIGNED_IN_CLOSE } from "@/lib/live-socket";
 import { chunks, parseServerMessage, terminalSocketUrl, type OpenMessage } from "@/lib/terminal/protocol";
+import { Transfers } from "@/lib/terminal/transfers";
 
 type Disposable = { dispose(): void };
 
@@ -63,6 +64,8 @@ const INITIAL_ROWS = 24;
 export class TerminalSession {
   readonly id: string;
   readonly info: TerminalInfo;
+  /** The uploads of its Files panel; they outlive the page, as the terminal does. */
+  readonly transfers: Transfers;
   readonly #createTerminal: TerminalFactory;
   readonly #onChange: () => void;
   readonly #location: Pick<Location, "protocol" | "host"> | undefined;
@@ -88,6 +91,7 @@ export class TerminalSession {
     this.#onChange = options.onChange;
     this.#location = options.location;
     this.#now = options.now ?? Date.now;
+    this.transfers = new Transfers(() => this.#snapshot.sessionId, () => this.touch());
     this.#snapshot = {
       id,
       info,

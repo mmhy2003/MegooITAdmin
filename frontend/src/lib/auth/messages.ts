@@ -50,6 +50,8 @@ const MESSAGES: Record<string, string> = {
   no_days: "Pick at least one day.",
   same_times: "The start and end times must differ.",
   unknown_time_zone: "That time zone is not known.",
+  file_transfer_off: "File transfer is off for this server's group.",
+  not_live: "The session ended, and file access with it.",
 };
 
 /** The text shown for an `ApiError` detail. */
