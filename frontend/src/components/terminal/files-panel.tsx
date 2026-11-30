@@ -130,7 +130,7 @@ export function FilesPanel({ snapshot }: { snapshot: SessionSnapshot }) {
   }
 
   function upload(file: File, to: string, replace: boolean) {
-    void transfers.upload(file, to, replace).then(() => {
+    void transfers.upload(file, to, replace, folder?.max_bytes).then(() => {
       if (shownPath.current === to) go(to);
     });
   }

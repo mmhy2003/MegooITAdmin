@@ -88,16 +88,33 @@ export function downloadUrl(sessionId: string, path: string): string {
 }
 
 /**
+ * Let the browser fetch `url` through a link with `download`. It never unloads the page, so a refusal that arrives
+ * after the check (a JSON error, not an attachment) cannot replace the app and end its terminals.
+ */
+function clickDownload(url: string): void {
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "";
+  link.hidden = true;
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+  }
+}
+
+/**
  * Download a file: check it first, so a refusal is shown on the page, then let the browser fetch it. The browser
  * saves it, as the answer is an attachment.
  */
 export async function startDownload(
   sessionId: string,
   path: string,
-  navigate: (url: string) => void = (u) => window.location.assign(u),
+  start: (url: string) => void = clickDownload,
 ): Promise<void> {
   await checkDownload(sessionId, path);
-  navigate(downloadUrl(sessionId, path));
+  start(downloadUrl(sessionId, path));
 }
 
 export function readText(sessionId: string, path: string): Promise<TextFile> {

@@ -66,7 +66,8 @@ def part_path(target: str, token: str) -> str:
 
 
 def text_of(data: bytes) -> str | None:
-    """The file as the editor's text. None when it is not UTF-8, holds a NUL, or mixes "\\r\\n" with lone "\\n"."""
+    """The file as the editor's text. None when it is not UTF-8, holds a NUL, has a lone "\\r" (a textarea would save it
+    as another line break), or mixes "\\r\\n" with lone "\\n"."""
     try:
         text = data.decode()
     except UnicodeDecodeError:
@@ -74,6 +75,8 @@ def text_of(data: bytes) -> str | None:
     if "\x00" in text:
         return None
     crlf = text.count("\r\n")
+    if crlf != text.count("\r"):
+        return None
     if crlf and crlf != text.count("\n"):
         return None
     return text

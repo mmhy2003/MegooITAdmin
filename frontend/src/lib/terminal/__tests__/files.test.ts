@@ -172,16 +172,32 @@ describe("the fetchers", () => {
     expect(downloadUrl("s-1", "/a b")).toBe("/api/remote-sessions/s-1/files/content?path=%2Fa%20b");
   });
 
-  it("navigates to a download only after its check passed", async () => {
-    const navigate = vi.fn();
+  it("starts a download only after its check passed", async () => {
+    const start = vi.fn();
     answer({ path: "/a", name: "a", size: 3 });
-    await startDownload("s-1", "/a", navigate);
-    expect(navigate).toHaveBeenCalledWith("/api/remote-sessions/s-1/files/content?path=%2Fa");
+    await startDownload("s-1", "/a", start);
+    expect(start).toHaveBeenCalledWith("/api/remote-sessions/s-1/files/content?path=%2Fa");
 
-    navigate.mockReset();
+    start.mockReset();
     answer({ detail: "too_large" }, 413);
-    await expect(startDownload("s-1", "/big", navigate)).rejects.toEqual(new ApiError(413, "too_large"));
-    expect(navigate).not.toHaveBeenCalled();
+    await expect(startDownload("s-1", "/big", start)).rejects.toEqual(new ApiError(413, "too_large"));
+    answer({ detail: "too_many_transfers" }, 429);
+    await expect(startDownload("s-1", "/a", start)).rejects.toEqual(new ApiError(429, "too_many_transfers"));
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it("downloads through a link with download, so a refusal cannot unload the page", async () => {
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    answer({ path: "/a", name: "a", size: 3 });
+
+    await startDownload("s-1", "/a b");
+
+    expect(click).toHaveBeenCalledTimes(1);
+    const clicked = click.mock.contexts[0] as HTMLAnchorElement;
+    expect(clicked.getAttribute("href")).toBe("/api/remote-sessions/s-1/files/content?path=%2Fa%20b");
+    expect(clicked.hasAttribute("download")).toBe(true);
+    expect(clicked.isConnected).toBe(false);
+    click.mockRestore();
   });
 
   it("reads and saves a text file", async () => {

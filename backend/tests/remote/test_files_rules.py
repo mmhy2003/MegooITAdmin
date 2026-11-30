@@ -39,3 +39,6 @@ def test_text_of():
     assert text_of(b"\xff") is None
     assert text_of(b"a\x00") is None
     assert text_of(b"") == ""
+    # A textarea turns a lone "\r" into a line break of its own kind, so saving would change it.
+    assert text_of(b"a\rb") is None
+    assert text_of(b"a\r\nb\r") is None

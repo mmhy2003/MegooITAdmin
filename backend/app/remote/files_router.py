@@ -259,9 +259,11 @@ async def _source(
 
 @router.get("/remote-sessions/{session_id}/files/check")
 async def check_download(own: OwnSession, path: str = Query()) -> DownloadCheckOut:
-    """Whether a download of the path can start: it is a file the account may open, within the limit. The panel shows
-    a refusal before the browser navigates. A GET changes no state: it records only a refusal, a sftp.downloaded
-    failure with record_alone, and declares no audited()."""
+    """Whether a download of the path can start: a transfer slot is free, and it is a file the account may open, within
+    the limit. The panel shows a refusal before the browser starts the download. A GET changes no state: it records
+    only a refusal, a sftp.downloaded failure with record_alone, and declares no audited()."""
+    if own.files.running >= files.MAX_TRANSFERS:
+        await _refuse(own, SFTP_DOWNLOADED, "too_many_transfers", path=path)
     path, sftp, size, _ = await _source(own, path, get_settings().file_transfer_max_bytes())
     # Opening it is what the account may be refused, as for /etc/shadow, which any account may stat.
     try:

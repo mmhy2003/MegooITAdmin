@@ -46,9 +46,10 @@ export class Transfers {
 
   /**
    * Upload `file` into `folder`; `replace` replaces a file of the same name. Resolves with the item once it has
-   * ended. A fourth upload, or one without a live session, fails at once without asking the server.
+   * ended. A file over `maxBytes`, a fourth upload, or one without a live session, fails at once without asking the
+   * server.
    */
-  upload(file: File, folder: string, replace: boolean): Promise<TransferItem> {
+  upload(file: File, folder: string, replace: boolean, maxBytes = Infinity): Promise<TransferItem> {
     const item: TransferItem = {
       id: String(this.#nextId++),
       name: file.name,
@@ -59,7 +60,14 @@ export class Transfers {
       detail: null,
     };
     const sessionId = this.#sessionId();
-    const refusal = sessionId === null ? "not_live" : this.#uploads.size >= MAX_TRANSFERS ? "too_many_transfers" : null;
+    const refusal =
+      sessionId === null
+        ? "not_live"
+        : file.size > maxBytes
+          ? "too_large"
+          : this.#uploads.size >= MAX_TRANSFERS
+            ? "too_many_transfers"
+            : null;
     if (sessionId === null || refusal !== null) {
       const failed: TransferItem = { ...item, state: "failed", detail: refusal };
       this.#items = [...this.#items, failed];

@@ -234,6 +234,22 @@ async def test_a_fourth_transfer_is_429(terminal, folder, fake_server):
     assert session_files.running == 0
 
 
+async def test_the_check_refuses_429_when_no_transfer_slot_is_free(terminal, folder, fake_server):
+    _, session_id = terminal
+    random_file(fake_server, f"{folder}/a.bin", 10)
+    session_files = live.get(session_id).files
+
+    async with AsyncExitStack() as held:
+        for _ in range(3):
+            await held.enter_async_context(session_files.transfer())
+        answer = await get(terminal, "/check", f"{folder}/a.bin")
+
+    assert (answer.status_code, answer.json()) == (429, {"detail": "too_many_transfers"})
+    (event,) = await events("sftp.downloaded")
+    assert (event.result, event.result_detail["reason"]) == ("failure", "too_many_transfers")
+    assert session_files.running == 0
+
+
 async def test_the_editor_reads_text_and_it_is_a_download_via_editor(terminal, folder, fake_server):
     path = f"{folder}/notes.txt"
     run(fake_server, 'printf "h\\303\\251llo\\r\\nworld\\r\\n" > "$1" && touch -d @1700000000 "$1"', path)

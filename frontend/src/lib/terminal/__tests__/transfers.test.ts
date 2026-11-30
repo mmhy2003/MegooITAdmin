@@ -104,6 +104,18 @@ describe("Transfers", () => {
     expect(FakeXhr.made).toHaveLength(4);
   });
 
+  it("refuses a file over the limit without asking the server", async () => {
+    await expect(transfers.upload(file("big.bin", "123456"), "/", false, 5)).resolves.toMatchObject({
+      name: "big.bin",
+      state: "failed",
+      detail: "too_large",
+    });
+    expect(FakeXhr.made).toHaveLength(0);
+
+    void transfers.upload(file("ok.bin", "12345"), "/", false, 5);
+    expect(FakeXhr.made).toHaveLength(1);
+  });
+
   it("refuses an upload once the terminal has no session", async () => {
     sessionId = null;
     await expect(transfers.upload(file("a.txt"), "/", false)).resolves.toMatchObject({
