@@ -29,6 +29,7 @@ const PRODUCTION: ServerGroup = {
     hours: { days: [1, 2, 3, 4, 5], from: "08:00", to: "18:00", time_zone: "Africa/Cairo" },
     idle_minutes: 30,
     recording_days: 90,
+    file_transfer: false,
   },
 };
 
@@ -99,6 +100,7 @@ describe("SessionPolicyDialog", () => {
         hours: { days: [2, 3, 4, 5, 6], from: "22:00", to: "06:30", time_zone: "Africa/Cairo" },
         idle_minutes: 30,
         recording_days: 90,
+        file_transfer: false,
       },
     });
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
@@ -114,7 +116,14 @@ describe("SessionPolicyDialog", () => {
 
     expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-production/session-policy", {
       method: "PUT",
-      body: { require_reason: true, require_second_factor: false, hours: null, idle_minutes: 30, recording_days: 90 },
+      body: {
+        require_reason: true,
+        require_second_factor: false,
+        hours: null,
+        idle_minutes: 30,
+        recording_days: 90,
+        file_transfer: false,
+      },
     });
   });
 
@@ -135,6 +144,7 @@ describe("SessionPolicyDialog", () => {
         hours: { days: [1, 2, 3, 4, 5], from: "08:00", to: "18:00", time_zone: zone },
         idle_minutes: 15,
         recording_days: 90,
+        file_transfer: false,
       },
     });
   });
@@ -192,6 +202,29 @@ describe("SessionPolicyDialog", () => {
       method: "PUT",
       body: { ...DEFAULT_POLICY, recording_days: 30 },
     });
+  });
+
+  it("switches file transfer on and saves it", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(STAGING);
+    const { user } = renderDialog(STAGING);
+    const files = screen.getByRole("switch", { name: "Allow file transfer" });
+
+    expect(files).not.toBeChecked();
+    await user.click(files);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-staging/session-policy", {
+      method: "PUT",
+      body: { ...DEFAULT_POLICY, file_transfer: true },
+    });
+  });
+
+  it("explains what the switch covers", () => {
+    renderDialog(STAGING);
+
+    expect(screen.getByRole("switch", { name: "Allow file transfer" })).toHaveAccessibleDescription(
+      "Upload, download, rename, delete and edit in the terminal's Files panel. Every action is recorded with its hash.",
+    );
   });
 
   it.each(["0", "3651", ""])("refuses keeping recordings for %j days without sending it", async (value) => {

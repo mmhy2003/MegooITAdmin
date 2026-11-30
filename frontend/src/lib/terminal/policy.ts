@@ -9,6 +9,7 @@ export type SessionPolicy = {
   hours: SessionHours | null;
   idle_minutes: number;
   recording_days: number;
+  file_transfer: boolean;
 };
 
 /** GET /api/servers/{id}/terminal-access. */
@@ -29,6 +30,7 @@ export const DEFAULT_POLICY: SessionPolicy = {
   hours: null,
   idle_minutes: 15,
   recording_days: 90,
+  file_transfer: false,
 };
 
 /** The days a group may keep its recordings, as the backend checks them. */
