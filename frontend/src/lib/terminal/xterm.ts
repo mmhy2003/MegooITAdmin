@@ -1,4 +1,5 @@
 import type { ITheme } from "@xterm/xterm";
+import type { ViewTerminal } from "@/lib/recording/player";
 import type { TerminalFactory } from "@/lib/terminal/session";
 
 /** The theme's tokens on the page's root, which follow the light/dark switch. */
@@ -72,6 +73,39 @@ export const createXterm: TerminalFactory = async () => {
     dispose: () => {
       observer.disconnect();
       terminal.dispose();
+    },
+  };
+};
+
+export type ViewTerminalHandle = { terminal: ViewTerminal & { open(el: HTMLElement): void }; dispose(): void };
+export type ViewTerminalFactory = () => Promise<ViewTerminalHandle>;
+
+/** A read-only xterm for replay and watching: no input, no blinking cursor, no fit, since it takes the recorded size. */
+export const createViewXterm: ViewTerminalFactory = async () => {
+  const [{ Terminal }] = await Promise.all([import("@xterm/xterm"), import("@xterm/xterm/css/xterm.css")]);
+  const root = document.documentElement;
+  const t = new Terminal({
+    disableStdin: true,
+    cursorBlink: false,
+    fontFamily: fontFamily(root),
+    fontSize: 14,
+    scrollback: 5000,
+    theme: readTheme(root),
+  });
+  const observer = new MutationObserver(() => {
+    t.options.theme = readTheme(root);
+  });
+  observer.observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+  return {
+    terminal: {
+      open: (el) => t.open(el),
+      write: (d) => t.write(d),
+      reset: () => t.reset(),
+      resize: (c, r) => t.resize(c, r),
+    },
+    dispose: () => {
+      observer.disconnect();
+      t.dispose();
     },
   };
 };
