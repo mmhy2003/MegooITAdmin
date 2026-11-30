@@ -1,4 +1,5 @@
 import { ApiError, apiFetch } from "@/lib/api";
+import type { FileAction } from "@/lib/terminal/files";
 
 /** The recorded terminal sessions of `/api/remote-sessions`, for Audit → Sessions and the session page. */
 
@@ -46,6 +47,11 @@ export function listSessions(filters: SessionFilters, page = 1, background = fal
 
 export function getSession(id: string): Promise<RemoteSession> {
   return apiFetch<RemoteSession>(`/remote-sessions/${id}`);
+}
+
+/** The session's file actions, oldest first, at most 500; `truncated` says more were recorded. */
+export function listFileActions(id: string, background = false): Promise<{ items: FileAction[]; truncated: boolean }> {
+  return apiFetch<{ items: FileAction[]; truncated: boolean }>(`/remote-sessions/${id}/file-actions`, { background });
 }
 
 /** Asks the backend to end a live session; `closed` tells whether it closed within the backend's wait. */

@@ -5,7 +5,7 @@ import { SessionPage } from "@/components/audit/session-page";
 import { formatTime } from "@/components/profile/profile-page";
 import type { PlatformRole } from "@/lib/access";
 import { ApiError, apiFetch } from "@/lib/api";
-import { fetchRecording, getSession, type RemoteSession } from "@/lib/remote-sessions";
+import { fetchRecording, getSession, listFileActions, type RemoteSession } from "@/lib/remote-sessions";
 import { StubViewTerminal } from "@/lib/terminal/__tests__/stub-terminal";
 import type { ViewTerminalFactory } from "@/lib/terminal/xterm";
 
@@ -16,6 +16,7 @@ vi.mock("@/lib/remote-sessions", async (orig) => ({
   getSession: vi.fn(),
   fetchRecording: vi.fn(),
   terminateSession: vi.fn(),
+  listFileActions: vi.fn(),
 }));
 
 const LIVE: RemoteSession = {
@@ -97,6 +98,8 @@ beforeEach(() => {
   vi.mocked(getSession).mockReset();
   vi.mocked(fetchRecording).mockReset();
   vi.mocked(fetchRecording).mockResolvedValue(RECORDING);
+  vi.mocked(listFileActions).mockReset();
+  vi.mocked(listFileActions).mockResolvedValue({ items: [], truncated: false });
 });
 
 afterEach(() => {
@@ -181,6 +184,14 @@ describe("SessionPage", () => {
     expect(await screen.findByRole("button", { name: "Play" })).toBeInTheDocument();
     expect(fetchRecording).toHaveBeenCalledWith("s-1", expect.any(Function));
     expect(FakeWebSocket.instances).toEqual([]);
+  });
+
+  it.each<PlatformRole>(["owner", "auditor"])("lists the file actions of a session for the %s", async (role) => {
+    renderPage(LIVE, role);
+
+    expect(await screen.findByRole("heading", { name: "File actions" })).toBeInTheDocument();
+    expect(await screen.findByText("No file actions in this session.")).toBeInTheDocument();
+    expect(listFileActions).toHaveBeenCalledWith("s-1", false);
   });
 
   it("says a recording was deleted after the retention", async () => {

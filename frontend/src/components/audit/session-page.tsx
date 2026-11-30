@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { EndSessionDialog } from "@/components/audit/end-session-dialog";
+import { FileActions } from "@/components/audit/file-actions";
 import { RECORDING_TEXTS, RecordingPlayer } from "@/components/audit/recording-player";
 import { WatchPane } from "@/components/audit/watch-pane";
 import { PlaceholderPage } from "@/components/placeholder-page";
@@ -27,7 +28,7 @@ function BackLink() {
 
 /**
  * `/audit/sessions/[sessionId]`, where every event of a session links: its facts, then the watch of a live session
- * for an Owner, or the replay of an ended one. Only Owners and Auditors read sessions; anyone else gets the placeholder.
+ * for an Owner, or the replay of an ended one, and its file actions. Only Owners and Auditors read sessions; anyone else gets the placeholder.
  */
 export function SessionPage({
   sessionId,
@@ -117,6 +118,7 @@ export function SessionPage({
       {session.recording_state === "not_recorded" && (
         <p className="text-muted-foreground">{RECORDING_TEXTS.not_recorded}</p>
       )}
+      <FileActions sessionId={session.id} live={live} />
       {owner && (
         <EndSessionDialog
           session={live ? session : null}
