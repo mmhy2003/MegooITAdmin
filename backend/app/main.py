@@ -12,6 +12,7 @@ from app.checks.router import router as checks_router
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.desktop.router import router as desktop_router
+from app.desktop.socket import router as desktop_socket_router
 from app.inventory.router import router as inventory_router
 from app.inventory.server_router import router as server_router
 from app.logs.listing_router import router as log_listing_router
@@ -108,6 +109,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(files_router)
     api.include_router(terminal_router)
     api.include_router(watch_router)
+    api.include_router(desktop_socket_router)
     app.include_router(api)
     return app
 
