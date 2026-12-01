@@ -156,3 +156,12 @@ def test_the_file_routes_need_connect_ssh_and_file_actions_an_owner_or_an_audito
     for path in files:
         assert requirements[path] == "connect_ssh", path
     assert requirements.get("/api/remote-sessions/{session_id}/file-actions") == "owner_or_auditor"
+
+
+def test_the_drive_routes_need_connect_desktop():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    drive = [path for path in requirements if path.startswith("/api/remote-sessions/{session_id}/drive")]
+    session = "/api/remote-sessions/{session_id}"
+    assert sorted(drive) == [f"{session}/drive", f"{session}/drive/content"]
+    for path in drive:
+        assert requirements[path] == "connect_rdp", path

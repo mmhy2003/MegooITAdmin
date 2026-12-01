@@ -13,6 +13,7 @@ from app.checks.router import router as checks_router
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.desktop.drive import sweep_leftovers
+from app.desktop.drive_router import router as drive_router
 from app.desktop.router import router as desktop_router
 from app.desktop.socket import router as desktop_socket_router
 from app.inventory.router import router as inventory_router
@@ -114,6 +115,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(notification_channels_router)
     api.include_router(remote_router)
     api.include_router(files_router)
+    api.include_router(drive_router)
     api.include_router(terminal_router)
     api.include_router(watch_router)
     api.include_router(desktop_socket_router)

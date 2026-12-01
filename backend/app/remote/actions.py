@@ -1,5 +1,5 @@
 """The audit action names of terminal sessions, of their recordings, of their file actions, of a desktop's clipboard
-and of a group's remote access policy."""
+and shared drive, and of a group's remote access policy."""
 
 REMOTE_SESSION_OPENED = "remote_session.opened"
 REMOTE_SESSION_CLOSED = "remote_session.closed"
@@ -24,6 +24,11 @@ REMOTE_SESSION_CLIPBOARD = "remote_session.clipboard"
 
 DESKTOP_ACTIONS = frozenset({REMOTE_SESSION_CLIPBOARD})
 
+DRIVE_UPLOADED = "drive.uploaded"
+DRIVE_DOWNLOADED = "drive.downloaded"
+
+DRIVE_ACTIONS = frozenset({DRIVE_UPLOADED, DRIVE_DOWNLOADED})
+
 SFTP_UPLOADED = "sftp.uploaded"
 SFTP_DOWNLOADED = "sftp.downloaded"
 SFTP_EDITED = "sftp.edited"
@@ -35,5 +40,10 @@ FILE_ACTIONS = frozenset({SFTP_UPLOADED, SFTP_DOWNLOADED, SFTP_EDITED, SFTP_RENA
 SERVER_GROUP_SESSION_POLICY_CHANGED = "server_group.session_policy_changed"
 
 ALL_ACTIONS = (
-    SESSION_ACTIONS | RECORDING_ACTIONS | DESKTOP_ACTIONS | FILE_ACTIONS | {SERVER_GROUP_SESSION_POLICY_CHANGED}
+    SESSION_ACTIONS
+    | RECORDING_ACTIONS
+    | DESKTOP_ACTIONS
+    | DRIVE_ACTIONS
+    | FILE_ACTIONS
+    | {SERVER_GROUP_SESSION_POLICY_CHANGED}
 )
