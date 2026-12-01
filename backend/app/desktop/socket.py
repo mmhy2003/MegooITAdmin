@@ -8,7 +8,8 @@ Browser to backend:
         seconds. The reason is trimmed and at most 500 characters; width and height go from 64 to filter.MAX_SCREEN,
         the DPI from 48 to 384.
     Binary frames of at most MAX_FRAME bytes once the desktop opened, each holding whole Guacamole instructions. Only
-        those app.desktop.filter.BrowserFilter allows reach guacd. A text message is ignored.
+        those app.desktop.filter.BrowserFilter allows reach guacd, a clipboard stream once it ended (see Clipboard). A
+        text message is ignored.
 Backend to browser:
     {"type":"refused","detail"}: nothing was connected. detail is not_found, forbidden, desktop_off,
         host_key_not_pinned, host_key_changed (the certificate), account_not_allowed, too_many_sessions,
@@ -20,11 +21,12 @@ Backend to browser:
     {"type":"opened","session_id","protocol","idle_seconds","clipboard","drive"}: the remote screen is up and its row
         recorded; instructions flow from now, those guacd sent before it first.
     Binary frames: guacd's instructions the person may get (app.desktop.filter.GuacdFilter), each sent before the next
-        is read, so a slow browser holds guacd back.
+        is read, so a slow browser holds guacd back; a clipboard stream once it ended (see Clipboard).
     {"type":"watchers","count"}: how many Owners watch the session now, whenever it changes.
     {"type":"active"}: a drive action moved the idle clock; sent at most every terminal.ACTIVE_EVERY seconds.
     {"type":"ended","reason","duration_seconds","note"}: the session ended, for one of these reasons:
-        idle: no key and no pointer instruction, and no drive action, for the group's idle timeout, as it was at open.
+        idle: no key, pointer or clipboard instruction, and no drive action, for the group's idle timeout, as it was at
+            open.
         signed_out: the recheck found the person's session ended; the socket then closes with 4401.
         not_found, forbidden, desktop_off, account_not_allowed, host_key_changed: the recheck, every RECHECK_EVERY
             seconds, found the server gone or out of sight, Connect desktop lost, the server's desktop off or of
@@ -35,7 +37,7 @@ Backend to browser:
         terminated: an Owner ended it; note is what they wrote, or null. It is null for every other reason.
         recording_failed: a piece of the recording could not be written.
         recording_limit: the session passed its cap of recorded desktop data, DESKTOP_RECORDING_MAX_MB.
-        error: an unexpected failure of the bridge, logged.
+        error: an unexpected failure of the bridge, logged, or a clipboard use that cannot be recorded (closed 1011).
     A browser that leaves, or sends a frame over MAX_FRAME or a text over MAX_TEXT, ends it as disconnected, and gets
     nothing; so does one whose frames are not Guacamole instructions.
 Close codes:
@@ -57,6 +59,14 @@ pointer instructions, so the replay shows the pointer. Keys are never recorded. 
 terminal's (DESKTOP_FLUSH_BYTES). It is a LiveSession of app.remote.live while it runs, with its guacd connection id,
 which takes an Owner's request to end.
 
+Clipboard: the group's switch, as it was at open. Off, guacd gets disable-copy and disable-paste and both filters drop
+every clipboard stream. On, each clipboard stream, from the browser or from guacd, is held until it ends, at most
+filter.CLIPBOARD_MAX decoded bytes; its use is then recorded as a remote_session.clipboard event with its direction
+(to_server or to_browser), size and mimetype, never its content, and it is forwarded whole. A stream past the limit is
+dropped and recorded as a failure, reason too_large. A use that cannot be recorded is not forwarded: the session ends
+error and closes 1011. Clipboard streams go neither to the recording nor to watchers. guacd's clipboard streams before
+the first frame are dropped, as the session has no row to record them against yet.
+
 Tasks of an open session, in one TaskGroup: _to_guacd (the browser's frames), _to_browser (guacd's instructions),
 _idle, _recheck, _flush, _tell_watchers, _tell_active and _wait_end, those of app.remote.terminal where they are the
 same. Each ends the session by raising _Ended, and the others are cancelled. One lock orders the sends of the tasks.
@@ -75,7 +85,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from app.access.actions import ACCESS_DENIED
 from app.access.permissions import Permission
 from app.access.servers import record_hidden
-from app.audit import Event, Result, Source, Target, source_of
+from app.audit import Actor, Event, Result, Source, Target, source_of
 from app.auth import clock
 from app.auth.service import actor_of
 from app.auth.socket import NOT_SIGNED_IN_CLOSE, SocketSession, recheck, signed_in_socket
@@ -86,13 +96,22 @@ from app.desktop.access import first_desktop_refusal
 from app.desktop.accounts import account_count, label_of
 from app.desktop.certs import CertificateUnavailable, fetch_certificate
 from app.desktop.crypto import PasswordUndecryptable, unseal
-from app.desktop.filter import MAX_SCREEN, BrowserFilter, GuacdFilter, Verdict, recorded_from_browser
-from app.desktop.guac import GuacdConnection, GuacdError, GuacdUnavailable, GuacProtocolError, ScreenSize
+from app.desktop.filter import (
+    CLIPBOARD_MAX,
+    MAX_SCREEN,
+    BrowserFilter,
+    ClipboardHold,
+    GuacdFilter,
+    Verdict,
+    recorded_from_browser,
+)
+from app.desktop.guac import GuacdConnection, GuacdError, GuacdUnavailable, GuacProtocolError, Instruction, ScreenSize
 from app.desktop.models import DesktopAccount
 from app.desktop.params import Protocol, connection_params, desktop_port, desktop_protocol
 from app.inventory import connection
 from app.inventory.models import Server, ServerGroup
 from app.remote import live, sessions, verification
+from app.remote.actions import REMOTE_SESSION_CLIPBOARD
 from app.remote.live import LiveSession
 from app.remote.policy import SessionPolicy, clean_reason, policy_of
 from app.remote.recording import Recorder
@@ -138,7 +157,7 @@ INVALID_DATA = 1007
 _BEFORE_FRAME = {0x0301: "sign_in_refused", 0x0303: "sign_in_refused", 0x0202: "unreachable",
                  0x0207: "unreachable", 0x0208: "unreachable"}
 _AFTER_FRAME = {0x0209: "session_conflict", 0x020B: "server_closed", 0x0206: "server_closed"}
-# The person's instructions that are activity, for the idle timeout.
+# The person's instructions that are activity, for the idle timeout, besides clipboard streams.
 _ACTIVITY = frozenset({"key", "mouse"})
 
 
@@ -337,7 +356,7 @@ async def _first_frame(conn: GuacdConnection, guacd_filter: GuacdFilter) -> byte
                     raise _Failed(_BEFORE_FRAME.get(int(status) if status.isdigit() else 0, "desktop_error"))
                 if instruction.opcode == "disconnect":
                     raise _Failed("desktop_error")
-                # A clipboard stream is dropped until the bridge holds clipboard streams.
+                # A clipboard stream is dropped: there is no row yet to record its use against.
                 if guacd_filter.check(instruction) == Verdict.FORWARD:
                     held += raw
                 if len(held) > FIRST_FRAME_HOLD:
@@ -354,11 +373,64 @@ async def _first_frame(conn: GuacdConnection, guacd_filter: GuacdFilter) -> byte
         await asyncio.gather(keep_alive, return_exceptions=True)
 
 
+class _Clipboard:
+    """The clipboard streams of one direction, each held until it ends. Its use is then recorded, and the stream's
+    bytes returned to forward; a stream past CLIPBOARD_MAX is dropped and recorded as a failure. A use that cannot be
+    recorded ends the session error with AUDIT_CLOSE."""
+
+    def __init__(self, direction: Literal["to_server", "to_browser"], facts: sessions.SessionFacts, actor: Actor,
+                 source: Source) -> None:
+        self._direction = direction
+        self._facts = facts
+        self._actor = actor
+        self._source = source
+        self._held: dict[str, ClipboardHold] = {}     # stream index -> the stream held
+
+    async def hold(self, instruction: Instruction, raw: bytes) -> bytes | None:
+        """Holds a piece of a clipboard stream the filter said HOLD to. The whole stream's bytes once this piece ends
+        it and its use is recorded; else None."""
+        stream = instruction.args[0]
+        if instruction.opcode == "clipboard":
+            mimetype = instruction.args[1] if len(instruction.args) > 1 else ""
+            self._held[stream] = ClipboardHold(stream, mimetype, bytearray(raw))
+            return None
+        held = self._held.get(stream)
+        if held is None:                # opened before the first frame, and dropped
+            return None
+        if instruction.opcode == "end":
+            del self._held[stream]
+        refused = held.refused
+        if not held.add(instruction, raw):
+            if not refused and held.size > CLIPBOARD_MAX:
+                await self._used(held, Result.FAILURE, {"reason": "too_large"})
+            return None
+        if instruction.opcode != "end":
+            return None
+        await self._used(held, Result.SUCCESS, {})
+        return bytes(held.raw)
+
+    async def _used(self, held: ClipboardHold, result: Result, extra: dict) -> None:
+        detail = {"direction": self._direction, "size": held.size, "mimetype": held.mimetype} | extra
+        event = sessions.session_event(
+            REMOTE_SESSION_CLIPBOARD, self._facts, self._actor, source=self._source, detail=detail, result=result
+        )
+        try:
+            await _record(event)
+        except _AuditFailed:
+            raise _Ended("error", AUDIT_CLOSE) from None
+
+
 async def _to_guacd(
-    websocket: WebSocket, conn: GuacdConnection, recorder: Recorder, live_session: LiveSession, browser: BrowserFilter
+    websocket: WebSocket,
+    conn: GuacdConnection,
+    recorder: Recorder,
+    live_session: LiveSession,
+    browser: BrowserFilter,
+    clipboard: _Clipboard,
 ) -> None:
-    """Writes to guacd the browser's instructions the filter allows, recording the pointer first. A key or a pointer
-    instruction moves the idle clock without touch(), as the browser knows. A text message is ignored."""
+    """Writes to guacd the browser's instructions the filter allows, recording the pointer first, and its clipboard
+    streams once they end. A key, a pointer or a clipboard instruction moves the idle clock without touch(), as the
+    browser knows. A text message is ignored."""
     parser = guac.Parser()
     while True:
         try:
@@ -377,11 +449,14 @@ async def _to_guacd(
             raise _Ended("disconnected", INVALID_DATA, tell=False) from None
         allowed = bytearray()
         for instruction, raw in instructions:
-            # A clipboard stream is dropped until the bridge holds clipboard streams.
-            if browser.check(instruction) != Verdict.FORWARD:
+            verdict = browser.check(instruction)
+            if verdict == Verdict.DROP:
                 continue
-            if instruction.opcode in _ACTIVITY:
+            if verdict == Verdict.HOLD or instruction.opcode in _ACTIVITY:
                 live_session.last_active = time.monotonic()
+            if verdict == Verdict.HOLD:
+                allowed += await clipboard.hold(instruction, raw) or b""
+                continue
             if recorded_from_browser(instruction):
                 await _recorded(recorder.input(raw))
             allowed += raw
@@ -393,10 +468,15 @@ async def _to_guacd(
 
 
 async def _to_browser(
-    websocket: WebSocket, conn: GuacdConnection, recorder: Recorder, guacd_filter: GuacdFilter, send_lock: asyncio.Lock
+    websocket: WebSocket,
+    conn: GuacdConnection,
+    recorder: Recorder,
+    guacd_filter: GuacdFilter,
+    clipboard: _Clipboard,
+    send_lock: asyncio.Lock,
 ) -> None:
-    """Records guacd's instructions the person may get and sends them, awaiting each send. An error, a disconnect or
-    the end of guacd's stream ends the session."""
+    """Records guacd's instructions the person may get and sends them, awaiting each send; a clipboard stream is sent
+    once it ends, and not recorded. An error, a disconnect or the end of guacd's stream ends the session."""
     while True:
         try:
             instruction, raw = await conn.read()
@@ -409,10 +489,15 @@ async def _to_browser(
             raise _Ended(_AFTER_FRAME.get(int(status) if status.isdigit() else 0, "connection_lost"), NORMAL)
         if instruction.opcode == "disconnect":
             raise _Ended("server_closed", NORMAL)
-        # A clipboard stream is dropped until the bridge holds clipboard streams.
-        if guacd_filter.check(instruction) != Verdict.FORWARD:
+        verdict = guacd_filter.check(instruction)
+        if verdict == Verdict.DROP:
             continue
-        await _recorded(recorder.output(raw))
+        if verdict == Verdict.HOLD:
+            raw = await clipboard.hold(instruction, raw)
+            if raw is None:
+                continue
+        else:
+            await _recorded(recorder.output(raw))
         try:
             async with send_lock:
                 await websocket.send_bytes(raw)
@@ -421,8 +506,8 @@ async def _to_browser(
 
 
 async def _idle(live_session: LiveSession, idle_after: float) -> None:
-    """Ends the session once it was not active for idle_after seconds and no transfer runs. Only the person's key and
-    pointer instructions (_to_guacd) and drive actions (live_session.touch) are activity."""
+    """Ends the session once it was not active for idle_after seconds and no transfer runs. Only the person's key,
+    pointer and clipboard instructions (_to_guacd) and drive actions (live_session.touch) are activity."""
     while True:
         await asyncio.sleep(WATCH_EVERY)
         if live_session.transfers_running() == 0 and time.monotonic() - live_session.last_active >= idle_after:
@@ -464,9 +549,11 @@ async def _bridge(
     recorder: Recorder,
     live_session: LiveSession,
     guacd_filter: GuacdFilter,
+    source: Source,
 ) -> _Ended:
     """Tells the browser the desktop opened, records and sends what guacd sent up to the first frame, then moves
-    instructions both ways until a task ends the session. The idle timeout is the policy's at open."""
+    instructions both ways until a task ends the session. The idle timeout and the clipboard switch are the policy's
+    at open."""
     policy = admitted.policy
     idle_after = idle_seconds(policy.idle_minutes)
     message = {"type": "opened", "session_id": str(opened.id), "protocol": admitted.protocol,
@@ -485,10 +572,13 @@ async def _bridge(
     ended = _Ended("error", NORMAL)
     send_lock = asyncio.Lock()
     browser = BrowserFilter(clipboard=policy.desktop_clipboard)
+    actor = actor_of(signed.user)
+    to_server = _Clipboard("to_server", live_session.facts, actor, source)
+    to_browser = _Clipboard("to_browser", live_session.facts, actor, source)
     try:
         async with asyncio.TaskGroup() as group:
-            group.create_task(_to_guacd(websocket, conn, recorder, live_session, browser))
-            group.create_task(_to_browser(websocket, conn, recorder, guacd_filter, send_lock))
+            group.create_task(_to_guacd(websocket, conn, recorder, live_session, browser, to_server))
+            group.create_task(_to_browser(websocket, conn, recorder, guacd_filter, to_browser, send_lock))
             group.create_task(_idle(live_session, idle_after))
             group.create_task(_recheck(signed, admitted))
             group.create_task(_flush(recorder))
@@ -576,7 +666,9 @@ async def _session(
             protocol=admitted.protocol, guac_id=conn.connection_id,
         )
         live.register(live_session)
-        ended = await _bridge(websocket, signed, conn, held, opened, admitted, recorder, live_session, guacd_filter)
+        ended = await _bridge(
+            websocket, signed, conn, held, opened, admitted, recorder, live_session, guacd_filter, source
+        )
     finally:
         await conn.close()
 
