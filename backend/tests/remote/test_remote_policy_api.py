@@ -13,6 +13,8 @@ DEFAULT = {
     "idle_minutes": 15,
     "recording_days": 90,
     "file_transfer": False,
+    "desktop_clipboard": False,
+    "desktop_drive": False,
 }
 OFFICE = {"days": [1, 2, 3, 4, 5], "from": "08:00", "to": "18:00", "time_zone": "Africa/Cairo"}
 STRICT = {
@@ -22,6 +24,8 @@ STRICT = {
     "idle_minutes": 30,
     "recording_days": 30,
     "file_transfer": False,
+    "desktop_clipboard": False,
+    "desktop_drive": False,
 }
 
 
@@ -79,6 +83,28 @@ async def test_the_owner_switches_file_transfer_on(api, clock):
     assert changed.change == {"file_transfer": {"before": False, "after": True}}
     async with SessionLocal() as db:
         assert (await db.get(ServerGroup, group.id)).session_file_transfer is True
+
+
+async def test_the_owner_switches_the_desktop_clipboard_and_drive_on(api, clock):
+    group = await make_group("production")
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner_client):
+        response = await owner_client.put(
+            url(group.id), json=DEFAULT | {"desktop_clipboard": True, "desktop_drive": True}
+        )
+        listed = await owner_client.get("/api/server-groups")
+
+    assert response.status_code == 200, response.text
+    switched = DEFAULT | {"desktop_clipboard": True, "desktop_drive": True}
+    assert response.json()["session_policy"] == switched
+    assert policies(listed) == {"production": switched}
+    (changed,) = await events("server_group.session_policy_changed")
+    assert changed.change == {
+        "desktop_clipboard": {"before": False, "after": True},
+        "desktop_drive": {"before": False, "after": True},
+    }
+    async with SessionLocal() as db:
+        stored = await db.get(ServerGroup, group.id)
+        assert (stored.session_desktop_clipboard, stored.session_desktop_drive) == (True, True)
 
 
 async def test_recording_days_outside_1_to_3650_get_422(api, clock):

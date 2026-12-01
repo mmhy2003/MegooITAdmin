@@ -41,6 +41,9 @@ class SessionPolicy(BaseModel):
     recording_days: Annotated[int, Field(ge=1, le=3650)] = 90
     # Whether the Files panel of its terminals may browse and move files.
     file_transfer: bool = False
+    # Whether its desktops may share the clipboard, and its RDP desktops a drive.
+    desktop_clipboard: bool = False
+    desktop_drive: bool = False
 
 
 def hours_problem(hours: SessionHours) -> HoursProblem | None:
@@ -85,6 +88,8 @@ def policy_of(group: ServerGroup) -> SessionPolicy:
         idle_minutes=group.session_idle_minutes,
         recording_days=group.session_recording_days,
         file_transfer=group.session_file_transfer,
+        desktop_clipboard=group.session_desktop_clipboard,
+        desktop_drive=group.session_desktop_drive,
     )
 
 
@@ -95,6 +100,8 @@ def apply_policy(group: ServerGroup, policy: SessionPolicy) -> None:
     group.session_idle_minutes = policy.idle_minutes
     group.session_recording_days = policy.recording_days
     group.session_file_transfer = policy.file_transfer
+    group.session_desktop_clipboard = policy.desktop_clipboard
+    group.session_desktop_drive = policy.desktop_drive
 
 
 def clean_reason(reason: str | None) -> str | None:

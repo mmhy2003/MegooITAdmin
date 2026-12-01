@@ -165,6 +165,12 @@ def test_file_transfer_starts_off():
     assert SessionPolicy().file_transfer is False
 
 
+def test_the_desktop_clipboard_and_drive_start_off():
+    policy = SessionPolicy()
+
+    assert (policy.desktop_clipboard, policy.desktop_drive) == (False, False)
+
+
 @pytest.mark.parametrize("minutes", [0, 241])
 def test_idle_minutes_outside_1_to_240_are_refused(minutes):
     with pytest.raises(ValidationError):
@@ -201,6 +207,8 @@ def group(**fields) -> ServerGroup:
         "session_idle_minutes": 15,
         "session_recording_days": 90,
         "session_file_transfer": False,
+        "session_desktop_clipboard": False,
+        "session_desktop_drive": False,
     }
     return ServerGroup(**(body | fields))
 
@@ -234,6 +242,17 @@ def test_policy_of_and_apply_policy_carry_file_transfer():
     assert production.session_file_transfer is True
     assert policy_of(production).file_transfer is True
     assert policy_of(group(session_file_transfer=False)).file_transfer is False
+
+
+def test_policy_of_and_apply_policy_carry_the_desktop_switches():
+    production = group()
+
+    apply_policy(production, SessionPolicy(desktop_clipboard=True, desktop_drive=True))
+
+    assert (production.session_desktop_clipboard, production.session_desktop_drive) == (True, True)
+    assert (policy_of(production).desktop_clipboard, policy_of(production).desktop_drive) == (True, True)
+    apply_policy(production, SessionPolicy(desktop_clipboard=True))
+    assert (policy_of(production).desktop_clipboard, policy_of(production).desktop_drive) == (True, False)
 
 
 def test_a_policy_without_hours_stores_none():

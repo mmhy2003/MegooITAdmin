@@ -53,6 +53,8 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "session_verifications": frozenset({"SELECT", "INSERT", "UPDATE"}),
     # The pieces of a recording are written while its session runs and deleted by retention.
     "session_recording_chunks": frozenset({"SELECT", "INSERT", "DELETE"}),
+    # The Owner and a group's Admins add, change and remove a server's desktop accounts.
+    "server_desktop_accounts": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
 }
 # The sender claims an event FOR UPDATE and sets its dispatched_at, and changes nothing else of it.
 API_COLUMN_GRANTS = {("alert_events", "dispatched_at", "UPDATE")}

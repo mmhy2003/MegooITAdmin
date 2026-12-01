@@ -34,7 +34,7 @@ class RemoteSession(Base):
         ForeignKeyConstraint(
             ["server_id"], ["servers.id"], ondelete="SET NULL", name="remote_sessions_server_id_fkey"
         ),
-        CheckConstraint("protocol = 'ssh'", name="remote_sessions_protocol_check"),
+        CheckConstraint("protocol IN ('ssh', 'rdp', 'vnc')", name="remote_sessions_protocol_check"),
         CheckConstraint("char_length(reason) BETWEEN 1 AND 500", name="remote_sessions_reason_check"),
         CheckConstraint("(ended_at IS NULL) = (end_reason IS NULL)", name="remote_sessions_ended_check"),
         CheckConstraint("char_length(end_note) BETWEEN 1 AND 500", name="remote_sessions_end_note_check"),
