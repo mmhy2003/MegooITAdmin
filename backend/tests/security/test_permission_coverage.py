@@ -127,6 +127,22 @@ def test_the_log_listing_routes_need_view_logs():
         assert requirements.get(path) == "view_logs", path
 
 
+def test_the_desktop_account_routes_need_an_admin():
+    requirements = {
+        (method, context.path): access_requirement(context)
+        for context in api_routes(create_app())
+        for method in context.original_route.methods
+    }
+    collection = "/api/servers/{server_id}/desktop-accounts"
+    for method, path in (
+        ("GET", collection),
+        ("POST", collection),
+        ("PATCH", f"{collection}/{{account_id}}"),
+        ("DELETE", f"{collection}/{{account_id}}"),
+    ):
+        assert requirements.get((method, path)) == "admin", (method, path)
+
+
 def test_the_remote_session_routes_need_an_owner_or_an_auditor():
     requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
     for path in ("/api/remote-sessions", "/api/remote-sessions/{session_id}"):

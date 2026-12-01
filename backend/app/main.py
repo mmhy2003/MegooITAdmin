@@ -11,6 +11,7 @@ from app.auth.router import router as auth_router
 from app.checks.router import router as checks_router
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
+from app.desktop.router import router as desktop_router
 from app.inventory.router import router as inventory_router
 from app.inventory.server_router import router as server_router
 from app.logs.listing_router import router as log_listing_router
@@ -93,6 +94,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(log_listing_router)
     api.include_router(log_views_router)
     api.include_router(server_router)
+    api.include_router(desktop_router)
     api.include_router(checks_router)
     api.include_router(metrics_router)
     api.include_router(metrics_socket_router)
