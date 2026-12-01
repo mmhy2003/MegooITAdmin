@@ -8,6 +8,8 @@ docstring maps.
 import asyncio
 import socket
 import subprocess
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import pytest
 from fake_desktop import PASSWORD, USER, VNC_PASSWORD, FakeDesktop, container_of
@@ -48,12 +50,40 @@ def vnc_params(desktop: FakeDesktop, *, password: str = VNC_PASSWORD) -> dict[st
 
 
 async def first_of(connection: GuacdConnection, opcodes: set[str], timeout: float = FIRST_FRAME) -> Instruction:
-    """The first instruction among these opcodes, or an error or disconnect, whichever guacd sends first."""
+    """The first instruction among these opcodes, or an error or disconnect, whichever guacd sends first. Each sync on
+    the way is answered, as a browser does."""
     async with asyncio.timeout(timeout):
         while True:
             instruction, _ = await connection.read()
+            if instruction.opcode == "sync":
+                await connection.write(encode("sync", instruction.args[0]))
             if instruction.opcode in opcodes | {"error", "disconnect"}:
                 return instruction
+
+
+@asynccontextmanager
+async def kept_alive(connection: GuacdConnection) -> AsyncIterator[None]:
+    """While the block runs, the connection answers every sync and sends a nop every 2 seconds, as a browser does.
+    guacd drops a user that sent nothing for 15 seconds, and ends the connection when it drops the owner."""
+
+    async def answer() -> None:
+        while True:
+            instruction, _ = await connection.read()
+            if instruction.opcode == "sync":
+                await connection.write(encode("sync", instruction.args[0]))
+
+    async def ping() -> None:
+        while True:
+            await connection.write(encode("nop"))
+            await asyncio.sleep(2)
+
+    tasks = [asyncio.create_task(answer()), asyncio.create_task(ping())]
+    try:
+        yield
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def first_frame(connection: GuacdConnection) -> Instruction:
@@ -140,13 +170,18 @@ async def test_a_read_only_join_receives_the_drawing(fake_desktop: FakeDesktop):
     connection = await open_rdp(fake_desktop)
     try:
         await first_frame(connection)
-        watcher = await join_connection(connection.connection_id, SIZE, host="127.0.0.1", port=fake_desktop.guacd_port)
-        try:
-            assert watcher.connection_id == connection.connection_id
-            assert (await first_of(watcher, DRAWING)).opcode in DRAWING
-            assert (await first_of(watcher, {"sync"})).opcode == "sync"
-        finally:
-            await watcher.close()
+        async with kept_alive(connection):
+            watcher = await join_connection(connection.connection_id, SIZE, host="127.0.0.1",
+                                            port=fake_desktop.guacd_port)
+            try:
+                assert watcher.connection_id == connection.connection_id
+                # An error or a disconnect carries guacd's status and message, which the failure shows.
+                drawing = await first_of(watcher, DRAWING)
+                assert drawing.opcode in DRAWING, drawing
+                sync = await first_of(watcher, {"sync"})
+                assert sync.opcode == "sync", sync
+            finally:
+                await watcher.close()
     finally:
         await connection.close()
 

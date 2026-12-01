@@ -170,7 +170,8 @@ def test_each_service_is_only_on_its_own_networks():
 def test_core_exec_sandbox_and_desktop_are_internal_and_edge_and_servers_are_not():
     networks = _declared()["networks"]
     assert set(networks) == {"edge", "core", "servers", "exec", "sandbox", "desktop"}
-    assert {name for name, network in networks.items() if network.get("internal")} == {"core", "exec", "sandbox", "desktop"}
+    internal = {name for name, network in networks.items() if network.get("internal")}
+    assert internal == {"core", "exec", "sandbox", "desktop"}
 
 
 def test_the_backend_mounts_the_ssh_key_volume_and_the_collector_and_the_logs_worker_read_it():
@@ -190,8 +191,11 @@ def test_the_backend_and_guacd_share_the_desktop_drive_volume_and_no_other_servi
     drive = ("volume", "desktop_drive", "/var/lib/megooitadmin/drive")
     for name in ("backend", "guacd"):
         assert drive in [(v["type"], v["source"], v["target"]) for v in services[name]["volumes"]], name
-    others = {name for name, service in services.items() if any(v["source"] == "desktop_drive" for v in service.get("volumes", []))}
-    assert others == {"backend", "guacd"}
+    mounting = {
+        name for name, service in services.items()
+        if any(v["source"] == "desktop_drive" for v in service.get("volumes", []))
+    }
+    assert mounting == {"backend", "guacd"}
     assert services["backend"]["environment"]["DESKTOP_DRIVE_DIR"] == "/var/lib/megooitadmin/drive"
 
 
