@@ -1,10 +1,14 @@
-"""The request and response bodies of a server's desktop accounts. A password goes in and never comes out."""
+"""The request and response bodies of a server's desktop accounts and of its desktop access. A password goes in and
+never comes out."""
 
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
+
+from app.desktop.params import Protocol
+from app.remote.policy import SessionHours
 
 
 def _plain(value: str) -> str:
@@ -53,3 +57,30 @@ class DesktopAccountOut(BaseModel):
     label: str
     created_at: datetime
     updated_at: datetime
+
+
+class DesktopAccountChoice(BaseModel):
+    """An account as the connect dialog offers it."""
+
+    id: UUID
+    label: str
+
+
+class DesktopAccessOut(BaseModel):
+    """What a person needs to open a desktop on a server: its protocol, the accounts it may sign in with, the group's
+    policy and whether the clipboard and the drive are shared."""
+
+    protocol: Protocol
+    accounts: list[DesktopAccountChoice]
+    require_reason: bool
+    require_second_factor: bool
+    # Until when this browser's last code for the group holds, or None.
+    second_factor_fresh_until: datetime | None
+    hours: SessionHours | None
+    hours_allow_now: bool
+    # The clock in the hours' time zone, HH:MM; None without hours.
+    local_time: str | None
+    idle_minutes: int
+    clipboard: bool
+    # Only an RDP desktop shares a drive.
+    drive: bool
