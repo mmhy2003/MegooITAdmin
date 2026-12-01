@@ -74,6 +74,18 @@ async def test_it_flushes_at_64_kib(setting):
     assert recorder.data_bytes == FLUSH_BYTES + 100
 
 
+async def test_flush_bytes_sets_the_size_it_flushes_at(setting):
+    session_id, key, clock = setting
+    recorder = Recorder(session_id, key, max_bytes=10_000_000, cols=80, rows=24, now=lambda: clock[0],
+                        flush_bytes=1_048_576)
+    await recorder.output(b"a" * FLUSH_BYTES * 2)
+    assert await _pieces(session_id) == []
+
+    await recorder.output(b"a" * 1_048_576)
+
+    assert len(await _pieces(session_id)) == 1
+
+
 async def test_flush_writes_pending_as_the_next_seq(setting):
     _, _, clock = setting
     recorder = _recorder(setting)
