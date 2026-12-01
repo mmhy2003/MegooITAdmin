@@ -14,6 +14,7 @@ SOCKETS: dict[str, str] = {
     "/api/ws/terminal": "a shell on a server, as an account it allows",
     "/api/ws/terminal/watch": "an Owner watches a live terminal, read-only",
     "/api/ws/desktop": "a desktop of a server, signed in with a password the backend keeps",
+    "/api/ws/desktop/watch": "an Owner watches a live desktop, read-only",
 }
 
 
