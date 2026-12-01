@@ -2,7 +2,7 @@ from uuid import uuid4
 
 import pytest
 import asyncssh
-from auth_helpers import add_grant, events, make_group, make_server, signed_in
+from auth_helpers import add_grant, certificate_line, events, make_group, make_server, signed_in
 from conftest import owner_session
 from sqlalchemy import func, select, update
 
@@ -66,7 +66,8 @@ async def test_the_owner_sets_the_terminal_accounts(api, clock):
         response = await owner.patch(f"/api/servers/{server.id}", json=TERMINAL_ACCOUNTS)
 
     assert response.status_code == 200, response.text
-    assert response.json()["connection_settings"] == {"username": "megoo", "terminal_accounts": ["ops"]}
+    settings = {"username": "megoo", "terminal_accounts": ["ops"], "vnc_port": None}
+    assert response.json()["connection_settings"] == settings
     assert (await stored(server.id)).connection_settings["terminal_accounts"] == ["ops"]
     (changed,) = await edit_events()
     assert changed.action == "server.changed"
@@ -121,6 +122,94 @@ async def test_an_address_edit_keeps_the_pin_and_drops_an_unpinned_candidate(api
     assert second.json()["host_key_state"] == "pinned"
     assert second.json()["host_key_fingerprint"] == hostkeys.fingerprint(key)
     assert (await stored(pinned.id)).host_key == key
+
+
+async def pin(server_id, line: str) -> None:
+    async with owner_session() as session:
+        await session.execute(
+            update(Server)
+            .where(Server.id == server_id)
+            .values(
+                host_key=line,
+                host_key_pinned_at=func.now(),
+                host_key_offered=line,
+                host_key_offered_at=func.now(),
+                host_key_changed_at=func.now(),
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.parametrize(
+    "patch",
+    [{"address": "10.0.0.9"}, {"port": 3390}, {"os": "linux"}],
+)
+async def test_moving_a_windows_server_clears_its_certificate(api, clock, patch):
+    staging = await make_group("staging")
+    server = await make_server(staging.id, "win-01", os="windows", port=3389)
+    line = certificate_line()
+    await pin(server.id, line)
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        response = await owner.patch(f"/api/servers/{server.id}", json=patch)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["host_key_state"], body["host_key_fingerprint"], body["certificate"]) == ("not_pinned", None, None)
+    row = await stored(server.id)
+    assert (row.host_key, row.host_key_pinned_at, row.host_key_changed_at) == (None, None, None)
+    assert (row.host_key_offered, row.host_key_offered_at) == (None, None)
+    (changed,) = await edit_events()
+    assert changed.change["host_key_fingerprint"] == {"before": hostkeys.fingerprint(line), "after": None}
+    assert set(changed.change) == set(patch) | {"host_key_fingerprint"}
+
+
+async def test_a_windows_server_renamed_keeps_its_certificate(api, clock):
+    staging = await make_group("staging")
+    server = await make_server(staging.id, "win-01", os="windows", port=3389)
+    line = certificate_line()
+    await pin(server.id, line)
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        response = await owner.patch(f"/api/servers/{server.id}", json={"name": "win-02"})
+
+    assert response.status_code == 200, response.text
+    assert (await stored(server.id)).host_key == line
+    (changed,) = await edit_events()
+    assert list(changed.change) == ["name"]
+
+
+async def test_a_linux_server_turned_windows_drops_its_ssh_key(api, clock):
+    staging = await make_group("staging")
+    server = await make_server(staging.id, "db-01")
+    key = hostkeys.openssh_line(asyncssh.generate_private_key("ssh-ed25519"))
+    await pin(server.id, key)
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        response = await owner.patch(f"/api/servers/{server.id}", json={"os": "windows", "port": 3389})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["host_key_state"] == "not_pinned"
+    assert (await stored(server.id)).host_key is None
+    (changed,) = await edit_events()
+    assert changed.change["host_key_fingerprint"] == {"before": hostkeys.fingerprint(key), "after": None}
+
+
+async def test_a_vnc_port_is_kept_on_linux_and_refused_on_windows(api, clock):
+    staging = await make_group("staging")
+    linux = await make_server(staging.id, "db-01")
+    windows = await make_server(staging.id, "win-01", os="windows", port=3389)
+    vnc = {"connection_settings": {"username": "megoo", "vnc_port": 5900}}
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        kept = await owner.patch(f"/api/servers/{linux.id}", json=vnc)
+        refused = await owner.patch(f"/api/servers/{windows.id}", json=vnc)
+        turned = await owner.patch(f"/api/servers/{linux.id}", json={"os": "windows"})
+
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["connection_settings"]["vnc_port"] == 5900
+    assert kept.json()["desktop_protocol"] == "vnc"
+    assert (refused.status_code, refused.json()) == (422, {"detail": "vnc_port_on_windows"})
+    assert (turned.status_code, turned.json()) == (422, {"detail": "vnc_port_on_windows"})
+    assert (await stored(windows.id)).connection_settings.get("vnc_port") is None
+    assert (await stored(linux.id)).os == "linux"
+    assert len(await edit_events()) == 1
 
 
 async def test_changing_tags_records_server_tags_changed(api, clock):

@@ -1,9 +1,11 @@
 import socket
+from datetime import datetime
 
-from auth_helpers import add_grant, events, make_group, make_server, signed_in
+from auth_helpers import add_grant, events, make_group, make_server, pin_host_key, signed_in
 from sqlalchemy import select
 
 from app.core.db import SessionLocal
+from app.desktop.certs import certificate_info
 from app.inventory.models import Server
 from app.ssh import hostkeys, keys
 
@@ -38,7 +40,14 @@ async def test_fetch_stores_the_candidate_and_answers_its_fingerprint(api, clock
 
     fingerprint = hostkeys.fingerprint(fake_server.host_key())
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": True, "reason": None, "fingerprint": fingerprint, "type": "ssh-ed25519"}
+    assert response.json() == {
+        "ok": True,
+        "reason": None,
+        "fingerprint": fingerprint,
+        "type": "ssh-ed25519",
+        "subject": None,
+        "not_after": None,
+    }
     assert after.json()["host_key_state"] == "not_pinned"
     assert after.json()["host_key_fingerprint"] is None
     row = await stored(server.id)
@@ -65,7 +74,14 @@ async def test_a_failed_fetch_answers_200_with_its_reason(api, clock):
         response = await client.post(f"/api/servers/{server.id}/host-key/fetch")
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": False, "reason": "unreachable", "fingerprint": None, "type": None}
+    assert response.json() == {
+        "ok": False,
+        "reason": "unreachable",
+        "fingerprint": None,
+        "type": None,
+        "subject": None,
+        "not_after": None,
+    }
     assert (await stored(server.id)).host_key_offered is None
     (fetched,) = await events("server.host_key_fetched")
     assert fetched.result == "failure"
@@ -147,16 +163,74 @@ async def test_an_operator_and_an_auditor_get_403_and_a_staging_only_admin_404(a
     assert await events("server.host_key_pinned") == []
 
 
-async def test_a_windows_server_answers_409_not_an_ssh_server(api, clock, fake_server):
-    server = await ssh_server(fake_server, os="windows")
+async def windows_server(fake_desktop, name: str = "win-01") -> Server:
+    group = await make_group("staging")
+    return await make_server(group.id, name, address=fake_desktop.host, port=fake_desktop.rdp_port, os="windows")
+
+
+async def test_fetch_on_a_windows_server_reads_its_certificate(api, clock, fake_desktop):
+    server = await windows_server(fake_desktop)
+    async with signed_in(api, clock, OWNER, "owner") as (_, client):
+        response = await client.post(f"/api/servers/{server.id}/host-key/fetch")
+        after = await client.get(f"/api/servers/{server.id}")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    row = await stored(server.id)
+    line = row.host_key_offered
+    subject, not_after = certificate_info(line)
+    assert (body["ok"], body["reason"], body["type"]) == (True, None, "x509")
+    assert body["fingerprint"] == hostkeys.fingerprint(line)
+    assert body["fingerprint"].lower() == fake_desktop.fingerprint()
+    assert body["subject"] == subject
+    assert datetime.fromisoformat(body["not_after"]) == not_after
+    assert after.json()["host_key_state"] == "not_pinned"
+    (fetched,) = await events("server.host_key_fetched")
+    assert fetched.result_detail == {
+        "fingerprint": body["fingerprint"],
+        "type": "x509",
+        "address": fake_desktop.host,
+        "port": fake_desktop.rdp_port,
+    }
+
+
+async def test_pinning_a_windows_server_pins_its_certificate(api, clock, fake_desktop):
+    server = await windows_server(fake_desktop)
     url = f"/api/servers/{server.id}/host-key"
     async with signed_in(api, clock, OWNER, "owner") as (_, client):
-        fetch = await client.post(f"{url}/fetch")
-        pin = await client.put(url, json={"fingerprint": hostkeys.fingerprint(fake_server.host_key())})
+        fetched = (await client.post(f"{url}/fetch")).json()
+        pinned = await client.put(url, json={"fingerprint": fetched["fingerprint"]})
 
-    assert (fetch.status_code, fetch.json()) == (409, {"detail": "not_an_ssh_server"})
-    assert (pin.status_code, pin.json()) == (409, {"detail": "not_an_ssh_server"})
-    assert await events("server.host_key_fetched") == []
+    assert pinned.status_code == 200, pinned.text
+    body = pinned.json()
+    assert body["host_key_state"] == "pinned"
+    assert (body["host_key_fingerprint"], body["host_key_type"]) == (fetched["fingerprint"], "x509")
+    assert body["certificate"] == {"subject": fetched["subject"], "not_after": fetched["not_after"]}
+    assert hostkeys.is_certificate((await stored(server.id)).host_key)
+    (event,) = await events("server.host_key_pinned")
+    assert event.change == {"host_key_fingerprint": {"before": None, "after": fetched["fingerprint"]}}
+    assert event.result_detail == {"type": "x509"}
+
+
+async def test_a_windows_server_at_a_closed_port_is_unreachable(api, clock):
+    group = await make_group("staging")
+    server = await make_server(group.id, "win-01", address="127.0.0.1", port=closed_port(), os="windows")
+    async with signed_in(api, clock, OWNER, "owner") as (_, client):
+        response = await client.post(f"/api/servers/{server.id}/host-key/fetch")
+
+    assert response.status_code == 200, response.text
+    assert (response.json()["ok"], response.json()["reason"]) == (False, "unreachable")
+    assert (await stored(server.id)).host_key_offered is None
+    (fetched,) = await events("server.host_key_fetched")
+    assert (fetched.result, fetched.result_detail["reason"]) == ("failure", "unreachable")
+
+
+async def test_an_ssh_server_has_no_certificate(api, clock, fake_server):
+    server = await ssh_server(fake_server)
+    async with signed_in(api, clock, OWNER, "owner") as (_, client):
+        pinned = await pin_host_key(client, server.id)
+
+    assert (pinned["host_key_type"], pinned["certificate"]) == ("ssh-ed25519", None)
 
 
 async def test_any_signed_in_person_reads_the_public_key(api, clock):

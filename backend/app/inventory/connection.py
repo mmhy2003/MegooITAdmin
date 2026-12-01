@@ -1,6 +1,7 @@
-"""What the Owner and the Admins of a group do with a server's SSH host key, and the connection test of anyone with
-Connect SSH, between the routes, the SSH client and the tables. The backend pins only a key it fetched itself, and
-never holds a row lock while it talks to a server. open_connection() is the only door to a server."""
+"""What the Owner and the Admins of a group do with a server's SSH host key (a Linux server) or RDP certificate (a
+Windows server), and the connection test of anyone with Connect SSH, between the routes, the SSH client and the
+tables. The backend pins only a key it fetched itself, and never holds a row lock while it talks to a server.
+open_connection() is the only door to a server over SSH."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from app.audit import Actor, Event, Result, Source, record, source_of
 from app.auth.models import User
 from app.auth.service import actor_of
 from app.core.db import SessionLocal
+from app.desktop import certs
 from app.inventory import actions, servers
 from app.inventory.connection_schemas import (
     Check,
@@ -77,23 +79,50 @@ async def _load(db: AsyncSession, server_id: UUID, *, lock: bool = False) -> Ser
     return server
 
 
-def _ssh_server(server: Server) -> None:
-    if server.os != "linux":
-        raise HTTPException(409, "not_an_ssh_server")
+class _FetchFailed(Exception):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+async def _read_host_key(server: Server) -> str:
+    """The line the server presents: its certificate for a Windows server, its SSH host key for a Linux one.
+    Raises _FetchFailed with the reason."""
+    try:
+        if server.os == "windows":
+            return await certs.fetch_certificate(server.address, server.port)
+        return await client.fetch_host_key(server.address, server.port)
+    except certs.CertificateUnavailable as failure:
+        raise _FetchFailed(failure.reason) from failure
+    except client.SshFailure as failure:
+        raise _FetchFailed(failure.reason) from failure
+
+
+def _fetch_result(line: str) -> HostKeyFetchResult:
+    subject = not_after = None
+    if hostkeys.is_certificate(line):
+        subject, not_after = certs.certificate_info(line)
+    return HostKeyFetchResult(
+        ok=True,
+        reason=None,
+        fingerprint=hostkeys.fingerprint(line),
+        type=hostkeys.key_type(line),
+        subject=subject,
+        not_after=not_after,
+    )
 
 
 async def fetch_host_key(db: AsyncSession, request: Request, user: User, server_id: UUID) -> HostKeyFetchResult:
-    """Reads the server's key without signing in and keeps it as the candidate a pin may confirm. A failed fetch
-    answers 200 with its reason: the attempt is recorded too."""
+    """Reads the server's key (or certificate) without signing in and keeps it as the candidate a pin may confirm. A
+    failed fetch answers 200 with its reason: the attempt is recorded too."""
     server = await _load(db, server_id)
-    _ssh_server(server)
     if server.host_key is not None:
         raise HTTPException(409, "host_key_pinned")
     actor, source = _who(request, user)
     address = {"address": server.address, "port": server.port}
     try:
-        line = await client.fetch_host_key(server.address, server.port)
-    except client.SshFailure as failure:
+        line = await _read_host_key(server)
+    except _FetchFailed as failure:
         event = _event(
             server,
             actions.SERVER_HOST_KEY_FETCHED,
@@ -113,11 +142,11 @@ async def fetch_host_key(db: AsyncSession, request: Request, user: User, server_
     server.host_key_offered = line
     server.host_key_offered_at = func.now()
     await db.flush()
-    fingerprint, key_type = hostkeys.fingerprint(line), hostkeys.key_type(line)
-    detail = {"fingerprint": fingerprint, "type": key_type} | address
+    result = _fetch_result(line)
+    detail = {"fingerprint": result.fingerprint, "type": result.type} | address
     # record() last: it holds the audit chain lock until the commit.
     await record(db, _event(server, actions.SERVER_HOST_KEY_FETCHED, actor=actor, source=source, detail=detail))
-    return HostKeyFetchResult(ok=True, reason=None, fingerprint=fingerprint, type=key_type)
+    return result
 
 
 async def pin_host_key(
@@ -126,7 +155,6 @@ async def pin_host_key(
     """Pins the candidate the backend fetched, when it is the key whose fingerprint the admin compared. On a server
     flagged for a changed key, it accepts the key the server presented, with the admin's reason, and unblocks it."""
     server = await _load(db, server_id, lock=True)
-    _ssh_server(server)
     before = server.host_key
     changed = server.host_key_changed_at is not None
     if before is not None and not changed:
@@ -169,7 +197,6 @@ async def keep_host_key(db: AsyncSession, request: Request, user: User, access: 
     """Turns down the key a flagged server presented: removes the block and the candidate, keeps the pinned key. A
     server that still presents the other key is flagged again by its next connection."""
     server = await _load(db, server_id, lock=True)
-    _ssh_server(server)
     if server.host_key_changed_at is None:
         raise HTTPException(409, "host_key_not_changed")
     presented = server.host_key_offered
@@ -207,6 +234,14 @@ async def _flag_changed(server: Server, presented: str | None, *, actor: Actor, 
         # record() last: it holds the audit chain lock until the commit.
         await record(session, event)
         await session.commit()
+
+
+async def flag_certificate_changed(
+    server: Server, presented: str | None, *, actor: Actor, source: Source | None
+) -> None:
+    """The desktop socket's door to the flag: a Windows server presented another certificate (or none could be
+    read). Blocks the server and records server.host_key_mismatch, as a changed SSH key does."""
+    await _flag_changed(server, presented, actor=actor, source=source)
 
 
 @asynccontextmanager

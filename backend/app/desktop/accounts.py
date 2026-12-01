@@ -2,6 +2,7 @@
 and a password sealed under the desktop key. Each change is an event of the server that names the account and never
 holds its password: a new password shows only that it changed."""
 
+from collections.abc import Iterable
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -90,6 +91,16 @@ async def list_accounts(db: AsyncSession, server_id: UUID) -> list[DesktopAccoun
     query = select(DesktopAccount).where(DesktopAccount.server_id == server_id)
     accounts = await db.scalars(query.order_by(DesktopAccount.created_at, DesktopAccount.id))
     return [_out(account) for account in accounts]
+
+
+async def account_count(db: AsyncSession, server_ids: Iterable[UUID]) -> dict[UUID, int]:
+    """How many accounts each server holds, in one query. A server without any is not in the result."""
+    query = (
+        select(DesktopAccount.server_id, func.count())
+        .where(DesktopAccount.server_id.in_(list(server_ids)))
+        .group_by(DesktopAccount.server_id)
+    )
+    return {server_id: count for server_id, count in (await db.execute(query)).all()}
 
 
 async def add_account(

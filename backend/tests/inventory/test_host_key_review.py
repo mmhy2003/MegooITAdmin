@@ -1,8 +1,10 @@
 import pytest
-from auth_helpers import add_grant, events, make_group, make_server, pin_host_key, signed_in
+from auth_helpers import add_grant, certificate_line, events, make_group, make_server, pin_host_key, signed_in
 from conftest import owner_session
 from sqlalchemy import func, update
 
+from app.auth.service import actor_of
+from app.inventory.connection import flag_certificate_changed
 from app.inventory.models import Server
 from app.ssh.hostkeys import fingerprint
 
@@ -164,10 +166,77 @@ async def test_an_operator_gets_403_and_a_staging_only_admin_404(api, clock, fak
     assert await events("server.host_key_kept") == []
 
 
-async def test_a_windows_server_answers_409_not_an_ssh_server(api, clock, fake_server):
-    server = await ssh_server(fake_server, os="windows")
-    async with signed_in(api, clock, OWNER, "owner") as (_, client):
+async def flagged_windows_server(owner) -> tuple[Server, str, str]:
+    """A Windows server with a pinned certificate, flagged by flag_certificate_changed with another one. Returns the
+    server, the pinned line and the presented line."""
+    group = await make_group("staging")
+    server = await make_server(group.id, "win-01", address="10.0.0.5", port=3389, os="windows")
+    pinned, presented = certificate_line("old"), certificate_line("new")
+    async with owner_session() as session:
+        await session.execute(
+            update(Server).where(Server.id == server.id).values(host_key=pinned, host_key_pinned_at=func.now())
+        )
+        await session.commit()
+    async with owner_session() as session:
+        row = await session.get(Server, server.id)
+    await flag_certificate_changed(row, presented, actor=actor_of(owner), source=None)
+    return server, pinned, presented
+
+
+async def test_a_changed_certificate_flags_the_server_with_the_offered_fingerprint(api, clock):
+    async with signed_in(api, clock, OWNER, "owner") as (owner, client):
+        server, pinned, presented = await flagged_windows_server(owner)
+        after = (await client.get(f"/api/servers/{server.id}")).json()
+
+    assert after["host_key_state"] == "changed"
+    assert after["host_key_fingerprint"] == fingerprint(pinned)
+    assert (after["host_key_offered"]["fingerprint"], after["host_key_offered"]["type"]) == (
+        fingerprint(presented),
+        "x509",
+    )
+    (mismatch,) = await events("server.host_key_mismatch")
+    assert (mismatch.actor_id, mismatch.result) == (str(owner.id), "failure")
+    assert mismatch.result_detail == {
+        "pinned_fingerprint": fingerprint(pinned),
+        "presented_fingerprint": fingerprint(presented),
+        "address": "10.0.0.5",
+        "port": 3389,
+    }
+
+
+async def test_accepting_a_changed_certificate_needs_a_reason_and_pins_it(api, clock):
+    async with signed_in(api, clock, OWNER, "owner") as (owner, client):
+        server, pinned, presented = await flagged_windows_server(owner)
+        url = f"/api/servers/{server.id}/host-key"
+        unreasoned = await client.put(url, json={"fingerprint": fingerprint(presented)})
+        response = await client.put(url, json={"fingerprint": fingerprint(presented), "reason": "renewed"})
+
+    assert (unreasoned.status_code, unreasoned.json()) == (422, {"detail": "reason_required"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["host_key_state"], body["host_key_fingerprint"], body["host_key_type"]) == (
+        "pinned",
+        fingerprint(presented),
+        "x509",
+    )
+    assert body["certificate"]["subject"] == "CN=new"
+    (replaced,) = await events("server.host_key_replaced")
+    assert replaced.change == {"host_key_fingerprint": {"before": fingerprint(pinned), "after": fingerprint(presented)}}
+    assert (replaced.reason, replaced.result_detail) == ("renewed", {"type": "x509"})
+
+
+async def test_keeping_a_certificate_unblocks_the_server(api, clock):
+    async with signed_in(api, clock, OWNER, "owner") as (owner, client):
+        server, pinned, presented = await flagged_windows_server(owner)
         response = await client.post(f"/api/servers/{server.id}/host-key/keep")
 
-    assert (response.status_code, response.json()) == (409, {"detail": "not_an_ssh_server"})
-    assert await events("server.host_key_kept") == []
+    assert response.status_code == 200, response.text
+    assert (response.json()["host_key_state"], response.json()["host_key_fingerprint"]) == (
+        "pinned",
+        fingerprint(pinned),
+    )
+    (kept,) = await events("server.host_key_kept")
+    assert kept.result_detail == {
+        "pinned_fingerprint": fingerprint(pinned),
+        "presented_fingerprint": fingerprint(presented),
+    }

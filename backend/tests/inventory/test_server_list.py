@@ -147,3 +147,34 @@ async def test_server_tags_holds_only_the_tags_of_servers_the_person_sees(api, c
         ):
             response = await client.get("/api/server-tags")
             assert (response.status_code, response.json()) == (200, tags)
+
+
+async def test_desktop_fields_follow_the_os_the_accounts_and_connect_desktop(api, clock):
+    staging = await make_group("staging")
+    win = await make_server(staging.id, "win-01", os="windows", port=3389)
+    await make_server(staging.id, "web-02")
+    async with (
+        signed_in(api, clock, OWNER, "owner") as (_, owner),
+        signed_in(api, clock, ADMIN) as (ada, with_desktop),
+        signed_in(api, clock, NOBODY) as (otto, without_desktop),
+    ):
+        await add_grant(ada.id, staging.id, "operator", connect_rdp=True)
+        await add_grant(otto.id, staging.id, "operator", connect_rdp=False)
+        for username in ("desk", "ops"):
+            added = await owner.post(
+                f"/api/servers/{win.id}/desktop-accounts", json={"username": username, "password": "pw-1"}
+            )
+            assert added.status_code == 201, added.text
+        seen = {}
+        for label, client in (("owner", owner), ("with", with_desktop), ("without", without_desktop)):
+            listed = (await client.get("/api/servers")).json()
+            one = (await client.get(f"/api/servers/{win.id}")).json()
+            fields = ("desktop_protocol", "desktop_account_count", "can_connect_desktop")
+            seen[label] = {server["name"]: tuple(server[f] for f in fields) for server in listed}
+            assert tuple(one[f] for f in fields) == seen[label]["win-01"]
+
+    assert seen == {
+        "owner": {"web-02": (None, 0, False), "win-01": ("rdp", 2, True)},
+        "with": {"web-02": (None, 0, False), "win-01": ("rdp", 2, True)},
+        "without": {"web-02": (None, 0, False), "win-01": ("rdp", 2, False)},
+    }
