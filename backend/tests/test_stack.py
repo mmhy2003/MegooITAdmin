@@ -33,11 +33,12 @@ RUN = "megoocolab-runner services run stack -- uv run pytest -m stack"
 NETWORKS = {
     "caddy": {"edge"},
     "frontend": {"edge"},
-    "backend": {"edge", "core", "servers"},
+    "backend": {"edge", "core", "servers", "desktop"},
     "collector": {"core", "servers"},
     "logs": {"core", "servers"},
     "db": {"core", "exec"},
     "valkey": {"core"},
+    "guacd": {"desktop", "servers"},
 }
 
 
@@ -151,7 +152,7 @@ def test_caddy_passes_the_upstream_proxys_forwarded_proto_on():
     assert response.headers["location"].startswith("https://")
 
 
-def test_the_stack_has_exactly_its_seven_services():
+def test_the_stack_has_exactly_its_eight_services():
     assert set(_model()["services"]) == set(NETWORKS)
 
 
@@ -166,16 +167,16 @@ def test_each_service_is_only_on_its_own_networks():
         assert set(_model()["services"][name]["networks"]) == networks, name
 
 
-def test_core_exec_and_sandbox_are_internal_and_edge_and_servers_are_not():
+def test_core_exec_sandbox_and_desktop_are_internal_and_edge_and_servers_are_not():
     networks = _declared()["networks"]
-    assert set(networks) == {"edge", "core", "servers", "exec", "sandbox"}
-    assert {name for name, network in networks.items() if network.get("internal")} == {"core", "exec", "sandbox"}
+    assert set(networks) == {"edge", "core", "servers", "exec", "sandbox", "desktop"}
+    assert {name for name, network in networks.items() if network.get("internal")} == {"core", "exec", "sandbox", "desktop"}
 
 
 def test_the_backend_mounts_the_ssh_key_volume_and_the_collector_and_the_logs_worker_read_it():
     services = _model()["services"]
     for name, read_only in (("backend", False), ("collector", True), ("logs", True)):
-        volumes = services[name]["volumes"]
+        volumes = [v for v in services[name]["volumes"] if v["source"] == "ssh_key"]
         assert [(v["type"], v["source"], v["target"]) for v in volumes] == [("volume", "ssh_key", "/var/lib/megooitadmin/ssh")], name
         assert volumes[0].get("read_only", False) is read_only, name
     mounting = {"backend", "collector", "logs"}
@@ -184,8 +185,22 @@ def test_the_backend_mounts_the_ssh_key_volume_and_the_collector_and_the_logs_wo
     assert "ssh_key" in _model()["volumes"]
 
 
-def test_docker_compose_yml_holds_no_fake_server():
-    assert "fake-server" not in _declared()["services"]
+def test_the_backend_and_guacd_share_the_desktop_drive_volume_and_no_other_service_mounts_it():
+    services = _model()["services"]
+    drive = ("volume", "desktop_drive", "/var/lib/megooitadmin/drive")
+    for name in ("backend", "guacd"):
+        assert drive in [(v["type"], v["source"], v["target"]) for v in services[name]["volumes"]], name
+    others = {name for name, service in services.items() if any(v["source"] == "desktop_drive" for v in service.get("volumes", []))}
+    assert others == {"backend", "guacd"}
+    assert services["backend"]["environment"]["DESKTOP_DRIVE_DIR"] == "/var/lib/megooitadmin/drive"
+
+
+def test_guacd_runs_as_the_backends_user_id():
+    assert _model()["services"]["guacd"]["user"] == "10001:10001"
+
+
+def test_docker_compose_yml_holds_no_fake_server_and_no_fake_desktop():
+    assert not {"fake-server", "fake-desktop"} & set(_declared()["services"])
 
 
 def _written(path: Path) -> dict:

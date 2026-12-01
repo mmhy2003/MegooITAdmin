@@ -163,3 +163,29 @@ def test_the_recording_cap_must_be_positive(monkeypatch):
     monkeypatch.setenv("RECORDING_MAX_MB", "0")
     with pytest.raises(ValidationError):
         Settings(database_url=URL)
+
+
+def test_the_desktop_settings_have_their_defaults(monkeypatch):
+    for name in ("GUACD_HOST", "GUACD_PORT", "DESKTOP_RECORDING_MAX_MB", "DESKTOP_DRIVE_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(database_url=URL)
+    assert (settings.guacd_host, settings.guacd_port) == ("guacd", 4822)
+    assert settings.desktop_recording_max_mb == 1024
+    assert settings.desktop_recording_max_bytes() == 1024 * 1024 * 1024
+    assert settings.desktop_drive_dir == "/var/lib/megooitadmin/drive"
+
+
+def test_the_desktop_settings_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("GUACD_HOST", "127.0.0.1")
+    monkeypatch.setenv("GUACD_PORT", "14822")
+    monkeypatch.setenv("DESKTOP_RECORDING_MAX_MB", "3")
+    monkeypatch.setenv("DESKTOP_DRIVE_DIR", "/tmp/drive")
+    settings = Settings(database_url=URL)
+    assert (settings.guacd_host, settings.guacd_port, settings.desktop_drive_dir) == ("127.0.0.1", 14822, "/tmp/drive")
+    assert settings.desktop_recording_max_bytes() == 3 * 1024 * 1024
+
+
+def test_the_desktop_recording_cap_must_be_positive(monkeypatch):
+    monkeypatch.setenv("DESKTOP_RECORDING_MAX_MB", "0")
+    with pytest.raises(ValidationError):
+        Settings(database_url=URL)
