@@ -147,3 +147,21 @@ async def test_transfers_running_is_0_without_files():
 
     assert session.files is None and session.auth_session_id is None
     assert session.transfers_running() == 0
+
+
+class _Drive:
+    running = 2
+
+
+async def test_a_desktops_transfers_are_its_drives():
+    session = live.new_live(_facts(), 80, 24, protocol="rdp", guac_id="$abc", drive=_Drive())
+
+    assert (session.protocol, session.guac_id) == ("rdp", "$abc")
+    assert session.transfers_running() == 2
+
+
+async def test_a_terminal_is_ssh_with_no_drive():
+    session = live.new_live(_facts(), 80, 24)
+
+    assert (session.protocol, session.guac_id, session.drive) == ("ssh", None, None)
+    assert session.transfers_running() == 0

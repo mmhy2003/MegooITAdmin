@@ -102,6 +102,14 @@ async def test_an_ended_session_of_the_caller_is_409_not_live_without_event(api,
     assert await events("access.denied") == []
 
 
+async def test_a_desktop_is_409_not_a_terminal_without_event(api, clock, socket_base, fake_server):
+    async with files_terminal(api, clock, socket_base, fake_server) as (_, browser, _, session_id, _):
+        live.get(session_id).protocol = "rdp"
+        answer = await browser.get(files_url(session_id))
+    assert (answer.status_code, answer.json()) == (409, {"detail": "not_a_terminal"})
+    assert await events("access.denied") == []
+
+
 async def test_an_unknown_session_is_404(api, clock):
     async with signed_in(api, clock, "owner@example.com", "owner") as (_, browser):
         answer = await browser.get(files_url(uuid4()))

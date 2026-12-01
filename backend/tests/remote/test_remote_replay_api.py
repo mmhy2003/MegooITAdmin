@@ -73,7 +73,7 @@ async def test_a_replay_is_recorded(api, clock):
     assert (event.actor_id, event.actor_name, event.result) == (str(auditor.id), "auditor", "success")
     assert (event.target_type, event.target_id, event.target_name) == ("server", str(server.id), "web-1")
     assert event.context == {"server_group_id": str(group.id), "remote_session": str(opened.id)}
-    assert event.result_detail == {"user_id": str(owner.id), "user_name": "owner"}
+    assert event.result_detail == {"user_id": str(owner.id), "user_name": "owner", "protocol": "ssh"}
     assert (event.auth_method, event.mfa) == ("password", True)
 
 

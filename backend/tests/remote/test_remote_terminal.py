@@ -99,7 +99,7 @@ async def test_a_full_session_as_ops_is_a_row_with_both_events(api, clock, socke
     assert row.recording_bytes > 0
     assert closed.result_detail == {
         "reason": "exited", "duration_seconds": ended["duration_seconds"], "exit_status": 0,
-        "recording_bytes": row.recording_bytes,
+        "recording_bytes": row.recording_bytes, "protocol": "ssh",
     }
 
 

@@ -1,6 +1,7 @@
-"""The rows of terminal sessions and their audit events. A row is inserted with its remote_session.opened event, and
-closed with its remote_session.closed event, each in one transaction, so no session goes unrecorded. Rows a stopped
-backend left open are closed at start-up. Each row holds its recording's key, wrapped by the master key."""
+"""The rows of remote sessions, terminals (ssh) and desktops (rdp, vnc), and their audit events. A row is inserted with
+its remote_session.opened event, and closed with its remote_session.closed event, each in one transaction, so no session
+goes unrecorded. Rows a stopped backend left open are closed at start-up. Each row holds its recording's key, wrapped by
+the master key."""
 
 import uuid
 from dataclasses import dataclass, field
@@ -20,7 +21,6 @@ from app.remote.recording_crypto import new_key, wrap_key
 
 MAX_OPEN = 10
 SYSTEM = Actor.system("backend")
-PROTOCOL = "ssh"
 BACKEND_RESTARTED = "backend_restarted"
 
 
@@ -33,6 +33,7 @@ class Opened:
     server_name: str
     group_id: UUID
     started_at: datetime
+    protocol: str = "ssh"
     # The recording's plain key; None for a session closed at start-up, which records nothing more.
     key: bytes | None = field(default=None, repr=False)
 
@@ -47,10 +48,13 @@ class SessionFacts:
     group_id: UUID
     user_id: UUID
     user_name: str
+    protocol: str = "ssh"
 
 
-def _detail(server: Server, account: str) -> dict:
-    return {"account": account, "address": server.address, "port": server.port, "protocol": PROTOCOL}
+def _detail(server: Server, account: str, protocol: str, port: int | None) -> dict:
+    """The connection an opened event names: `port` is the one connected to, None for the server's own."""
+    port = server.port if port is None else port
+    return {"account": account, "address": server.address, "port": port, "protocol": protocol}
 
 
 def _target(server_id: UUID | None, server_name: str) -> Target:
@@ -58,7 +62,15 @@ def _target(server_id: UUID | None, server_name: str) -> Target:
 
 
 def attempt_event(
-    server: Server, user: User, *, account: str, reason: str | None, source: Source | None, refusal: str
+    server: Server,
+    user: User,
+    *,
+    account: str,
+    reason: str | None,
+    source: Source | None,
+    refusal: str,
+    protocol: str = "ssh",
+    port: int | None = None,
 ) -> Event:
     """The remote_session.opened failure of an attempt that opened no shell; the caller records it alone."""
     return Event(
@@ -69,7 +81,7 @@ def attempt_event(
         context={"server_group_id": str(server.server_group_id)},
         source=source,
         reason=reason,
-        result_detail={"reason": refusal} | _detail(server, account),
+        result_detail={"reason": refusal} | _detail(server, account, protocol, port),
     )
 
 
@@ -92,7 +104,8 @@ def session_event(
         context={"server_group_id": str(facts.group_id), "remote_session": str(facts.id)},
         source=source,
         reason=reason,
-        result_detail={"user_id": str(facts.user_id), "user_name": facts.user_name} | (detail or {}),
+        result_detail={"user_id": str(facts.user_id), "user_name": facts.user_name, "protocol": facts.protocol}
+        | (detail or {}),
     )
 
 
@@ -104,10 +117,17 @@ async def open_count(user_id: UUID) -> int:
 
 
 async def open_session(
-    server: Server, user: User, *, account: str, reason: str | None, source: Source | None
+    server: Server,
+    user: User,
+    *,
+    account: str,
+    reason: str | None,
+    source: Source | None,
+    protocol: str = "ssh",
+    port: int | None = None,
 ) -> Opened:
-    """Inserts the row of a shell that opened, with a new recording key, and records remote_session.opened, in one
-    transaction."""
+    """Inserts the row of a shell or desktop that opened, with a new recording key, and records remote_session.opened,
+    in one transaction. `port` is the one connected to, None for the server's own."""
     session_id, key = uuid.uuid4(), new_key()
     async with SessionLocal() as db:
         row = RemoteSession(
@@ -117,6 +137,7 @@ async def open_session(
             server_name=server.name,
             server_group_id=server.server_group_id,
             account=account,
+            protocol=protocol,
             reason=reason,
             source_ip=source.ip if source else None,
             recording_key=wrap_key(key, session_id),
@@ -131,12 +152,12 @@ async def open_session(
             context={"server_group_id": str(server.server_group_id), "remote_session": str(row.id)},
             source=source,
             reason=reason,
-            result_detail=_detail(server, account),
+            result_detail=_detail(server, account, protocol, port),
         )
         # record() last: it holds the audit chain lock until the commit.
         await record(db, event)
         await db.commit()
-        return Opened(row.id, server.id, server.name, server.server_group_id, row.started_at, key=key)
+        return Opened(row.id, server.id, server.name, server.server_group_id, row.started_at, protocol, key=key)
 
 
 def _closed_event(
@@ -156,6 +177,7 @@ def _closed_event(
         "duration_seconds": seconds,
         "exit_status": exit_status,
         "recording_bytes": recording_bytes,
+        "protocol": opened.protocol,
     }
     if ended_by_name is not None:
         detail |= {"ended_by": ended_by_name, "note": end_note}
@@ -224,8 +246,8 @@ async def close_session(
 
 
 async def close_stale() -> int:
-    """Closes every row still open, as a backend that starts holds no shell, with backend_restarted by SYSTEM, and
-    sets its recording_bytes to the size of the pieces it stored. Returns how many it closed."""
+    """Closes every row still open, as a backend that starts holds no shell or desktop, with backend_restarted by
+    SYSTEM, and sets its recording_bytes to the size of the pieces it stored. Returns how many it closed."""
     stored = (
         select(func.coalesce(func.sum(func.octet_length(RecordingChunk.data)), 0))
         .where(RecordingChunk.session_id == RemoteSession.id)
@@ -245,11 +267,12 @@ async def close_stale() -> int:
                     RemoteSession.started_at,
                     RemoteSession.ended_at,
                     RemoteSession.recording_bytes,
+                    RemoteSession.protocol,
                 )
             )
         ).all()
         for row in rows:
-            opened = Opened(row.id, row.server_id, row.server_name, row.server_group_id, row.started_at)
+            opened = Opened(row.id, row.server_id, row.server_name, row.server_group_id, row.started_at, row.protocol)
             seconds = _seconds(row.started_at, row.ended_at)
             event = _closed_event(
                 opened,

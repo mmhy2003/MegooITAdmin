@@ -132,5 +132,6 @@ async def facts_of(db: AsyncSession, session_id: UUID) -> tuple[RemoteSession, S
         group_id=row.server_group_id,
         user_id=row.user_id,
         user_name=user_name,
+        protocol=row.protocol,
     )
     return row, facts
