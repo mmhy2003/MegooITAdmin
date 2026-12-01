@@ -26,6 +26,9 @@ Backend to browser:
     {"type":"ended","reason","duration_seconds","note"}: the session ended, for one of these reasons:
         idle: no key and no pointer instruction, and no drive action, for the group's idle timeout, as it was at open.
         signed_out: the recheck found the person's session ended; the socket then closes with 4401.
+        not_found, forbidden, desktop_off, account_not_allowed, host_key_changed: the recheck, every RECHECK_EVERY
+            seconds, found the server gone or out of sight, Connect desktop lost, the server's desktop off or of
+            another protocol, the account removed, or the RDP certificate flagged.
         server_closed: the desktop ended on the server's side, or the person signed out of it.
         session_conflict: another sign-in to the server took the session.
         connection_lost: the connection to guacd or to the server broke.
@@ -105,7 +108,6 @@ from app.remote.terminal import (
     _Ended,
     _finish,
     _flush,
-    _idle,
     _receive,
     _record,
     _recorded,
@@ -126,6 +128,7 @@ FIRST_FRAME_TIMEOUT = 30.0
 FIRST_FRAME_HOLD = 4_194_304
 KEEPALIVE_EVERY = 5.0
 RECHECK_EVERY = 30.0
+WATCH_EVERY = 1.0
 MAX_FRAME = 65_536
 MAX_TEXT = 4096
 DESKTOP_FLUSH_BYTES = 1_048_576
@@ -417,12 +420,38 @@ async def _to_browser(
             raise _Ended("disconnected", None) from None
 
 
-async def _recheck(signed: SocketSession) -> None:
-    """Ends the session once the person signed out."""
+async def _idle(live_session: LiveSession, idle_after: float) -> None:
+    """Ends the session once it was not active for idle_after seconds and no transfer runs. Only the person's key and
+    pointer instructions (_to_guacd) and drive actions (live_session.touch) are activity."""
+    while True:
+        await asyncio.sleep(WATCH_EVERY)
+        if live_session.transfers_running() == 0 and time.monotonic() - live_session.last_active >= idle_after:
+            raise _Ended("idle", NORMAL)
+
+
+async def _recheck(signed: SocketSession, admitted: _Admitted) -> None:
+    """Ends the session once the person signed out, or may no longer open this desktop on the server as it is now: the
+    server gone or out of sight, Connect desktop lost, the server's desktop off or of another protocol, the account
+    removed or moved, or the RDP certificate flagged."""
+    server_id, account_id = admitted.server.id, admitted.account.id
     while True:
         await asyncio.sleep(RECHECK_EVERY)
-        if await recheck(signed) is None:
+        fresh = await recheck(signed)
+        if fresh is None:
             raise _Ended("signed_out", NOT_SIGNED_IN_CLOSE)
+        async with SessionLocal() as db:
+            server = await db.get(Server, server_id)
+            account = await db.get(DesktopAccount, account_id)
+        if server is None or not fresh.access.sees(server.server_group_id):
+            raise _Ended("not_found", NORMAL)
+        if not fresh.access.allows(Permission.CONNECT_RDP, server.server_group_id):
+            raise _Ended("forbidden", NORMAL)
+        if desktop_protocol(server) != admitted.protocol:
+            raise _Ended("desktop_off", NORMAL)
+        if account is None or account.server_id != server.id:
+            raise _Ended("account_not_allowed", NORMAL)
+        if admitted.protocol == "rdp" and server.host_key_changed_at is not None:
+            raise _Ended("host_key_changed", NORMAL)
 
 
 async def _bridge(
@@ -461,7 +490,7 @@ async def _bridge(
             group.create_task(_to_guacd(websocket, conn, recorder, live_session, browser))
             group.create_task(_to_browser(websocket, conn, recorder, guacd_filter, send_lock))
             group.create_task(_idle(live_session, idle_after))
-            group.create_task(_recheck(signed))
+            group.create_task(_recheck(signed, admitted))
             group.create_task(_flush(recorder))
             group.create_task(_tell_watchers(websocket, live_session, send_lock))
             group.create_task(_tell_active(websocket, live_session, send_lock))
