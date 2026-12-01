@@ -67,6 +67,11 @@ dropped and recorded as a failure, reason too_large. A use that cannot be record
 error and closes 1011. Clipboard streams go neither to the recording nor to watchers. guacd's clipboard streams before
 the first frame are dropped, as the session has no row to record them against yet.
 
+Drive: the group's switch, as it was at open, for RDP only. On, the session's folder (app.desktop.drive) is made empty
+before guacd connects and given to guacd as the desktop's drive; opened's drive says so. It is deleted once guacd's
+connection is closed, on every end, a failure before the first frame included. A folder that cannot be made fails
+desktop_error.
+
 Tasks of an open session, in one TaskGroup: _to_guacd (the browser's frames), _to_browser (guacd's instructions),
 _idle, _recheck, _flush, _tell_watchers, _tell_active and _wait_end, those of app.remote.terminal where they are the
 same. Each ends the session by raising _Ended, and the others are cancelled. One lock orders the sends of the tasks.
@@ -76,6 +81,7 @@ import asyncio
 import logging
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -96,6 +102,7 @@ from app.desktop.access import first_desktop_refusal
 from app.desktop.accounts import account_count, label_of
 from app.desktop.certs import CertificateUnavailable, fetch_certificate
 from app.desktop.crypto import PasswordUndecryptable, unseal
+from app.desktop.drive import SessionDrive
 from app.desktop.filter import (
     CLIPBOARD_MAX,
     MAX_SCREEN,
@@ -303,8 +310,21 @@ async def _check_certificate(signed: SocketSession, admitted: _Admitted, source:
         raise _Failed("host_key_changed")
 
 
-async def _connect(asked: OpenIn, admitted: _Admitted) -> GuacdConnection:
-    """guacd's connection to the desktop, signed in with the account's password."""
+def _new_drive(admitted: _Admitted) -> SessionDrive | None:
+    """The session's drive folder, for an RDP desktop of a group with the drive switch on. A folder that cannot be made
+    fails desktop_error."""
+    if admitted.protocol != "rdp" or not admitted.policy.desktop_drive:
+        return None
+    try:
+        return SessionDrive.create(Path(get_settings().desktop_drive_dir))
+    except OSError:
+        logger.exception("Could not make a desktop's drive folder")
+        raise _Failed("desktop_error") from None
+
+
+async def _connect(asked: OpenIn, admitted: _Admitted, drive: SessionDrive | None) -> GuacdConnection:
+    """guacd's connection to the desktop, signed in with the account's password, with the drive folder when there is
+    one."""
     account = admitted.account
     try:
         password = unseal(account.password, account.id)
@@ -318,7 +338,7 @@ async def _connect(asked: OpenIn, admitted: _Admitted) -> GuacdConnection:
         domain=account.domain,
         password=password,
         clipboard=admitted.policy.desktop_clipboard,
-        drive_path=None,
+        drive_path=None if drive is None else str(drive.root),
         size=size,
     )
     settings = get_settings()
@@ -557,7 +577,7 @@ async def _bridge(
     policy = admitted.policy
     idle_after = idle_seconds(policy.idle_minutes)
     message = {"type": "opened", "session_id": str(opened.id), "protocol": admitted.protocol,
-               "idle_seconds": idle_after, "clipboard": policy.desktop_clipboard, "drive": False}
+               "idle_seconds": idle_after, "clipboard": policy.desktop_clipboard, "drive": live_session.drive is not None}
     try:
         await websocket.send_json(message)
     except WebSocketDisconnect:
@@ -614,63 +634,79 @@ async def _attempt_failed(
     await _finish(websocket, {"type": "failed", "detail": detail})
 
 
+async def _hang_up(conn: GuacdConnection | None, drive: SessionDrive | None) -> None:
+    """Closes guacd's connection, then deletes the drive folder guacd wrote in."""
+    if conn is not None:
+        await conn.close()
+    if drive is not None:
+        drive.remove()
+
+
 async def _session(
     websocket: WebSocket, signed: SocketSession, asked: OpenIn, admitted: _Admitted, source: Source
 ) -> None:
-    """Checks the certificate, connects through guacd and waits for the first frame; then opens the row, its
-    recording and its LiveSession, bridges them, and closes guacd's connection, the recording and the row, in that
-    order."""
+    """Checks the certificate, makes the drive folder, connects through guacd and waits for the first frame; then opens
+    the row, its recording and its LiveSession, bridges them, and closes guacd's connection, deletes the drive folder,
+    and closes the recording and the row, in that order. A desktop that fails before its first frame leaves no folder
+    either."""
     actor = actor_of(signed.user)
     try:
         await websocket.send_json({"type": "accepted"})
     except WebSocketDisconnect:
         return
     conn: GuacdConnection | None = None
+    drive: SessionDrive | None = None
     guacd_filter = GuacdFilter(role="person", clipboard=admitted.policy.desktop_clipboard)
     try:
-        if admitted.protocol == "rdp":
-            await _check_certificate(signed, admitted, source)
-        conn = await _connect(asked, admitted)
-        held = await _first_frame(conn, guacd_filter)
-    except _Failed as failed:
-        if conn is not None:
-            await conn.close()
-        await _attempt_failed(websocket, signed, asked, admitted, source, failed.detail)
-        return
-    except _AuditFailed:
-        await _close(websocket, AUDIT_CLOSE)
-        return
-
-    server, account = admitted.server, label_of(admitted.account)
-    recorder: Recorder | None = None
-    live_session: LiveSession | None = None
-    try:
         try:
-            opened = await sessions.open_session(
-                server, signed.user, account=account, reason=asked.reason, source=source,
-                protocol=admitted.protocol, port=admitted.port,
-            )
-        except Exception:
-            logger.exception("Closed a desktop socket, its session cannot be recorded")
+            if admitted.protocol == "rdp":
+                await _check_certificate(signed, admitted, source)
+            drive = _new_drive(admitted)
+            conn = await _connect(asked, admitted, drive)
+            held = await _first_frame(conn, guacd_filter)
+        except _Failed as failed:
+            await _hang_up(conn, drive)
+            await _attempt_failed(websocket, signed, asked, admitted, source, failed.detail)
+            return
+        except _AuditFailed:
+            await _hang_up(conn, drive)
             await _close(websocket, AUDIT_CLOSE)
             return
-        max_bytes = get_settings().desktop_recording_max_bytes()
-        recorder = Recorder(opened.id, opened.key, max_bytes=max_bytes, cols=asked.width, rows=asked.height,
-                            flush_bytes=DESKTOP_FLUSH_BYTES)
-        facts = sessions.SessionFacts(
-            opened.id, server.id, server.name, server.server_group_id, signed.user.id, signed.user.name,
-            admitted.protocol,
-        )
-        live_session = live.new_live(
-            facts, asked.width, asked.height, account=account, auth_session_id=signed.session_id,
-            protocol=admitted.protocol, guac_id=conn.connection_id,
-        )
-        live.register(live_session)
-        ended = await _bridge(
-            websocket, signed, conn, held, opened, admitted, recorder, live_session, guacd_filter, source
-        )
+
+        server, account = admitted.server, label_of(admitted.account)
+        recorder: Recorder | None = None
+        live_session: LiveSession | None = None
+        try:
+            try:
+                opened = await sessions.open_session(
+                    server, signed.user, account=account, reason=asked.reason, source=source,
+                    protocol=admitted.protocol, port=admitted.port,
+                )
+            except Exception:
+                logger.exception("Closed a desktop socket, its session cannot be recorded")
+                await _close(websocket, AUDIT_CLOSE)
+                return
+            max_bytes = get_settings().desktop_recording_max_bytes()
+            recorder = Recorder(opened.id, opened.key, max_bytes=max_bytes, cols=asked.width, rows=asked.height,
+                                flush_bytes=DESKTOP_FLUSH_BYTES)
+            facts = sessions.SessionFacts(
+                opened.id, server.id, server.name, server.server_group_id, signed.user.id, signed.user.name,
+                admitted.protocol,
+            )
+            live_session = live.new_live(
+                facts, asked.width, asked.height, account=account, auth_session_id=signed.session_id,
+                protocol=admitted.protocol, guac_id=conn.connection_id, drive=drive,
+            )
+            live.register(live_session)
+            ended = await _bridge(
+                websocket, signed, conn, held, opened, admitted, recorder, live_session, guacd_filter, source
+            )
+        finally:
+            await _hang_up(conn, drive)
     finally:
-        await conn.close()
+        # Also when something unexpected ended it; a second removal does nothing.
+        if drive is not None:
+            drive.remove()
 
     code = ended.code
     by_name = note = None

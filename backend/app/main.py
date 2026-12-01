@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
 
@@ -11,6 +12,7 @@ from app.auth.router import router as auth_router
 from app.checks.router import router as checks_router
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
+from app.desktop.drive import sweep_leftovers
 from app.desktop.router import router as desktop_router
 from app.desktop.socket import router as desktop_socket_router
 from app.inventory.router import router as inventory_router
@@ -52,6 +54,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await close_stale()
         except Exception:
             logger.exception("Could not close the stale terminal sessions")
+        # Nor any desktop: the drive folders it left are removed.
+        try:
+            sweep_leftovers(Path(settings.desktop_drive_dir))
+        except Exception:
+            logger.exception("Could not remove the leftover drive folders")
         # The sender delivers the events the collector queues. The tests switch it off (NOTIFICATION_SENDER=false).
         task = None
         if settings.notification_sender:
