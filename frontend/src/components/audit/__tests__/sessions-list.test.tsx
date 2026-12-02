@@ -163,7 +163,9 @@ describe("SessionsList", () => {
     await screen.findByRole("row", { name: /Ada Admin/ });
 
     await choose("State", "Live");
-    await waitFor(() => expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live", { background: false }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live", { background: false }),
+    );
 
     await choose("Person", "Ben Operator");
     await waitFor(() =>
@@ -217,7 +219,9 @@ describe("SessionsList", () => {
     await screen.findByRole("row", { name: /Ada Admin/ });
 
     await choose("Type", "Desktops");
-    await waitFor(() => expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?type=desktop", { background: false }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?type=desktop", { background: false }),
+    );
 
     await choose("State", "Live");
     await waitFor(() =>
@@ -230,7 +234,9 @@ describe("SessionsList", () => {
     );
 
     await choose("Type", "All");
-    await waitFor(() => expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live", { background: false }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live", { background: false }),
+    );
   });
 
   it("says no session matches the type filter", async () => {

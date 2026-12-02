@@ -102,8 +102,22 @@ describe("FileActions", () => {
       items: [
         action(1, { action: "drive.uploaded", path: "/report.xlsx", kind: null }),
         action(2, { action: "drive.downloaded", path: "/out/log.txt", kind: null, size: 512 }),
-        action(3, { action: "remote_session.clipboard", path: null, kind: null, sha256: null, size: 42, direction: "to_server" }),
-        action(4, { action: "remote_session.clipboard", path: null, kind: null, sha256: null, size: 7, direction: "to_browser" }),
+        action(3, {
+          action: "remote_session.clipboard",
+          path: null,
+          kind: null,
+          sha256: null,
+          size: 42,
+          direction: "to_server",
+        }),
+        action(4, {
+          action: "remote_session.clipboard",
+          path: null,
+          kind: null,
+          sha256: null,
+          size: 7,
+          direction: "to_browser",
+        }),
         action(5, {
           action: "drive.uploaded",
           path: "/big.iso",
