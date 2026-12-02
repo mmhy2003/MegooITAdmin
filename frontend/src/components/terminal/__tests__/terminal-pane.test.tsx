@@ -28,7 +28,7 @@ function Grab() {
 function ActivePane() {
   const { sessions, activeId } = useTerminals();
   const active = sessions.find((s) => s.id === activeId);
-  return active ? <TerminalPane key={active.id} snapshot={active} /> : null;
+  return active?.kind === "terminal" ? <TerminalPane key={active.id} snapshot={active} /> : null;
 }
 
 function renderPane() {

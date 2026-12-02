@@ -43,7 +43,7 @@ type Open = { kind: "editor" | "rename"; path: string } | { kind: "delete"; entr
  * upload, download, edit, rename and delete over its SFTP. The backend checks File transfer on every request.
  */
 export function FilesPanel({ snapshot }: { snapshot: SessionSnapshot }) {
-  const session = useTerminalStore().session(snapshot.id);
+  const session = useTerminalStore().terminal(snapshot.id);
   const { sessionId } = snapshot;
   const [request, setRequest] = useState<Request>({ path: undefined, n: 0 });
   const [listed, setListed] = useState<Listed | null>(null);

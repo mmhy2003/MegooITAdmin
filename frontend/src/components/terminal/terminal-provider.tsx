@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import type { GuacClientFactory } from "@/lib/desktop/session";
 import type { TerminalFactory } from "@/lib/terminal/session";
 import { TerminalStore, type TerminalStoreSnapshot } from "@/lib/terminal/store";
 
@@ -10,17 +11,19 @@ const noSubscribe = () => () => {};
 const zero = () => 0;
 
 /**
- * Holds this browser tab's terminals for the pages of the app, so they outlive page changes. While one is connected,
- * the browser asks before the page is reloaded or closed, which would end its shell.
+ * Holds this browser tab's terminals and desktops for the pages of the app, so they outlive page changes. While one is
+ * connected, the browser asks before the page is reloaded or closed, which would end it.
  */
 export function TerminalProvider({
   children,
   createTerminal,
+  createGuacClient,
 }: {
   children: React.ReactNode;
   createTerminal?: TerminalFactory;
+  createGuacClient?: GuacClientFactory;
 }) {
-  const [store] = React.useState(() => new TerminalStore({ createTerminal }));
+  const [store] = React.useState(() => new TerminalStore({ createTerminal, createGuacClient }));
 
   React.useEffect(() => {
     const onBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -52,7 +55,7 @@ export function useTerminals(): TerminalStoreSnapshot {
   );
 }
 
-/** How many terminals are connected; 0 outside a provider. */
+/** How many terminals and desktops are connected; 0 outside a provider. */
 export function useOpenTerminalCount(): number {
   const store = React.useContext(TerminalContext);
   return React.useSyncExternalStore(
