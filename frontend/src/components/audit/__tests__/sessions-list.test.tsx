@@ -199,6 +199,50 @@ describe("SessionsList", () => {
     await waitFor(() => expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions", { background: false }));
   });
 
+  it("shows each session's type", async () => {
+    mockList({ "/remote-sessions": page([LIVE, { ...ENDED, protocol: "rdp" }, { ...OLDER, protocol: "vnc" }]) });
+    render(<SessionsList role="owner" />);
+
+    const live = await screen.findByRole("row", { name: /Ada Admin/ });
+    expect(screen.getByRole("columnheader", { name: "Type" })).toBeInTheDocument();
+    expect(within(live).getByText("SSH")).toBeInTheDocument();
+    const [rdp, vnc] = screen.getAllByRole("row", { name: /Ben Operator/ });
+    expect(within(rdp).getByText("RDP")).toBeInTheDocument();
+    expect(within(vnc).getByText("VNC")).toBeInTheDocument();
+  });
+
+  it("reads the list again with the type filter", async () => {
+    mockList();
+    render(<SessionsList role="owner" />);
+    await screen.findByRole("row", { name: /Ada Admin/ });
+
+    await choose("Type", "Desktops");
+    await waitFor(() => expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?type=desktop", { background: false }));
+
+    await choose("State", "Live");
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live&type=desktop", { background: false }),
+    );
+
+    await choose("Type", "Terminals");
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live&type=terminal", { background: false }),
+    );
+
+    await choose("Type", "All");
+    await waitFor(() => expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live", { background: false }));
+  });
+
+  it("says no session matches the type filter", async () => {
+    mockList({ "/remote-sessions?type=desktop": page([]) });
+    render(<SessionsList role="owner" />);
+    await screen.findByRole("row", { name: /Ada Admin/ });
+
+    await choose("Type", "Desktops");
+
+    expect(await screen.findByText("No session matches these filters.")).toBeInTheDocument();
+  });
+
   it("loads the next page with More", async () => {
     mockList({
       "/remote-sessions": page([LIVE, ENDED], true),

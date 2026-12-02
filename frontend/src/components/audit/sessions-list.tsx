@@ -19,6 +19,7 @@ import {
   auditSessionHref,
   endReasonLabel,
   listSessions,
+  PROTOCOL_LABELS,
   RECORDING_STATE_TEXTS,
   type RemoteSession,
   type SessionFilters,
@@ -33,9 +34,15 @@ const REFRESH_EVERY_MS = 10_000;
 const ALL = "all";
 
 /** The filters as the page holds them: `since` is the date input's local day, not yet an instant. */
-type Chosen = { state: "live" | "ended" | null; person: string | null; server: string | null; since: string };
+type Chosen = {
+  type: "terminal" | "desktop" | null;
+  state: "live" | "ended" | null;
+  person: string | null;
+  server: string | null;
+  since: string;
+};
 
-const NO_FILTERS: Chosen = { state: null, person: null, server: null, since: "" };
+const NO_FILTERS: Chosen = { type: null, state: null, person: null, server: null, since: "" };
 
 function filtersOf(chosen: Chosen): SessionFilters {
   return {
@@ -44,6 +51,7 @@ function filtersOf(chosen: Chosen): SessionFilters {
     server: chosen.server ?? undefined,
     // The start of the chosen day where the person is.
     since: chosen.since === "" ? undefined : new Date(`${chosen.since}T00:00`).toISOString(),
+    type: chosen.type ?? undefined,
   };
 }
 
@@ -60,7 +68,7 @@ function durationOf(row: RemoteSession): string {
   return countdown((Date.parse(row.ended_at) - Date.parse(row.started_at)) / 1000);
 }
 
-/** Audit → Sessions: every terminal session, newest first; the Owner watches or ends the live ones. */
+/** Audit → Sessions: every terminal and desktop session, newest first; the Owner watches or ends the live ones. */
 export function SessionsList({ role }: { role: PlatformRole }) {
   const [chosen, setChosen] = useState<Chosen>(NO_FILTERS);
   const [list, setList] = useState<SessionList | null>(null);
@@ -125,12 +133,30 @@ export function SessionsList({ role }: { role: PlatformRole }) {
   }
 
   const owner = role === "owner";
-  const filtered = chosen.state !== null || chosen.person !== null || chosen.server !== null || chosen.since !== "";
+  const filtered =
+    chosen.type !== null ||
+    chosen.state !== null ||
+    chosen.person !== null ||
+    chosen.server !== null ||
+    chosen.since !== "";
 
   return (
     <div className="space-y-4">
       {error && <Alert variant="destructive">{messageFor(error)}</Alert>}
       <div className="flex flex-wrap items-end gap-2">
+        <Select
+          value={chosen.type ?? ALL}
+          onValueChange={(v) => setChosen({ ...chosen, type: v === ALL ? null : (v as "terminal" | "desktop") })}
+        >
+          <SelectTrigger aria-label="Type" className="w-36">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={ALL}>All</SelectItem>
+            <SelectItem value="terminal">Terminals</SelectItem>
+            <SelectItem value="desktop">Desktops</SelectItem>
+          </SelectContent>
+        </Select>
         <Select
           value={chosen.state ?? ALL}
           onValueChange={(v) => setChosen({ ...chosen, state: v === ALL ? null : (v as "live" | "ended") })}
@@ -198,6 +224,7 @@ export function SessionsList({ role }: { role: PlatformRole }) {
                   <TableRow>
                     <TableHead>Person</TableHead>
                     <TableHead>Server</TableHead>
+                    <TableHead>Type</TableHead>
                     <TableHead>Account</TableHead>
                     <TableHead>Started</TableHead>
                     <TableHead>Duration</TableHead>
@@ -222,6 +249,9 @@ export function SessionsList({ role }: { role: PlatformRole }) {
                           </Link>
                         </TableCell>
                         <TableCell>{row.server_name}</TableCell>
+                        <TableCell>
+                          <Badge variant="outline">{PROTOCOL_LABELS[row.protocol]}</Badge>
+                        </TableCell>
                         <TableCell className="font-mono">{row.account}</TableCell>
                         <TableCell>{formatTime(row.started_at)}</TableCell>
                         <TableCell>{live ? <Badge>Live</Badge> : durationOf(row)}</TableCell>

@@ -31,7 +31,7 @@ const SPEEDS: Speed[] = [1, 2, 4];
 const TICK_MS = 250;
 
 /** A playback time as m:ss, in whole seconds passed. */
-function clock(ms: number): string {
+export function clock(ms: number): string {
   const whole = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }

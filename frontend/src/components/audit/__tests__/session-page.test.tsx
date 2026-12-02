@@ -4,6 +4,9 @@ import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-we
 import { SessionPage } from "@/components/audit/session-page";
 import { formatTime } from "@/components/profile/profile-page";
 import type { PlatformRole } from "@/lib/access";
+import { StubSessionRecording } from "@/lib/desktop/__tests__/stub-recording";
+import { RECORDING_MARKER } from "@/lib/desktop/protocol";
+import { createPlayer, type PlayerFactory, type RecordingModule } from "@/lib/desktop/replay";
 import { ApiError, apiFetch } from "@/lib/api";
 import { fetchRecording, getSession, listFileActions, type RemoteSession } from "@/lib/remote-sessions";
 import { StubViewTerminal } from "@/lib/terminal/__tests__/stub-terminal";
@@ -61,6 +64,8 @@ const RECORDING = new Uint8Array([
 ]);
 
 const factory: ViewTerminalFactory = async () => ({ terminal: new StubViewTerminal(), dispose: () => {} });
+const playerFactory: PlayerFactory = async (blob) =>
+  createPlayer(blob, { SessionRecording: StubSessionRecording } as unknown as RecordingModule);
 
 function mockMe(platform_role: PlatformRole | null) {
   vi.mocked(apiFetch).mockImplementation(async (path: string) => {
@@ -80,7 +85,7 @@ function mockMe(platform_role: PlatformRole | null) {
 function renderPage(session: RemoteSession, role: PlatformRole | null = "owner") {
   mockMe(role);
   vi.mocked(getSession).mockResolvedValue(session);
-  return render(<SessionPage sessionId="s-1" createTerminal={factory} />);
+  return render(<SessionPage sessionId="s-1" createTerminal={factory} createPlayer={playerFactory} />);
 }
 
 function socket(): FakeWebSocket {
@@ -101,6 +106,7 @@ beforeEach(() => {
   vi.mocked(fetchRecording).mockResolvedValue(RECORDING);
   vi.mocked(listFileActions).mockReset();
   vi.mocked(listFileActions).mockResolvedValue({ items: [], truncated: false });
+  StubSessionRecording.instances = [];
 });
 
 afterEach(() => {
@@ -125,6 +131,38 @@ describe("SessionPage", () => {
     expect(screen.getByText("Ended by Olive Owner")).toBeInTheDocument();
     expect(screen.getByText("Note: Use the runbook instead")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit");
+  });
+
+  it.each([
+    ["ssh", "SSH"],
+    ["rdp", "RDP"],
+    ["vnc", "VNC"],
+  ] as const)("shows the type of a %s session", async (protocol, label) => {
+    renderPage({ ...ENDED, protocol });
+
+    await screen.findByRole("heading", { name: "Ada Admin on db-01" });
+    expect(fact("Type")).toBe(label);
+  });
+
+  it("replays a terminal in the terminal player", async () => {
+    renderPage(ENDED);
+
+    expect(await screen.findByRole("button", { name: "Play" })).toBeInTheDocument();
+    expect(screen.getByTestId("terminal")).toBeInTheDocument();
+    expect(screen.queryByTestId("desktop-replay")).not.toBeInTheDocument();
+    expect(StubSessionRecording.instances).toEqual([]);
+    expect(await screen.findByRole("heading", { name: "File actions" })).toBeInTheDocument();
+  });
+
+  it.each(["rdp", "vnc"] as const)("replays a %s desktop in the desktop player", async (protocol) => {
+    vi.mocked(fetchRecording).mockResolvedValue(new TextEncoder().encode(`4.sync,1.0;${RECORDING_MARKER}`));
+    renderPage({ ...ENDED, protocol });
+
+    expect(await screen.findByRole("button", { name: "Play" })).toBeInTheDocument();
+    expect(screen.getByTestId("desktop-replay")).toContainElement(StubSessionRecording.instances[0].display.element);
+    expect(screen.queryByTestId("terminal")).not.toBeInTheDocument();
+    expect(fetchRecording).toHaveBeenCalledWith("s-1", expect.any(Function));
+    expect(await screen.findByRole("heading", { name: "File and clipboard actions" })).toBeInTheDocument();
   });
 
   it("says what is missing from a session's facts", async () => {
