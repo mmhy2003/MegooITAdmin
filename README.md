@@ -8,7 +8,7 @@ You need Docker with Compose v2 and GNU Make. On Windows, run `make` from Git Ba
 
 This creates `.env`, pulls the images of the latest release (`ghcr.io/mmhy2003/megooitadmin-backend` and
 `-frontend`, for amd64 and arm64) and starts Caddy, the frontend, the backend, the collector, the database and
-Valkey, and returns once the app answers. It pulls only images that are missing.
+Valkey, the logs worker and `guacd`, and returns once the app answers. It pulls only images that are missing.
 The app is then at `http://<this host>/`, and `curl http://localhost/api/health` gives `{"status":"ok"}`.
 `make down` stops it and keeps the data; `make` lists every target.
 
@@ -31,7 +31,8 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   `.env.example` explains every variable.
   `make up` also writes `AUTH_SECRET_KEY`, which encrypts the authenticator secrets. Keep it: with another key no
   code can be checked and everyone needs `make reset-mfa`. `make up` adds it to an older `.env`.
-  It also protects the terminal recordings: with another key no recording can be replayed.
+  It also protects the session recordings and the desktop passwords: with another key no recording can be
+  replayed, and every desktop password has to be set again.
 - **The port.** Caddy is the only service with a published port, 80 by default. Set `MEGOOITADMIN_HTTP_PORT` in
   `.env` to use another one, or an address and port such as `127.0.0.1:8080` (for example when port 80 is taken
   or Docker is rootless).
@@ -72,8 +73,8 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
 - The Owner invites a person on Settings → Users and gets a one-time link. The app emails only alerts (see
   [Alerts](#alerts)), not invitations: pass the link on by hand. It is valid 7 days. The person opens it, chooses a password and sets up an authenticator.
 - Roles are given per server group (Settings → Server groups). A person is Admin or Operator on each group, or
-  has no access to it, and each group's role carries seven switches. Connect SSH, View processes and View logs
-  are checked so far; the other four are kept for the features that use them.
+  has no access to it, and each group's role carries seven switches. Connect SSH, Connect desktop, View processes
+  and View logs are checked so far; the other three are kept for the features that use them.
 - Auditor and Owner are platform-wide and cover every group. Everyone sees their own access on Profile and
   security.
 - An account is disabled, never deleted: its sessions end and it can be enabled again. Every change to a person,
@@ -127,7 +128,7 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   value.
 - Back up the `ssh_key` Docker volume: it holds the platform's private key, and a lost key means a new one has to
   go on every server.
-- Windows servers connect from Phase 2.
+- Windows servers are not monitored. Their desktop opens in the browser: see [Desktops](#desktops).
 
 ### Browser terminal
 
@@ -174,6 +175,39 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   on the session's Audit page.
 - File actions are not in the terminal's recording. They count as activity for the idle timeout.
 - An upload cut by a backend restart can leave its part file, `.<name>.<random>.megoo-part`, beside the target.
+
+### Desktops
+
+- People with Connect desktop in a server's group open the desktop of a Windows server (RDP, with NLA) or of a
+  Linux server (VNC) on the server page, and pick one of its desktop accounts. It opens as a tab on the Sessions
+  page beside the terminals, and the limit of 10 open sessions counts both. See
+  [Windows servers](docs/server-setup.md#windows-servers) and [VNC on Linux](docs/server-setup.md#vnc-on-linux).
+- The `guacd` service is the Guacamole daemon only, not the Guacamole web app. It publishes no port and sits on
+  `desktop`, an internal network it shares only with the backend, because it takes passwords without
+  authentication. The backend talks to it without TLS. While it is down a desktop fails with "guacd unavailable",
+  and the rest of the app works.
+- Settings in `.env`: `GUACD_HOST` (`guacd`) and `GUACD_PORT` (4822) name the daemon, `DESKTOP_RECORDING_MAX_MB`
+  (1024) caps the recording of one desktop (the session ends when it passes it), and `DESKTOP_DRIVE_DIR`
+  (`/var/lib/megooitadmin/drive`) is where the `desktop_drive` volume is mounted.
+- The Owner or the group's Admin adds up to 8 desktop accounts on the server page (Desktop accounts). Desktops are
+  off while the list is empty. A password is written once and never shown again. Until the vault exists, passwords
+  are sealed in the database with AES-256-GCM under a key derived from `AUTH_SECRET_KEY`: changing that key means
+  setting every desktop password again.
+- A Windows server's RDP certificate is pinned like a host key. A changed certificate blocks its desktops until the
+  Owner or the group's Admin reviews the new fingerprint.
+- Every desktop is recorded like a terminal: the screen and the pointer, never the keys, so a password typed into a
+  Windows dialog is not stored. Owners and Auditors replay it at `/audit/sessions/{id}`, and an Owner watches or
+  ends a live desktop. Active work takes about 1 MB a minute: a group with 4 hours of desktops a day and 90 days of
+  retention holds about 20 GB. Recordings are in the database backup.
+- Each group's Remote access has two switches, both off by default:
+  - **Clipboard**: copy and paste between the browser and the desktop, through the clipboard box or the browser's
+    own clipboard. Each use is a `remote_session.clipboard` event with its direction and size, never its content,
+    and the content is kept out of the recording.
+  - **Shared drive** (RDP only): a folder named MegooITAdmin inside Windows, empty when the desktop opens. Files
+    enter and leave it only through the Shared drive panel, each a `drive.uploaded` or `drive.downloaded` event
+    with the path, the size and the SHA-256. `FILE_TRANSFER_MAX_MB` caps a file.
+- The drive's files lie unencrypted on the `desktop_drive` volume while their desktop is open. Its folder is deleted
+  when the desktop ends, and every leftover folder at start-up.
 
 ### Dashboard
 

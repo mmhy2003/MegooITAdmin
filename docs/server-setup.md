@@ -137,14 +137,63 @@ sudo firewall-cmd --reload
 
 In a cloud security group: one inbound rule for TCP 22 from `<addr>/32`, and no other rule for port 22.
 
-## Remote Desktop (Windows, Phase 2)
+## Windows servers
 
-Windows servers connect from Phase 2. To limit Remote Desktop to the platform's address, run this in an elevated
-PowerShell:
+A Windows server's desktop opens in the browser over RDP, through `guacd`. The platform signs in with a desktop
+account's password, always with Network Level Authentication (NLA): a server without NLA fails with "desktop
+error", and there is no weaker fallback. Run these in an elevated PowerShell on the server.
 
-```powershell
-Set-NetFirewallRule -DisplayGroup "Remote Desktop" -RemoteAddress <addr>
-```
+1. Enable Remote Desktop with NLA:
+
+   ```powershell
+   Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0
+   Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name UserAuthentication -Value 1
+   Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+   ```
+
+2. Allow TCP 3389 only from the platform's address (before you do, keep a way back in, such as a console from your
+   provider):
+
+   ```powershell
+   Set-NetFirewallRule -DisplayGroup "Remote Desktop" -RemoteAddress <addr>
+   ```
+
+   In a cloud security group: one inbound rule for TCP 3389 from `<addr>/32`, and no other rule for port 3389.
+
+3. Register the server with the OS Windows and port 3389, then pin its certificate. The certificate dialog fetches
+   the RDP certificate and shows its SHA-256 fingerprint, and the PowerShell line to read it on the server:
+
+   ```powershell
+   $t = (Get-CimInstance -Namespace root\cimv2\TerminalServices -ClassName Win32_TSGeneralSetting -Filter "TerminalName='RDP-Tcp'").SSLCertificateSHA1Hash; ((Get-Item "Cert:\LocalMachine\Remote Desktop\$t").GetCertHash('SHA256') | ForEach-Object { $_.ToString('X2') }) -join ':'
+   ```
+
+   Compare the two, then pin. Before every desktop the platform reads the certificate again and compares it with
+   the pin, and `guacd` refuses any other certificate too.
+
+4. Add a desktop account on the server page (Desktop accounts → Add account): a user name, a domain for a domain
+   account, and its password. Use a dedicated local or domain user that is allowed to sign in through Remote
+   Desktop (the Remote Desktop Users group), not an administrator's own account.
+
+Windows renews its self-signed RDP certificate about every 6 months. The new certificate no longer matches the
+pin: the server's desktops are blocked, and `server.host_key_mismatch` is in the audit log, until the Owner or the
+group's Admin compares the new fingerprint with the PowerShell line and accepts it, or keeps the pinned one.
+
+Known gap: NLA against a real Windows server, the shared drive inside Windows and the clipboard over RDP are tested
+only against the fake desktop. Check them on a real Windows server before relying on them.
+
+## VNC on Linux
+
+A Linux server can offer its desktop over VNC. Run a VNC server (for example x11vnc or TigerVNC) that:
+
+- listens only on a private address the platform reaches, never on a public one, and accepts only the platform's
+  address in the firewall;
+- asks for a password. Add it on the server page as a desktop account, with the user name only when the VNC
+  server asks for one.
+
+Then set the server's VNC port (Edit → VNC port, 5900 usually). An empty VNC port means no desktop over VNC.
+
+VNC is not encrypted and the platform cannot verify the server: anyone on the path between `guacd` and the server
+can read the screen and the password. Use it only on a network you trust.
 
 ## What the collector runs
 
