@@ -1,4 +1,4 @@
-"""The terminal sessions as the Audit page reads them: the list, newest first and filtered, one session, and the
+"""The remote sessions as the Audit page reads them: the list, newest first and filtered, one session, and the
 facts of one for the events of replaying and ending it. Each answer says what became of its recording."""
 
 from datetime import datetime, timedelta
@@ -36,6 +36,7 @@ def _out(row: RemoteSession, user_name: str, group_name: str | None, days: int |
         until = (row.ended_at + timedelta(days=days if days is not None else DEFAULT_DAYS)).date()
     return RemoteSessionOut(
         id=row.id,
+        protocol=row.protocol,
         user_id=row.user_id,
         user_name=user_name,
         server_id=row.server_id,
@@ -70,18 +71,23 @@ async def list_sessions(
     db: AsyncSession,
     *,
     state: Literal["live", "ended"] | None,
+    type: Literal["terminal", "desktop"] | None,
     person: UUID | None,
     server: str | None,
     since: datetime | None,
     page: int,
 ) -> RemoteSessionList:
     """One page of the sessions, newest first, with the people and the server names of every session for the
-    filters."""
+    filters. A terminal is an ssh session, a desktop an rdp or vnc one."""
     query = _query()
     if state == "live":
         query = query.where(RemoteSession.ended_at.is_(None))
     elif state == "ended":
         query = query.where(RemoteSession.ended_at.is_not(None))
+    if type == "terminal":
+        query = query.where(RemoteSession.protocol == "ssh")
+    elif type == "desktop":
+        query = query.where(RemoteSession.protocol.in_(("rdp", "vnc")))
     if person is not None:
         query = query.where(RemoteSession.user_id == person)
     if server is not None:

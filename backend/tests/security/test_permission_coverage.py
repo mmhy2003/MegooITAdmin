@@ -165,3 +165,8 @@ def test_the_drive_routes_need_connect_desktop():
     assert sorted(drive) == [f"{session}/drive", f"{session}/drive/content"]
     for path in drive:
         assert requirements[path] == "connect_rdp", path
+
+
+def test_the_second_factor_route_needs_connect_ssh_or_connect_desktop():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    assert requirements.get("/api/server-groups/{group_id}/second-factor") == "connect_ssh|connect_rdp"

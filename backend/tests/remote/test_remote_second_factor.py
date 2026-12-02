@@ -26,11 +26,11 @@ def wrong_code_for(secret: str, at) -> str:
 
 
 @asynccontextmanager
-async def operator(api, clock, *groups, connect_ssh: bool = True):
+async def operator(api, clock, *groups, connect_ssh: bool = True, connect_rdp: bool = True):
     """A signed-in browser of an Operator in each group, the account and its plain TOTP secret."""
     user, secret = await make_user(email=EMAIL, name="ola", platform_role=None)
     for group in groups:
-        await add_grant(user.id, group.id, "operator", connect_ssh=connect_ssh)
+        await add_grant(user.id, group.id, "operator", connect_ssh=connect_ssh, connect_rdp=connect_rdp)
     async with other_client(api) as client:
         await sign_in(client, clock, secret, email=EMAIL)
         yield user, secret, client
@@ -179,13 +179,27 @@ async def test_a_code_for_one_group_does_not_cover_another(api, clock):
     assert (await fresh_until(row.auth_session_id, staging.id)) is None
 
 
-async def test_without_connect_ssh_the_answer_is_403(api, clock):
+async def test_connect_desktop_alone_gives_the_code(api, clock):
     group = await make_group("production")
     async with operator(api, clock, group, connect_ssh=False) as (_, secret, client):
         response = await client.post(url(group.id), json={"code": code_for(secret, clock.now)})
 
+    assert response.status_code == 200, response.text
+    assert len(await verifications()) == 1
+
+
+async def test_without_connect_ssh_or_connect_desktop_the_answer_is_403(api, clock):
+    group = await make_group("production")
+    async with operator(api, clock, group, connect_ssh=False, connect_rdp=False) as (user, secret, client):
+        response = await client.post(url(group.id), json={"code": code_for(secret, clock.now)})
+
     assert (response.status_code, response.json()) == (403, {"detail": "forbidden"})
     assert await verifications() == []
+    [denied] = await events("access.denied")
+    assert (denied.actor_id, denied.result_detail) == (
+        str(user.id),
+        {"required": "connect_ssh|connect_rdp", "route": "POST /api/server-groups/{group_id}/second-factor"},
+    )
 
 
 async def test_a_group_the_person_does_not_see_is_404(api, clock):

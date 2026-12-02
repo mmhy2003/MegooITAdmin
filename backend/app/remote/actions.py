@@ -1,4 +1,4 @@
-"""The audit action names of terminal sessions, of their recordings, of their file actions, of a desktop's clipboard
+"""The audit action names of remote sessions, of their recordings, of their file actions, of a desktop's clipboard
 and shared drive, and of a group's remote access policy."""
 
 REMOTE_SESSION_OPENED = "remote_session.opened"
@@ -36,6 +36,9 @@ SFTP_RENAMED = "sftp.renamed"
 SFTP_DELETED = "sftp.deleted"
 
 FILE_ACTIONS = frozenset({SFTP_UPLOADED, SFTP_DOWNLOADED, SFTP_EDITED, SFTP_RENAMED, SFTP_DELETED})
+
+# The events a session's Audit page lists as its actions: a terminal's files, a desktop's drive and clipboard.
+SESSION_ACTIONS_LISTED = FILE_ACTIONS | DRIVE_ACTIONS | {REMOTE_SESSION_CLIPBOARD}
 
 SERVER_GROUP_SESSION_POLICY_CHANGED = "server_group.session_policy_changed"
 

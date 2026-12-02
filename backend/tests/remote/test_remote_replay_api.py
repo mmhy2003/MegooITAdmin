@@ -8,6 +8,7 @@ from conftest import owner_session
 from remote_helpers import a_source
 from sqlalchemy import func, text, update
 
+from app.desktop import guac
 from app.remote import sessions
 from app.remote.actions import REMOTE_SESSION_RECORDING_PLAYED
 from app.remote.models import RemoteSession
@@ -139,3 +140,42 @@ async def test_an_admin_gets_403_and_an_unknown_id_404(api, clock):
     async with signed_in(api, clock, "owner@example.com", "owner") as (_, as_owner):
         answer = await as_owner.get(_url(uuid4()))
         assert (answer.status_code, answer.json()) == (404, {"detail": "not_found"})
+
+
+async def test_a_desktop_replays_as_a_guacamole_dump_ending_with_the_marker(api, clock):
+    group = await make_group("staging")
+    server = await make_server(group.id, "win-1", os="windows", port=3389)
+    instructions = (b"4.size,1.0,4.1280,3.720;", b"4.sync,3.100;")
+    pointer = b"5.mouse,2.10,2.20,1.0;"
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        opened = await sessions.open_session(
+            server, owner, account="desk", reason=None, source=a_source(), protocol="rdp", port=3389
+        )
+        recorder = Recorder(opened.id, opened.key, max_bytes=1_000_000, cols=1280, rows=720, now=lambda: 100.0)
+        await recorder.output(instructions[0])
+        await recorder.flush()
+        await recorder.input(pointer)
+        await recorder.output(instructions[1])
+        stored = await recorder.finish()
+        await sessions.close_session(
+            opened, end_reason="closed", exit_status=None, actor=SYSTEM, source=None, recording_bytes=stored
+        )
+        answer = await client.get(_url(opened.id))
+    assert answer.status_code == 200, answer.text
+    assert answer.headers["content-type"] == "application/octet-stream"
+    assert answer.headers["x-recording-format"] == "guacamole"
+    assert answer.headers["cache-control"] == "no-store"
+    assert answer.content == instructions[0] + pointer + instructions[1] + guac.MARKER
+    [event] = await events(REMOTE_SESSION_RECORDING_PLAYED)
+    assert event.result_detail == {"user_id": str(owner.id), "user_name": "owner", "protocol": "rdp"}
+
+
+async def test_a_terminal_replay_has_no_format_header(api, clock):
+    group = await make_group("staging")
+    server = await make_server(group.id, "web-1")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        opened = await _recorded(server, owner)
+        answer = await client.get(_url(opened.id))
+    assert answer.status_code == 200, answer.text
+    assert "x-recording-format" not in answer.headers
+    assert answer.content.startswith(MAGIC)

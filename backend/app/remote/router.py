@@ -1,5 +1,5 @@
 """The routes of remote access: the Owner sets each group's policy, a person reads what a server's terminal needs, and
-gives a group's second factor, an Owner or an Auditor lists the terminal sessions, their file actions, and replays their
+gives a group's second factor, an Owner or an Auditor lists the remote sessions, their file actions, and replays their
 recordings, and an Owner ends a live one."""
 
 import asyncio
@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 
-from app.access.deps import require_grant, require_owner, require_owner_or_auditor
+from app.access.deps import require_any_grant, require_grant, require_owner, require_owner_or_auditor
 from app.access.permissions import Permission
 from app.audit import AuditEvent, Result, Target, audited, changes, record, record_alone, source_of
 from app.auth import actions as auth_actions
@@ -116,14 +116,14 @@ async def set_session_policy(
     "/server-groups/{group_id}/second-factor",
     response_model=SecondFactorOut,
     dependencies=[
-        Depends(require_grant(Permission.CONNECT_SSH)),
+        Depends(require_any_grant(Permission.CONNECT_SSH, Permission.CONNECT_RDP)),
         audited(auth_actions.MFA_USED, auth_actions.MFA_FAILED),
     ],
 )
 async def give_second_factor(
     group_id: UUID, body: SecondFactorIn, request: Request, db: DbSession, session: CurrentSession, user: CurrentUser
 ) -> SecondFactorOut | JSONResponse:
-    """A current authenticator code opens the group's terminals to this browser for 10 minutes. A wrong code counts
+    """A current authenticator code opens the group's terminals and desktops to this browser for 10 minutes. A wrong code counts
     towards the account's lock: 401 wrong_code, locked or undecryptable."""
     result = await verification.verify_code(db, request, user, session.id, group_id, body.code)
     if isinstance(result, Refusal):
@@ -135,18 +135,22 @@ async def give_second_factor(
 async def list_remote_sessions(
     db: DbSession,
     state: Literal["live", "ended"] | None = None,
+    type: Literal["terminal", "desktop"] | None = None,
     person: UUID | None = None,
     server: str | None = Query(None, max_length=200),
     since: datetime | None = None,
     page: int = Query(1, ge=1),
 ) -> RemoteSessionList:
-    """The terminal sessions, newest first, 50 a page, of everyone on every server. Not audited: it only reads."""
-    return await history.list_sessions(db, state=state, person=person, server=server, since=since, page=page)
+    """The remote sessions, newest first, 50 a page, of everyone on every server: terminals or desktops alone with
+    `type`. Not audited: it only reads."""
+    return await history.list_sessions(
+        db, state=state, type=type, person=person, server=server, since=since, page=page
+    )
 
 
 @router.get("/remote-sessions/{session_id}", dependencies=[Depends(require_owner_or_auditor)])
 async def read_remote_session(session_id: UUID, db: DbSession) -> RemoteSessionOut:
-    """One terminal session, with its recording's state, size and last day. Not audited: it only reads."""
+    """One remote session, with its recording's state, size and last day. Not audited: it only reads."""
     found = await history.one_session(db, session_id)
     if found is None:
         raise HTTPException(404, "not_found")
@@ -185,13 +189,15 @@ def _file_action(event: AuditEvent) -> FileActionOut:
         replaced=detail.get("replaced"),
         before=detail.get("before"),
         link_target=detail.get("link_target"),
+        direction=detail.get("direction"),
     )
 
 
 @router.get("/remote-sessions/{session_id}/recording", dependencies=[Depends(require_owner_or_auditor)])
 async def replay_recording(session_id: UUID, request: Request, db: DbSession, user: CurrentUser) -> StreamingResponse:
     """The ended session's recording as one stream, decrypted piece by piece, never cached and never offered as a
-    download. A GET changes no state, so it records remote_session.recording_played with record_alone before the
+    download: a terminal's in the recording format, a desktop's as a Guacamole dump marked X-Recording-Format:
+    guacamole. A GET changes no state, so it records remote_session.recording_played with record_alone before the
     stream starts and declares no audited(). A live session: 409 still_live; a deleted recording: 410
     recording_deleted; none was made: 410 not_recorded; a key that no longer unwraps: 409 undecryptable."""
     found = await history.facts_of(db, session_id)
@@ -216,8 +222,14 @@ async def replay_recording(session_id: UUID, request: Request, db: DbSession, us
             source=source_of(request, auth_method="password", mfa=True),
         )
     )
+    if row.protocol == "ssh":
+        return StreamingResponse(
+            recording.stream(row.id, key), media_type="application/octet-stream", headers={"Cache-Control": "no-store"}
+        )
     return StreamingResponse(
-        recording.stream(row.id, key), media_type="application/octet-stream", headers={"Cache-Control": "no-store"}
+        recording.guac_stream(row.id, key),
+        media_type="application/octet-stream",
+        headers={"Cache-Control": "no-store", "X-Recording-Format": "guacamole"},
     )
 
 

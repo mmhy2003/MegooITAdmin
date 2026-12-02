@@ -1,5 +1,5 @@
 """The route dependencies that say who may call a route: require_owner, require_owner_or_auditor, require_grant,
-require_group_visible and require_group_admin.
+require_any_grant, require_group_visible and require_group_admin.
 
 Each refusal is recorded as access.denied in a transaction of its own, then raised, so the request's rollback
 keeps the event. Each guard carries an `access_requirement` attribute, read by tests/security/routes.py."""
@@ -105,17 +105,24 @@ GroupOf = Callable[..., Awaitable[UUID]]
 def require_grant(permission: Permission, *, group: GroupOf = group_from_path):
     """A dependency: the person must see the request's group (else 404) and hold `permission` in it (else 403).
     `group` is a dependency that returns the group of the request's target; by default the path's group_id."""
+    return require_any_grant(permission, group=group)
+
+
+def require_any_grant(*permissions: Permission, group: GroupOf = group_from_path):
+    """A dependency: the person must see the request's group (else 404) and hold one of `permissions` in it (else
+    403). Its requirement names them joined by "|"."""
+    required = "|".join(permission.value for permission in permissions)
 
     async def grant_guard(
         request: Request, user: CurrentUser, access: CurrentAccess, group_id: Annotated[UUID, Depends(group)]
     ) -> Access:
         if not access.sees(group_id):
-            await deny(request, user, required=permission.value, status=404, detail=NOT_FOUND, group_id=group_id)
-        if not access.allows(permission, group_id):
-            await deny(request, user, required=permission.value, status=403, detail=FORBIDDEN, group_id=group_id)
+            await deny(request, user, required=required, status=404, detail=NOT_FOUND, group_id=group_id)
+        if not any(access.allows(permission, group_id) for permission in permissions):
+            await deny(request, user, required=required, status=403, detail=FORBIDDEN, group_id=group_id)
         return access
 
-    grant_guard.access_requirement = permission.value
+    grant_guard.access_requirement = required
     return grant_guard
 
 
