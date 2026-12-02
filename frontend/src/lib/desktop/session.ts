@@ -236,18 +236,8 @@ export class DesktopSession {
     this.#socket?.close();
     this.#socket = null;
     this.#finishStart({ ok: false, detail: "disconnected" });
-    if (this.#resizeTimer !== null) clearTimeout(this.#resizeTimer);
-    this.#resizeTimer = null;
-    if (this.#keyboard !== null) {
-      this.#keyboard.onkeydown = null;
-      this.#keyboard.onkeyup = null;
-    }
-    this.#keyboard = null;
-    this.#client?.disconnect();
-    this.#client = null;
-    this.#tunnel.disconnect();
+    this.#stop();
     this.#host = null;
-    this.#pending = [];
   }
 
   #ensureHost(): HTMLDivElement {
@@ -266,11 +256,26 @@ export class DesktopSession {
     return this.#host?.parentElement != null;
   }
 
+  /**
+   * Make the client. When the library or the client cannot be made (a chunk gone after a redeploy), the desktop fails
+   * and its socket closes, so the backend ends the session.
+   */
   async #create(): Promise<void> {
     this.#creating = true;
-    const [Guacamole, client] = await Promise.all([loadGuacamole(), this.#createGuacClient(this.#tunnel)]);
+    let Guacamole: GuacamoleModule;
+    let client: GuacClientLike;
+    try {
+      [Guacamole, client] = await Promise.all([loadGuacamole(), this.#createGuacClient(this.#tunnel)]);
+    } catch {
+      this.#creating = false;
+      if (this.#disposed) return;
+      this.#pending = [];
+      if (this.#snapshot.state === "connected") this.#update({ state: "failed", detail: "client_failed" });
+      this.#socket?.close();
+      return;
+    }
     this.#creating = false;
-    if (this.#disposed) {
+    if (this.#disposed || this.#snapshot.state !== "connected") {
       client.disconnect();
       return;
     }
@@ -359,6 +364,7 @@ export class DesktopSession {
         this.#update({ watchers: m.count });
         return;
       case "ended":
+        this.#stop();
         this.#update({ state: "ended", detail: m.reason, durationSeconds: m.duration_seconds, endNote: m.note });
         return;
     }
@@ -367,7 +373,7 @@ export class DesktopSession {
   #closed(code: number): void {
     this.#socket = null;
     if (this.#disposed) return;
-    this.#tunnel.disconnect();
+    this.#stop();
     const state = this.#snapshot.state;
     if (state === "connecting") {
       const detail = code === NOT_SIGNED_IN_CLOSE ? "signed_out" : "unreachable";
@@ -376,6 +382,26 @@ export class DesktopSession {
     } else if (state === "connected") {
       this.#update({ state: "ended", detail: code === NOT_SIGNED_IN_CLOSE ? "signed_out" : "disconnected" });
     }
+  }
+
+  /**
+   * The desktop is over: keys still held are released, then pointer and keys stop and the client closes. Its display
+   * keeps the last screen.
+   */
+  #stop(): void {
+    if (this.#resizeTimer !== null) clearTimeout(this.#resizeTimer);
+    this.#resizeTimer = null;
+    const keyboard = this.#keyboard;
+    if (keyboard !== null) {
+      keyboard.reset();
+      keyboard.onkeydown = null;
+      keyboard.onkeyup = null;
+    }
+    this.#keyboard = null;
+    this.#tunnel.disconnect();
+    this.#client?.disconnect();
+    this.#client = null;
+    this.#pending = [];
   }
 
   /** The person used the pointer or the keyboard. */

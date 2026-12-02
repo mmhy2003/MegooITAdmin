@@ -157,6 +157,39 @@ describe("DesktopSession.start", () => {
   });
 });
 
+describe("DesktopSession client", () => {
+  it("fails and closes the socket when the client cannot be made", async () => {
+    session = new DesktopSession("d1", INFO, {
+      createGuacClient: () => Promise.reject(new Error("chunk failed to load")),
+      onChange,
+      location: LOCATION,
+      now: () => clock,
+    });
+    const started = session.start(SIZE);
+    const ws = socket();
+    ws.open();
+    ws.receive({ type: "accepted" });
+    await started;
+    ws.receive(opened());
+    ws.receiveBinary(frame(["sync", "1"]));
+    await settle();
+    expect(session.snapshot()).toMatchObject({ state: "failed", detail: "client_failed" });
+    expect(ws.closedByClient).toBe(true);
+  });
+
+  it("disconnects a client made after the desktop ended", async () => {
+    const s = make();
+    const started = s.start(SIZE);
+    socket().open();
+    socket().receive({ type: "accepted" });
+    await started;
+    socket().receive(opened());
+    socket().receive({ type: "ended", reason: "terminated", duration_seconds: 1, note: null });
+    await settle();
+    expect(clients[0].disconnected).toBe(true);
+  });
+});
+
 describe("DesktopSession instructions", () => {
   it("gives the client's tunnel every instruction in order, also those that came before the client", async () => {
     const s = make();
@@ -211,6 +244,32 @@ describe("DesktopSession states", () => {
     const second = await connected();
     second.ws.drop(4401);
     expect(second.s.snapshot()).toMatchObject({ state: "ended", detail: "signed_out" });
+  });
+
+  it("releases held keys and stops the pointer and keys once ended, keeping the display", async () => {
+    const { s, ws, client, el } = await connected();
+    s.focus();
+    const target = el.firstElementChild as HTMLElement;
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+    ws.receive({ type: "ended", reason: "idle", duration_seconds: 900, note: null });
+    expect(client.keys).toEqual([
+      [1, 0xff0d],
+      [0, 0xff0d],
+    ]);
+    expect(client.disconnected).toBe(true);
+    expect(el.contains(client.display.element)).toBe(true);
+    const seen = client.mouse.length;
+    client.display.element.dispatchEvent(new MouseEvent("mousemove", { clientX: 7, clientY: 8, bubbles: true }));
+    target.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab", keyCode: 9, bubbles: true }));
+    s.sendCtrlAltDel();
+    expect(client.mouse).toHaveLength(seen);
+    expect(client.keys).toHaveLength(2);
+  });
+
+  it("stops the client when the socket drops", async () => {
+    const { ws, client } = await connected();
+    ws.drop(1006);
+    expect(client.disconnected).toBe(true);
   });
 
   it("keeps an ended state when the socket closes after it", async () => {

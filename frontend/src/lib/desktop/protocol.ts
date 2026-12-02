@@ -29,7 +29,9 @@ export type DesktopFailedDetail =
   | "host_key_changed"
   | "guacd_unavailable"
   | "desktop_error"
-  | "undecryptable";
+  | "undecryptable"
+  /** Not the backend's: the page could not load guacamole-common-js or make the client. */
+  | "client_failed";
 export type DesktopEndReason =
   | "disconnected"
   | "idle"
@@ -159,6 +161,7 @@ export const DESKTOP_FAILED_TEXTS: Record<DesktopFailedDetail, string> = {
   guacd_unavailable: "The desktop service (guacd) is not running.",
   desktop_error: "The desktop connection failed.",
   undecryptable: "The account's password cannot be read any more. An Admin must set it again.",
+  client_failed: "This page could not show the desktop. Reload the page and connect again.",
 };
 
 export const DESKTOP_ENDED_TEXTS: Record<DesktopEndReason, string> = {

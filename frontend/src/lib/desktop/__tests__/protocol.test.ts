@@ -34,6 +34,7 @@ const FAILED = [
   "guacd_unavailable",
   "desktop_error",
   "undecryptable",
+  "client_failed",
 ];
 const ENDED = [
   "disconnected",
@@ -159,6 +160,9 @@ describe("texts", () => {
     expect(desktopFailedText("guacd_unavailable")).toBe("The desktop service (guacd) is not running.");
     expect(desktopFailedText("undecryptable")).toBe(
       "The account's password cannot be read any more. An Admin must set it again.",
+    );
+    expect(desktopFailedText("client_failed")).toBe(
+      "This page could not show the desktop. Reload the page and connect again.",
     );
     expect(desktopEndedText("server_closed")).toBe(
       "The desktop was closed on the server, or you signed out of Windows.",
