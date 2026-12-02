@@ -72,18 +72,32 @@ async def kept_alive(connection: GuacdConnection) -> AsyncIterator[None]:
             if instruction.opcode == "sync":
                 await connection.write(encode("sync", instruction.args[0]))
 
-    async def ping() -> None:
-        while True:
-            await connection.write(encode("nop"))
-            await asyncio.sleep(2)
-
-    tasks = [asyncio.create_task(answer()), asyncio.create_task(ping())]
+    tasks = [asyncio.create_task(answer()), asyncio.create_task(ping(connection))]
     try:
         yield
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def ping(connection: GuacdConnection) -> None:
+    while True:
+        await connection.write(encode("nop"))
+        await asyncio.sleep(2)
+
+
+@asynccontextmanager
+async def pinged(connection: GuacdConnection) -> AsyncIterator[None]:
+    """While the block runs, the connection sends a nop every 2 seconds and reads nothing. A joining user gets the
+    screen only between two frames, which a busy screen can hold back past the 15 seconds after which guacd drops a
+    user that sent nothing."""
+    task = asyncio.create_task(ping(connection))
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def first_frame(connection: GuacdConnection) -> Instruction:
@@ -176,10 +190,11 @@ async def test_a_read_only_join_receives_the_drawing(fake_desktop: FakeDesktop):
             try:
                 assert watcher.connection_id == connection.connection_id
                 # An error or a disconnect carries guacd's status and message, which the failure shows.
-                drawing = await first_of(watcher, DRAWING)
-                assert drawing.opcode in DRAWING, drawing
-                sync = await first_of(watcher, {"sync"})
-                assert sync.opcode == "sync", sync
+                async with pinged(watcher):
+                    drawing = await first_of(watcher, DRAWING)
+                    assert drawing.opcode in DRAWING, drawing
+                    sync = await first_of(watcher, {"sync"})
+                    assert sync.opcode == "sync", sync
             finally:
                 await watcher.close()
     finally:
