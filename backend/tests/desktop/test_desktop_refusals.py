@@ -435,6 +435,9 @@ async def test_a_password_sealed_for_another_account_fails_undecryptable(api, cl
 
 
 async def test_a_vnc_port_answering_garbage_fails_desktop_error(api, clock, socket_base, fake_desktop):
+    """guacd draws the blank screen of the ServerInit on one thread and reads the garbage on another, so which comes
+    first is a race: either the attempt fails desktop_error without a row, or the desktop opens and ends at once,
+    connection_lost, with its row closed."""
     group = await make_group("staging")
     host = gateway_of(fake_desktop.container)
     async with garbage_server(host) as port:
@@ -443,8 +446,22 @@ async def test_a_vnc_port_answering_garbage_fails_desktop_error(api, clock, sock
         async with signed_in(api, clock, OWNER, "owner") as (_, browser):
             account_id = await add_account(browser, server.id, password="vnc-pass")
             async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
-                await assert_failed(ws, server.id, account_id, "desktop_error")
-    await assert_attempt(server, "desktop_error", account=LABELS["vnc"], protocol="vnc", port=port)
+                assert await open_desktop(ws, server.id, account_id) == {"type": "accepted"}
+                first = await next_text(ws, timeout=40)
+                if first["type"] == "opened":
+                    ended = await next_text(ws, timeout=40)
+                    assert (ended["type"], ended["reason"]) == ("ended", "connection_lost")
+                else:
+                    assert first == {"type": "failed", "detail": "desktop_error"}
+                assert await close_code(ws) == 1000
+    if first["type"] == "failed":
+        await assert_attempt(server, "desktop_error", account=LABELS["vnc"], protocol="vnc", port=port)
+        return
+    (row,) = await session_rows()
+    assert (row.server_id, row.protocol, row.end_reason) == (server.id, "vnc", "connection_lost")
+    (closed,) = await events("remote_session.closed")
+    assert closed.result_detail["reason"] == "connection_lost"
+    assert await events("access.denied") == []
 
 
 # An audit event that cannot be recorded.

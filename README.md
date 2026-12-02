@@ -186,8 +186,9 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   `desktop`, an internal network it shares only with the backend, because it takes passwords without
   authentication. The backend talks to it without TLS. While it is down a desktop fails with "guacd unavailable",
   and the rest of the app works.
-- Settings in `.env`: `GUACD_HOST` (`guacd`) and `GUACD_PORT` (4822) name the daemon, `DESKTOP_RECORDING_MAX_MB`
-  (1024) caps the recording of one desktop (the session ends when it passes it), and `DESKTOP_DRIVE_DIR`
+- `DESKTOP_RECORDING_MAX_MB` (1024) in `.env` caps the recording of one desktop: the session ends when it passes
+  it. `docker-compose.yml` fixes the other three settings in the backend's environment, and `.env` does not change
+  them: `GUACD_HOST` (`guacd`) and `GUACD_PORT` (4822) name the daemon, and `DESKTOP_DRIVE_DIR`
   (`/var/lib/megooitadmin/drive`) is where the `desktop_drive` volume is mounted.
 - The Owner or the group's Admin adds up to 8 desktop accounts on the server page (Desktop accounts). Desktops are
   off while the list is empty. A password is written once and never shown again. Until the vault exists, passwords
