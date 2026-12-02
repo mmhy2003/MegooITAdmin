@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,8 +6,15 @@ import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-we
 import { stubGuacFactory, type StubGuacClient } from "@/__tests__/helpers/stub-guacamole";
 import { DesktopPane } from "@/components/desktop/desktop-pane";
 import { TerminalProvider, useTerminals, useTerminalStore } from "@/components/terminal/terminal-provider";
+import { CLIPBOARD_MAX } from "@/lib/desktop/clipboard";
+import { listDrive } from "@/lib/desktop/drive";
 import type { DesktopInfo } from "@/lib/desktop/session";
 import type { TerminalStore } from "@/lib/terminal/store";
+
+vi.mock("@/lib/desktop/drive", async (orig) => ({
+  ...(await orig<typeof import("@/lib/desktop/drive")>()),
+  listDrive: vi.fn(),
+}));
 
 const INFO: DesktopInfo = {
   serverId: "s-1",
@@ -62,7 +69,11 @@ function begin(info: DesktopInfo = INFO): Promise<unknown> {
 }
 
 /** Open the desktop, accepted and opened by the socket, with its client made. */
-async function connect(info: DesktopInfo = INFO, idleSeconds = 900): Promise<FakeWebSocket> {
+async function connect(
+  info: DesktopInfo = INFO,
+  idleSeconds = 900,
+  allows = { clipboard: true, drive: true },
+): Promise<FakeWebSocket> {
   const result = begin(info);
   const ws = lastSocket();
   await act(async () => {
@@ -74,8 +85,7 @@ async function connect(info: DesktopInfo = INFO, idleSeconds = 900): Promise<Fak
       session_id: "r-1",
       protocol: info.protocol,
       idle_seconds: idleSeconds,
-      clipboard: true,
-      drive: true,
+      ...allows,
     });
   });
   await act(async () => {
@@ -84,8 +94,28 @@ async function connect(info: DesktopInfo = INFO, idleSeconds = 900): Promise<Fak
   return ws;
 }
 
+/** A paste of `text` into the element. */
+function paste(el: HTMLElement, text: string): void {
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { getData: () => text } });
+  fireEvent(el, event);
+}
+
+/** A browser clipboard whose permissions are `state`. */
+function stubBrowserClipboard(state: PermissionState) {
+  const clipboard = { readText: vi.fn(async () => ""), writeText: vi.fn(async () => undefined) };
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    clipboard,
+    permissions: { query: vi.fn(async () => ({ state })) },
+  });
+  return clipboard;
+}
+
 beforeEach(() => {
   installFakeWebSocket();
+  vi.mocked(listDrive).mockReset();
+  vi.mocked(listDrive).mockReturnValue(new Promise(() => {}));
 });
 
 afterEach(() => {
@@ -111,8 +141,8 @@ describe("DesktopPane", () => {
     expect(within(bar).getByText("RDP")).toBeInTheDocument();
     expect(within(bar).getByText("Recorded")).toBeInTheDocument();
     expect(within(bar).getByText("Idle 15:00")).toBeInTheDocument();
-    expect(within(bar).getByRole("button", { name: "Clipboard" })).toBeDisabled();
-    expect(within(bar).getByRole("button", { name: "Shared drive" })).toBeDisabled();
+    expect(within(bar).getByRole("button", { name: "Clipboard" })).toHaveAttribute("aria-pressed", "false");
+    expect(within(bar).getByRole("button", { name: "Shared drive" })).toHaveAttribute("aria-pressed", "false");
     expect(screen.getByTestId("desktop").contains(clients[0].display.element)).toBe(true);
   });
 
@@ -233,5 +263,75 @@ describe("DesktopPane", () => {
     renderPane();
     await connect({ ...INFO, protocol: "vnc", accountLabel: "VNC password" });
     expect(within(screen.getByRole("region", { name: "Desktop" })).getByText("VNC")).toBeInTheDocument();
+  });
+
+  it("offers neither the clipboard nor the drive when the group allows neither", async () => {
+    renderPane();
+    await connect(INFO, 900, { clipboard: false, drive: false });
+    const bar = screen.getByRole("region", { name: "Desktop" });
+    expect(within(bar).queryByRole("button", { name: "Clipboard" })).not.toBeInTheDocument();
+    expect(within(bar).queryByRole("button", { name: "Shared drive" })).not.toBeInTheDocument();
+  });
+
+  it("opens and closes the clipboard box and the Shared drive panel from the toolbar", async () => {
+    const user = userEvent.setup();
+    renderPane();
+    await connect();
+    const bar = screen.getByRole("region", { name: "Desktop" });
+    await user.click(within(bar).getByRole("button", { name: "Clipboard" }));
+    expect(within(bar).getByRole("button", { name: "Clipboard" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("region", { name: "Clipboard" })).toBeInTheDocument();
+
+    await user.click(within(bar).getByRole("button", { name: "Shared drive" }));
+    expect(screen.getByRole("region", { name: "Shared drive" })).toBeInTheDocument();
+    expect(listDrive).toHaveBeenCalledWith("r-1", "/");
+
+    await user.click(within(bar).getByRole("button", { name: "Clipboard" }));
+    await user.click(within(bar).getByRole("button", { name: "Shared drive" }));
+    expect(screen.queryByRole("region", { name: "Clipboard" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Shared drive" })).not.toBeInTheDocument();
+  });
+
+  it("sends text pasted into the screen to the desktop's clipboard", async () => {
+    renderPane();
+    await connect();
+    paste(screen.getByTestId("desktop"), "pasted");
+    expect(clients[0].clipboardStreams.map((stream) => stream.text())).toEqual(["pasted"]);
+  });
+
+  it("opens the clipboard box to say a pasted text was too long", async () => {
+    renderPane();
+    await connect();
+    paste(screen.getByTestId("desktop"), "a".repeat(CLIPBOARD_MAX + 1));
+    expect(clients[0].clipboardStreams).toHaveLength(0);
+    expect(within(screen.getByRole("region", { name: "Clipboard" })).getByRole("alert")).toHaveTextContent(
+      "The pasted text is longer than 256 KiB, so it was not sent.",
+    );
+  });
+
+  it("sends nothing pasted when the group does not allow the clipboard", async () => {
+    renderPane();
+    await connect(INFO, 900, { clipboard: false, drive: false });
+    paste(screen.getByTestId("desktop"), "pasted");
+    expect(clients[0].clipboardStreams).toHaveLength(0);
+  });
+
+  it("writes what the desktop copies to the browser's clipboard when the browser allows it", async () => {
+    const clipboard = stubBrowserClipboard("granted");
+    renderPane();
+    await connect();
+    await act(async () => {});
+    act(() => clients[0].remoteClipboard("copied"));
+    await waitFor(() => expect(clipboard.writeText).toHaveBeenCalledWith("copied"));
+  });
+
+  it("leaves the browser's clipboard alone when the browser denies it", async () => {
+    const clipboard = stubBrowserClipboard("denied");
+    renderPane();
+    await connect();
+    await act(async () => {});
+    act(() => clients[0].remoteClipboard("copied"));
+    await act(async () => {});
+    expect(clipboard.writeText).not.toHaveBeenCalled();
   });
 });

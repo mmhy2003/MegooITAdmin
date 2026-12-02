@@ -1,5 +1,6 @@
 import type { Client, Display, Keyboard } from "guacamole-common-js";
 import { NOT_SIGNED_IN_CLOSE } from "@/lib/live-socket";
+import { uploadToDrive } from "@/lib/desktop/drive";
 import { loadGuacamole, type GuacamoleModule } from "@/lib/desktop/guacamole";
 import {
   desktopSocketUrl,
@@ -9,6 +10,7 @@ import {
 } from "@/lib/desktop/protocol";
 import { asTunnel, DesktopTunnel } from "@/lib/desktop/tunnel";
 import type { StartResult, TerminalState } from "@/lib/terminal/session";
+import { Transfers } from "@/lib/terminal/transfers";
 
 export type DesktopInfo = {
   serverId: string;
@@ -86,6 +88,8 @@ const CTRL_ALT_DEL = [0xffe3, 0xffe9, 0xffff];
 export class DesktopSession {
   readonly id: string;
   readonly info: DesktopInfo;
+  /** The uploads to the shared drive, kept here so they go on while the person moves between pages. */
+  readonly transfers: Transfers;
   readonly #createGuacClient: GuacClientFactory;
   readonly #onChange: () => void;
   readonly #location: Pick<Location, "protocol" | "host"> | undefined;
@@ -113,6 +117,7 @@ export class DesktopSession {
     this.#onChange = options.onChange;
     this.#location = options.location;
     this.#now = options.now ?? Date.now;
+    this.transfers = new Transfers(() => this.#snapshot.sessionId, () => this.touch(), uploadToDrive);
     this.#tunnel = new DesktopTunnel((bytes) => {
       if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(bytes);
     });

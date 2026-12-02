@@ -151,9 +151,14 @@ export function uploadFile(
   options: UploadOptions,
   makeXhr: () => XMLHttpRequest = () => new XMLHttpRequest(),
 ): Upload {
+  return putFile(`/api${base(sessionId)}/content${query(path)}&replace=${options.replace}`, file, options, makeXhr);
+}
+
+/** `file` as the raw body of a PUT to `url`, as `uploadFile` describes. */
+export function putFile(url: string, file: Blob, options: UploadOptions, makeXhr: () => XMLHttpRequest): Upload {
   const xhr = makeXhr();
   const promise = new Promise<Uploaded>((resolve, reject) => {
-    xhr.open("PUT", `/api${base(sessionId)}/content${query(path)}&replace=${options.replace}`);
+    xhr.open("PUT", url);
     xhr.withCredentials = true;
     xhr.upload.onprogress = (e) => options.onProgress?.(e.loaded, e.lengthComputable ? e.total : file.size);
     xhr.onload = () => {

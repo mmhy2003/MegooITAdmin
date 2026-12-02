@@ -3,6 +3,7 @@ import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-we
 import { stubGuacFactory, type StubGuacClient } from "@/__tests__/helpers/stub-guacamole";
 import { encodeInstruction, type DesktopProtocol } from "@/lib/desktop/protocol";
 import { DesktopSession, type DesktopInfo } from "@/lib/desktop/session";
+import { FakeXhr } from "@/lib/terminal/__tests__/fake-xhr";
 
 const INFO: DesktopInfo = {
   serverId: "s1",
@@ -405,5 +406,18 @@ describe("DesktopSession.dispose", () => {
     s.dispose();
     await settle();
     expect(clients[0].disconnected).toBe(true);
+  });
+});
+
+describe("DesktopSession transfers", () => {
+  it("uploads to the session's shared drive, and each upload counts as activity", async () => {
+    FakeXhr.reset();
+    vi.stubGlobal("XMLHttpRequest", FakeXhr);
+    const { s } = await connected();
+    clock += 5_000;
+    void s.transfers.upload(new File(["hi"], "a.txt"), "/", false);
+    expect(FakeXhr.made[0].url).toBe("/api/remote-sessions/r1/drive/content?path=%2Fa.txt&replace=false");
+    FakeXhr.made[0].progress(1, 2);
+    expect(s.snapshot().lastInputAt).toBe(clock);
   });
 });

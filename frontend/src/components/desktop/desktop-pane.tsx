@@ -1,9 +1,12 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { type ClipboardEvent, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ClipboardBox } from "@/components/desktop/clipboard-box";
+import { DrivePanel } from "@/components/desktop/drive-panel";
 import { useTerminalStore } from "@/components/terminal/terminal-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { canUseBrowserClipboard, ClipboardSync } from "@/lib/desktop/clipboard";
 import { desktopEndedText, desktopFailedText, desktopRefusedText } from "@/lib/desktop/protocol";
 import { DesktopSession, type DesktopSnapshot } from "@/lib/desktop/session";
 import { countdown, idleLeft } from "@/lib/terminal/policy";
@@ -22,7 +25,8 @@ function useNow(ticking: boolean): number {
 /**
  * One desktop of the Sessions page: the toolbar, whether an Owner watches, the remote screen and, once it is not
  * connected, what happened. The screen is attached while the pane is shown and detached, not disposed, when it goes;
- * the desktop follows the size of its element.
+ * the desktop follows the size of its element. When the group allows them, the toolbar opens the clipboard box and
+ * the Shared drive panel beside the screen, and the clipboard follows the browser's where the browser allows it.
  */
 export function DesktopPane({ snapshot }: { snapshot: DesktopSnapshot }) {
   const store = useTerminalStore();
@@ -30,10 +34,38 @@ export function DesktopPane({ snapshot }: { snapshot: DesktopSnapshot }) {
   const { id, info, state } = snapshot;
   const connected = state === "connected";
   const now = useNow(connected);
+  const [clipboardOpen, setClipboardOpen] = useState(false);
+  const [driveOpen, setDriveOpen] = useState(false);
+  const [pasteRefused, setPasteRefused] = useState(false);
   const desktop = () => {
     const session = store.session(id);
     return session instanceof DesktopSession ? session : undefined;
   };
+  const sync = useMemo(
+    () =>
+      new ClipboardSync(navigator.clipboard, (text) => {
+        const session = store.session(id);
+        if (session instanceof DesktopSession) session.sendClipboard(text);
+      }),
+    [store, id],
+  );
+  const clipboard = connected && snapshot.clipboard;
+
+  useEffect(() => {
+    if (!clipboard) return;
+    let live = true;
+    void canUseBrowserClipboard().then((allowed) => {
+      if (live) sync.setAllowed(allowed);
+    });
+    return () => {
+      live = false;
+      sync.setAllowed(false);
+    };
+  }, [sync, clipboard]);
+
+  useEffect(() => {
+    sync.remote(snapshot.remoteClipboard);
+  }, [sync, snapshot.remoteClipboard]);
 
   useEffect(() => {
     const session = store.session(id);
@@ -48,6 +80,14 @@ export function DesktopPane({ snapshot }: { snapshot: DesktopSnapshot }) {
       session.detach();
     };
   }, [store, id]);
+
+  function paste(e: ClipboardEvent) {
+    if (!clipboard) return;
+    const result = sync.paste(e.nativeEvent);
+    if (result === null) return;
+    setPasteRefused(result === "too_long");
+    if (result === "too_long") setClipboardOpen(true);
+  }
 
   const left =
     connected && snapshot.lastInputAt !== null && snapshot.idleSeconds !== null
@@ -77,13 +117,21 @@ export function DesktopPane({ snapshot }: { snapshot: DesktopSnapshot }) {
             <Button variant="outline" size="sm" onClick={() => desktop()?.sendCtrlAltDel()}>
               Ctrl+Alt+Del
             </Button>
-            {/* The clipboard box and the Shared drive panel come with their own step. */}
-            <Button variant="outline" size="sm" aria-pressed={false} disabled>
-              Clipboard
-            </Button>
-            <Button variant="outline" size="sm" aria-pressed={false} disabled>
-              Shared drive
-            </Button>
+            {snapshot.clipboard && (
+              <Button
+                variant="outline"
+                size="sm"
+                aria-pressed={clipboardOpen}
+                onClick={() => setClipboardOpen((o) => !o)}
+              >
+                Clipboard
+              </Button>
+            )}
+            {snapshot.drive && (
+              <Button variant="outline" size="sm" aria-pressed={driveOpen} onClick={() => setDriveOpen((o) => !o)}>
+                Shared drive
+              </Button>
+            )}
             <Button variant="outline" size="sm" onClick={() => desktop()?.disconnect()}>
               Disconnect
             </Button>
@@ -95,9 +143,13 @@ export function DesktopPane({ snapshot }: { snapshot: DesktopSnapshot }) {
           An Owner is watching this desktop.
         </p>
       )}
-      <div className="relative min-h-80 min-w-0 flex-1 overflow-hidden rounded-lg border bg-background">
-        <div ref={ref} data-testid="desktop" className="h-full w-full" />
-        <Overlay snapshot={snapshot} />
+      <div className="flex min-h-0 flex-1 flex-col gap-2 lg:flex-row">
+        <div className="relative min-h-80 min-w-0 flex-1 overflow-hidden rounded-lg border bg-background">
+          <div ref={ref} data-testid="desktop" className="h-full w-full" onPaste={paste} />
+          <Overlay snapshot={snapshot} />
+        </div>
+        {clipboard && clipboardOpen && <ClipboardBox snapshot={snapshot} pasteRefused={pasteRefused} />}
+        {connected && snapshot.drive && driveOpen && <DrivePanel snapshot={snapshot} />}
       </div>
     </div>
   );
