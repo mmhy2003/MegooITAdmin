@@ -129,12 +129,21 @@ describe("AccessForm", () => {
     });
   });
 
+  it("labels the desktop switch Connect desktop", async () => {
+    render(<Controlled groups={[GROUPS[0]]} />);
+    await chooseRole("staging", "Operator");
+
+    expect(screen.getByRole("checkbox", { name: "Connect desktop in staging" })).toBeChecked();
+    expect(screen.getByText("Connect desktop", { selector: "label" })).toBeInTheDocument();
+    expect(screen.queryByText(/Connect RDP/)).not.toBeInTheDocument();
+  });
+
   it("it says only the connect switches are checked for now", () => {
     render(<Controlled />);
 
     expect(
       screen.getByText(
-        "Only Connect SSH and Connect RDP are checked by the app for now. The other switches are saved for the features that come later.",
+        "Only Connect SSH and Connect desktop are checked by the app for now. The other switches are saved for the features that come later.",
       ),
     ).toBeInTheDocument();
   });
