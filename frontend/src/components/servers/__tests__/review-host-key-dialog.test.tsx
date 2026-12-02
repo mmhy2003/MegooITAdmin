@@ -1,9 +1,10 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatTime } from "@/components/profile/profile-page";
 import { ReviewHostKeyDialog } from "@/components/servers/review-host-key-dialog";
 import { ApiError, apiFetch } from "@/lib/api";
-import type { Server } from "@/lib/servers";
+import { fingerprintCommand, type Server } from "@/lib/servers";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
@@ -143,5 +144,38 @@ describe("ReviewHostKeyDialog", () => {
 
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(apiFetch).not.toHaveBeenCalled();
+  });
+
+  it("says certificate for a Windows server, with the pinned certificate's subject and expiry", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(REVIEWED);
+    const { user } = renderDialog({
+      ...CHANGED,
+      os: "windows",
+      host_key_type: "x509",
+      host_key_offered: { fingerprint: OFFERED_KEY, type: "x509", at: "2026-11-03T00:00:00Z" },
+      certificate: { subject: "CN=win-01", not_after: "2027-05-01T00:00:00Z" },
+    });
+
+    expect(screen.getByRole("heading", { name: "Review the certificate of web-01" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Connections to the server stay blocked until its certificate is reviewed."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("Pinned certificate").nextSibling).toHaveTextContent(PINNED_KEY);
+    expect(screen.getByText("Subject").nextSibling).toHaveTextContent("CN=win-01");
+    expect(screen.getByText("Expires").nextSibling).toHaveTextContent(formatTime("2027-05-01T00:00:00Z"));
+    expect(screen.getByText("Presented certificate").nextSibling).toHaveTextContent(OFFERED_KEY);
+    expect(screen.getByText("Compare it on the server, in PowerShell as an administrator:")).toBeInTheDocument();
+    expect(screen.getByText(fingerprintCommand("x509"))).toBeInTheDocument();
+    await user.type(screen.getByLabelText("Why you accept the new certificate"), "Renewed");
+    expect(screen.getByRole("button", { name: "Accept the new certificate" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: "Keep the pinned certificate" }));
+    expect(apiFetch).toHaveBeenCalledWith("/servers/s-1/host-key/keep", { method: "POST" });
+  });
+
+  it("shows no subject, expiry or PowerShell line for an SSH key", () => {
+    renderDialog();
+
+    expect(screen.queryByText("Subject")).not.toBeInTheDocument();
+    expect(screen.queryByText(/PowerShell/)).not.toBeInTheDocument();
   });
 });

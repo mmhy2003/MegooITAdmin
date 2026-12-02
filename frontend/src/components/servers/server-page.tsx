@@ -1,6 +1,6 @@
 "use client";
 
-import { Pencil, PlugZap, SquareTerminal, Trash2 } from "lucide-react";
+import { Monitor, Pencil, PlugZap, SquareTerminal, Trash2, TriangleAlertIcon } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -15,7 +15,9 @@ import { LoginsCard } from "@/components/servers/checks/logins-card";
 import { ServicesCard } from "@/components/servers/checks/services-card";
 import { TopProcessesCard } from "@/components/servers/checks/top-processes-card";
 import { UpdatesCard } from "@/components/servers/checks/updates-card";
+import { DesktopConnectDialog } from "@/components/desktop/desktop-connect-dialog";
 import { ConnectionResult } from "@/components/servers/connection-result";
+import { DesktopAccountsCard } from "@/components/servers/desktop-accounts-card";
 import { Field } from "@/components/servers/field";
 import { HostKeyDialog } from "@/components/servers/host-key-dialog";
 import { MonitoringBadge } from "@/components/servers/monitoring-badge";
@@ -68,12 +70,12 @@ const TAB_CLASSES = {
   other: "-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground",
 };
 
-/** The badge beside the OS badge for each host key state a Linux server has. */
+/** The badge beside the OS badge for each state of a server's host key, or of a Windows server's certificate. */
 const STATE_BADGES: Record<Exclude<HostKeyState, "none">, { label: string; variant: "secondary" | "outline" | "destructive" }> =
   {
-    pinned: { label: "Host key pinned", variant: "secondary" },
-    not_pinned: { label: "Host key not pinned", variant: "outline" },
-    changed: { label: "Host key changed", variant: "destructive" },
+    pinned: { label: "pinned", variant: "secondary" },
+    not_pinned: { label: "not pinned", variant: "outline" },
+    changed: { label: "changed", variant: "destructive" },
   };
 
 /**
@@ -97,6 +99,7 @@ export function ServerPage({ serverId }: { serverId: string }) {
   const [reviewing, setReviewing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [connectingDesktop, setConnectingDesktop] = useState(false);
   const [result, setResult] = useState<ConnectionTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   // Each foreground read takes a number; an answer is applied only while its read is still the latest.
@@ -169,7 +172,10 @@ export function ServerPage({ serverId }: { serverId: string }) {
     );
   }, [serverId, readFacts]);
 
-  useRefresh(refresh, !editing && !removing && !pinning && !reviewing && !testing && !connecting);
+  useRefresh(
+    refresh,
+    !editing && !removing && !pinning && !reviewing && !testing && !connecting && !connectingDesktop,
+  );
 
   function edit() {
     Promise.all([apiFetch<ServerGroup[]>("/server-groups"), apiFetch<string[]>("/server-tags")]).then(
@@ -225,6 +231,15 @@ export function ServerPage({ serverId }: { serverId: string }) {
   const accounts = server?.connection_settings.terminal_accounts ?? [];
   // A terminal opens only with Connect SSH, a pinned key and at least one terminal account.
   const connectable = server?.can_connect === true && server.host_key_state === "pinned" && accounts.length > 0;
+  // A Windows server pins its RDP certificate where a Linux server pins its SSH host key.
+  const certificate = server?.os === "windows";
+  const Key = certificate ? "Certificate" : "Host key";
+  const key = certificate ? "certificate" : "host key";
+  // A desktop opens with an account and, over RDP, a pinned certificate; VNC has nothing to pin.
+  const desktopReady =
+    server !== null &&
+    server.desktop_account_count > 0 &&
+    (server.desktop_protocol === "vnc" || server.host_key_state === "pinned");
   const firing = linux && facts ? facts.alerts.filter((alert) => alert.state === "firing") : [];
 
   if (missing) {
@@ -252,7 +267,7 @@ export function ServerPage({ serverId }: { serverId: string }) {
               <Badge variant="secondary">{OS_LABELS[server.os]}</Badge>
               {server.host_key_state !== "none" && (
                 <Badge variant={STATE_BADGES[server.host_key_state].variant}>
-                  {STATE_BADGES[server.host_key_state].label}
+                  {`${Key} ${STATE_BADGES[server.host_key_state].label}`}
                 </Badge>
               )}
               <Badge variant="outline">{server.group_name}</Badge>
@@ -262,6 +277,16 @@ export function ServerPage({ serverId }: { serverId: string }) {
                 <Button onClick={() => setConnecting(true)}>
                   <SquareTerminal aria-hidden />
                   Connect
+                </Button>
+              )}
+              {server.can_connect_desktop && (
+                <Button
+                  variant={connectable ? "outline" : "default"}
+                  disabled={!desktopReady}
+                  onClick={() => setConnectingDesktop(true)}
+                >
+                  <Monitor aria-hidden />
+                  Connect desktop
                 </Button>
               )}
               {server.can_connect && server.host_key_state !== "none" && (
@@ -293,15 +318,25 @@ export function ServerPage({ serverId }: { serverId: string }) {
               Terminals are off for this server. Add a terminal account in Edit to turn them on.
             </Alert>
           )}
+          {server.desktop_protocol === "vnc" && (
+            <Alert className="border-amber text-amber-ink">
+              <TriangleAlertIcon aria-hidden />
+              <AlertDescription className="text-amber-ink">
+                VNC is not encrypted and the server is not verified.
+              </AlertDescription>
+            </Alert>
+          )}
           {result && <ConnectionResult result={result} />}
           {testError && <Alert variant="destructive">{testError}</Alert>}
           {server.host_key_state === "not_pinned" && (
             <Alert>
               <AlertDescription className="flex flex-wrap items-center justify-between gap-3 text-foreground">
-                <p>The host key of {server.name} is not pinned yet. Nothing connects to it until it is.</p>
+                <p>
+                  The {key} of {server.name} is not pinned yet. Nothing connects to it until it is.
+                </p>
                 {server.can_manage ? (
                   <Button size="sm" onClick={() => setPinning(true)}>
-                    Pin host key
+                    Pin {key}
                   </Button>
                 ) : (
                   <p>Ask an Admin of {server.group_name} to pin it.</p>
@@ -311,18 +346,30 @@ export function ServerPage({ serverId }: { serverId: string }) {
           )}
           {server.host_key_state === "changed" && (
             <Alert variant="destructive">
-              <AlertTitle>Host key changed: connections to {server.name} are blocked</AlertTitle>
+              <AlertTitle>
+                {certificate
+                  ? `Certificate changed: desktops of ${server.name} are blocked`
+                  : `Host key changed: connections to ${server.name} are blocked`}
+              </AlertTitle>
               <AlertDescription>
-                {server.host_key_changed_at && (
-                  <p>
-                    On {formatTime(server.host_key_changed_at)} the server presented another host key than the pinned
-                    one. The server may have been reinstalled, or someone may be in the way.
-                  </p>
+                {server.host_key_changed_at &&
+                  (certificate ? (
+                    <p>
+                      On {formatTime(server.host_key_changed_at)} the server presented another certificate than the
+                      pinned one. It may have been renewed, or someone may be in the way.
+                    </p>
+                  ) : (
+                    <p>
+                      On {formatTime(server.host_key_changed_at)} the server presented another host key than the
+                      pinned one. The server may have been reinstalled, or someone may be in the way.
+                    </p>
+                  ))}
+                {server.host_key_offered === null && (
+                  <p>{certificate ? "The new certificate could not be read." : "The new key could not be read."}</p>
                 )}
-                {server.host_key_offered === null && <p>The new key could not be read.</p>}
                 {server.can_manage ? (
                   <Button size="sm" variant="destructive" onClick={() => setReviewing(true)}>
-                    Review host key
+                    Review {key}
                   </Button>
                 ) : (
                   <p>An Admin of {server.group_name} must review it.</p>
@@ -466,7 +513,27 @@ export function ServerPage({ serverId }: { serverId: string }) {
                         <Field label="Login account">
                           <span className="font-mono">{server.connection_settings.username}</span>
                         </Field>
-                        {server.os !== "windows" && (
+                        {certificate ? (
+                          server.host_key_state !== "none" && (
+                            <Field label="Certificate">
+                              {server.host_key_fingerprint === null ? (
+                                <span className="text-muted-foreground">Not pinned yet</span>
+                              ) : (
+                                <div className="space-y-1">
+                                  <span className="block font-mono break-all">{server.host_key_fingerprint}</span>
+                                  {server.certificate && (
+                                    <span className="block text-sm break-all">{server.certificate.subject}</span>
+                                  )}
+                                  <span className="block text-sm text-muted-foreground">
+                                    {server.certificate && `Expires ${formatTime(server.certificate.not_after)}`}
+                                    {server.certificate && server.host_key_pinned_at && " · "}
+                                    {server.host_key_pinned_at && `Pinned ${formatTime(server.host_key_pinned_at)}`}
+                                  </span>
+                                </div>
+                              )}
+                            </Field>
+                          )
+                        ) : (
                           <Field label="Host key">
                             {server.host_key_fingerprint === null ? (
                               <span className="text-muted-foreground">Not pinned yet</span>
@@ -517,6 +584,13 @@ export function ServerPage({ serverId }: { serverId: string }) {
                 {server.can_manage && server.os === "linux" && (
                   <PlatformAccessCard username={server.connection_settings.username} />
                 )}
+                {server.can_manage && server.desktop_protocol !== null && (
+                  <DesktopAccountsCard
+                    serverId={serverId}
+                    protocol={server.desktop_protocol}
+                    onChanged={() => void reload()}
+                  />
+                )}
               </>
             )}
           </div>
@@ -528,6 +602,9 @@ export function ServerPage({ serverId }: { serverId: string }) {
             onStale={() => void reload()}
           />
           {connectable && <ConnectDialog server={server} open={connecting} onOpenChange={setConnecting} />}
+          {server.can_connect_desktop && desktopReady && (
+            <DesktopConnectDialog server={server} open={connectingDesktop} onOpenChange={setConnectingDesktop} />
+          )}
           <ReviewHostKeyDialog
             server={server}
             open={reviewing}

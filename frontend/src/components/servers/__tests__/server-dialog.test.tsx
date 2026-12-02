@@ -359,4 +359,77 @@ describe("ServerDialog", () => {
       expect(screen.queryByLabelText("Terminal accounts")).toBeNull();
     });
   });
+
+  describe("VNC port", () => {
+    const VNC_WARNING = "VNC is not encrypted and the server is not verified.";
+
+    it("is empty and without a warning by default, and says what empty means", () => {
+      renderDialog();
+
+      expect(screen.getByLabelText("VNC port")).toHaveValue(null);
+      const hint = /Connect desktop can open its desktop over VNC. Empty: no desktop over VNC.$/;
+      expect(screen.getByText(hint)).toBeInTheDocument();
+      expect(screen.queryByText(VNC_WARNING)).not.toBeInTheDocument();
+    });
+
+    it("registers a Linux server with a VNC port and warns", async () => {
+      vi.mocked(apiFetch).mockResolvedValue(WEB);
+      const { user } = renderDialog();
+
+      await user.type(screen.getByLabelText("Name"), "web-02");
+      await user.type(screen.getByLabelText("Address"), "10.0.0.6");
+      await user.type(screen.getByLabelText("VNC port"), "5900");
+      expect(screen.getByText(VNC_WARNING)).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Register server" }));
+
+      expect(vi.mocked(apiFetch).mock.calls[0][1]).toMatchObject({
+        body: { connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: 5900 } },
+      });
+    });
+
+    it("takes ports from 1 to 65535", () => {
+      renderDialog();
+
+      const port = screen.getByLabelText("VNC port");
+      expect(port).toHaveAttribute("min", "1");
+      expect(port).toHaveAttribute("max", "65535");
+      expect(port).not.toBeRequired();
+    });
+
+    it("clears a saved VNC port with null", async () => {
+      const server: Server = {
+        ...WEB,
+        connection_settings: { ...WEB.connection_settings, vnc_port: 5901 },
+        desktop_protocol: "vnc",
+      };
+      vi.mocked(apiFetch).mockResolvedValue(WEB);
+      const { user } = renderDialog({ server });
+
+      expect(screen.getByLabelText("VNC port")).toHaveValue(5901);
+      await user.clear(screen.getByLabelText("VNC port"));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(apiFetch).toHaveBeenCalledWith("/servers/s-1", {
+        method: "PATCH",
+        body: { connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null } },
+      });
+    });
+
+    it("is not shown for Windows, which sends no VNC port", async () => {
+      vi.mocked(apiFetch).mockResolvedValue(WEB);
+      const { user } = renderDialog();
+
+      await user.type(screen.getByLabelText("VNC port"), "5900");
+      await user.click(screen.getByRole("radio", { name: "Windows" }));
+      expect(screen.queryByLabelText("VNC port")).toBeNull();
+      expect(screen.queryByText(VNC_WARNING)).toBeNull();
+      await user.type(screen.getByLabelText("Name"), "win-01");
+      await user.type(screen.getByLabelText("Address"), "10.0.0.7");
+      await user.click(screen.getByRole("button", { name: "Register server" }));
+
+      expect(vi.mocked(apiFetch).mock.calls[0][1]).toMatchObject({
+        body: { os: "windows", connection_settings: { vnc_port: null } },
+      });
+    });
+  });
 });
