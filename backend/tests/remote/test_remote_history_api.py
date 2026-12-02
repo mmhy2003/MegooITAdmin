@@ -237,9 +237,13 @@ async def test_the_type_filter_splits_terminals_from_desktops(api, clock):
     windows = await make_server(group.id, "win-1", os="windows", port=3389)
     async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
         ssh = await open_row(linux, owner, started_at=AT)
-        vnc = await sessions.open_session(linux, owner, account="desk", reason=None, source=a_source(), protocol="vnc")
+        vnc = await sessions.open_session(
+            linux, owner, account="desk", reason=None, source=a_source(), protocol="vnc"
+        )
         await set_row(vnc.id, started_at=AT + timedelta(hours=1))
-        rdp = await sessions.open_session(windows, owner, account="desk", reason=None, source=a_source(), protocol="rdp")
+        rdp = await sessions.open_session(
+            windows, owner, account="desk", reason=None, source=a_source(), protocol="rdp"
+        )
         await set_row(rdp.id, started_at=AT + timedelta(hours=2))
         everything = (await client.get(LIST)).json()["items"]
         desktops = await client.get(LIST, params={"type": "desktop"})

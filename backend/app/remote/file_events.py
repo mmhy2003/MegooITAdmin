@@ -47,7 +47,8 @@ def file_event(
 async def file_actions(
     db: AsyncSession, session_id: UUID, since: datetime, limit: int = 500
 ) -> tuple[list[AuditEvent], bool]:
-    """The session's file, drive and clipboard events from `since` on, oldest first, at most `limit`, and whether more were left out."""
+    """The session's file, drive and clipboard events from `since` on, oldest first, at most `limit`, and whether more
+    were left out."""
     query = (
         select(AuditEvent)
         .where(

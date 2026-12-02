@@ -123,8 +123,8 @@ async def set_session_policy(
 async def give_second_factor(
     group_id: UUID, body: SecondFactorIn, request: Request, db: DbSession, session: CurrentSession, user: CurrentUser
 ) -> SecondFactorOut | JSONResponse:
-    """A current authenticator code opens the group's terminals and desktops to this browser for 10 minutes. A wrong code counts
-    towards the account's lock: 401 wrong_code, locked or undecryptable."""
+    """A current authenticator code opens the group's terminals and desktops to this browser for 10 minutes. A wrong
+    code counts towards the account's lock: 401 wrong_code, locked or undecryptable."""
     result = await verification.verify_code(db, request, user, session.id, group_id, body.code)
     if isinstance(result, Refusal):
         return refused(result)
