@@ -33,10 +33,21 @@ const WEB: Server = {
   can_view_logs: false,
   metrics_interval_seconds: 5,
   monitoring: null,
+  desktop_protocol: null,
+  desktop_account_count: 0,
+  can_connect_desktop: false,
+  certificate: null,
 };
 
 const FINGERPRINT = "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
-const FETCHED: HostKeyFetchResult = { ok: true, reason: null, fingerprint: FINGERPRINT, type: "ssh-ed25519" };
+const FETCHED: HostKeyFetchResult = {
+  ok: true,
+  reason: null,
+  fingerprint: FINGERPRINT,
+  type: "ssh-ed25519",
+  subject: null,
+  not_after: null,
+};
 const PINNED: Server = { ...WEB, host_key_state: "pinned", host_key_fingerprint: FINGERPRINT, host_key_type: "ssh-ed25519" };
 const FETCH = ["/servers/s-1/host-key/fetch", { method: "POST" }];
 

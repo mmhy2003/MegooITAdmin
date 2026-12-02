@@ -123,6 +123,10 @@ export const CONNECTION_REASONS: Record<ConnectionReason, { title: string; advic
     title: "The SSH connection failed.",
     advice: "The server may offer only old algorithms, such as ssh-rsa with SHA-1, which are not supported.",
   },
+  rdp_error: {
+    title: "The server did not answer as an RDP server with TLS.",
+    advice: "Check the port, and that Remote Desktop is on with Network Level Authentication.",
+  },
 };
 
 /** The title and advice shown for a failed connection or key fetch. */

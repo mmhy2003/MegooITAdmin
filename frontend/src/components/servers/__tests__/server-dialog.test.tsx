@@ -50,6 +50,10 @@ const WEB: Server = {
   can_view_logs: false,
   metrics_interval_seconds: 5,
   monitoring: null,
+  desktop_protocol: null,
+  desktop_account_count: 0,
+  can_connect_desktop: false,
+  certificate: null,
 };
 
 beforeEach(() => {
@@ -98,7 +102,7 @@ describe("ServerDialog", () => {
         metrics_interval_seconds: 5,
         role: null,
         tags: ["web"],
-        connection_settings: { username: "megoo", terminal_accounts: [] },
+        connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null },
       },
     });
     expect(onSaved).toHaveBeenCalledWith(saved);
@@ -294,7 +298,7 @@ describe("ServerDialog", () => {
 
       expect(apiFetch).toHaveBeenCalledWith("/servers/s-1", {
         method: "PATCH",
-        body: { connection_settings: { username: "megoo", terminal_accounts: ["ops"] } },
+        body: { connection_settings: { username: "megoo", terminal_accounts: ["ops"], vnc_port: null } },
       });
     });
 

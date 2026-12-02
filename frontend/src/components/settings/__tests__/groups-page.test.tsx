@@ -24,6 +24,8 @@ const PRODUCTION: ServerGroup = {
     idle_minutes: 15,
     recording_days: 90,
     file_transfer: false,
+    desktop_clipboard: false,
+    desktop_drive: false,
   },
 };
 const STAGING: ServerGroup = {

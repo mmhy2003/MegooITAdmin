@@ -18,7 +18,7 @@ export type Permission = (typeof PERMISSIONS)[number];
 
 export const PERMISSION_LABELS: Record<Permission, string> = {
   connect_ssh: "Connect SSH",
-  connect_rdp: "Connect RDP",
+  connect_rdp: "Connect desktop",
   view_logs: "View logs",
   view_processes: "View processes",
   manage_processes: "Manage processes",

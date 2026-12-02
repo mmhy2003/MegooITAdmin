@@ -62,6 +62,10 @@ function server(name: string, state: MonitoringState | null): Server {
     can_view_logs: false,
     metrics_interval_seconds: 5,
     monitoring: state === null ? null : monitoring(state),
+    desktop_protocol: null,
+    desktop_account_count: 0,
+    can_connect_desktop: false,
+    certificate: null,
   };
 }
 

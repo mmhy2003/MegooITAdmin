@@ -36,6 +36,10 @@ const CHANGED: Server = {
   can_view_logs: false,
   metrics_interval_seconds: 5,
   monitoring: null,
+  desktop_protocol: null,
+  desktop_account_count: 0,
+  can_connect_desktop: false,
+  certificate: null,
 };
 const UNREAD: Server = { ...CHANGED, host_key_offered: null };
 const REVIEWED: Server = { ...CHANGED, host_key_state: "pinned", host_key_changed_at: null, host_key_offered: null };

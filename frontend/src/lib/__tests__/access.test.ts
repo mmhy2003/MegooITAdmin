@@ -7,6 +7,7 @@ import {
   type Grant,
   type GrantOut,
   inviteLink,
+  PERMISSION_LABELS,
   PERMISSIONS,
   sameAccess,
   type Switches,
@@ -19,6 +20,13 @@ const NONE = Object.fromEntries(PERMISSIONS.map((p) => [p, false])) as Switches;
 function grant(group_id: string, role: Grant["role"], on: readonly string[] = []): Grant {
   return { group_id, role, ...NONE, ...Object.fromEntries(on.map((p) => [p, true])) };
 }
+
+describe("PERMISSION_LABELS", () => {
+  it("calls the RDP grant Connect desktop: it opens VNC desktops too", () => {
+    expect(PERMISSION_LABELS.connect_rdp).toBe("Connect desktop");
+    expect(PERMISSION_LABELS.connect_ssh).toBe("Connect SSH");
+  });
+});
 
 describe("switchesFor", () => {
   it("ticks every switch for an Admin", () => {

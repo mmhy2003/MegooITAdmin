@@ -86,6 +86,9 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
     idle_minutes: idleMinutes,
     recording_days: recordingDays,
     file_transfer: fileTransfer,
+    // Kept as saved until the dialog shows the desktop switches.
+    desktop_clipboard: saved.desktop_clipboard,
+    desktop_drive: saved.desktop_drive,
   };
   const unchanged = JSON.stringify(policy) === JSON.stringify(saved);
 

@@ -12,6 +12,7 @@ import {
   draftOf,
   filtersFrom,
   fingerprintCommand,
+  isCertificate,
   listPath,
   MAX_TAGS,
   MAX_TERMINAL_ACCOUNTS,
@@ -44,6 +45,10 @@ const SERVER: Server = {
   can_view_logs: false,
   metrics_interval_seconds: 5,
   monitoring: null,
+  desktop_protocol: null,
+  desktop_account_count: 0,
+  can_connect_desktop: false,
+  certificate: null,
 };
 
 describe("DEFAULT_PORT", () => {
@@ -98,6 +103,7 @@ describe("draftOf", () => {
       tags: [],
       username: "megoo",
       terminalAccounts: [],
+      vncPort: "",
     });
   });
 
@@ -113,12 +119,18 @@ describe("draftOf", () => {
       tags: ["eu-west", "nginx"],
       username: "megoo",
       terminalAccounts: [],
+      vncPort: "",
     });
   });
 
   it("copies the terminal accounts in their order", () => {
     const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: ["ops", "deploy"] } };
     expect(draftOf(server, "g").terminalAccounts).toEqual(["ops", "deploy"]);
+  });
+
+  it("copies the VNC port as text", () => {
+    const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: 5901 } };
+    expect(draftOf(server, "g").vncPort).toBe("5901");
   });
 });
 
@@ -136,6 +148,7 @@ describe("bodyOf", () => {
         tags: ["web", "db"],
         username: " admin ",
         terminalAccounts: ["ops", "deploy"],
+        vncPort: "",
       }),
     ).toEqual({
       name: "web-01",
@@ -146,13 +159,25 @@ describe("bodyOf", () => {
       metrics_interval_seconds: 7,
       role: null,
       tags: ["db", "web"],
-      connection_settings: { username: "admin", terminal_accounts: ["ops", "deploy"] },
+      connection_settings: { username: "admin", terminal_accounts: ["ops", "deploy"], vnc_port: null },
     });
   });
 
   it("round-trips a server's connection settings", () => {
-    const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: ["ops", "deploy"] } };
+    const server = {
+      ...SERVER,
+      connection_settings: { username: "megoo", terminal_accounts: ["ops", "deploy"], vnc_port: 5900 },
+    };
     expect(bodyOf(draftOf(server, "g")).connection_settings).toEqual(server.connection_settings);
+  });
+
+  it("sends the VNC port as a number, an empty one as null", () => {
+    expect(bodyOf({ ...draftOf(null, "g"), vncPort: " 5901 " }).connection_settings.vnc_port).toBe(5901);
+    expect(bodyOf({ ...draftOf(null, "g"), vncPort: " " }).connection_settings.vnc_port).toBeNull();
+  });
+
+  it("sends no VNC port for a Windows server", () => {
+    expect(bodyOf({ ...draftOf(null, "g"), os: "windows", vncPort: "5901" }).connection_settings.vnc_port).toBeNull();
   });
 
   it("keeps a role", () => {
@@ -184,13 +209,13 @@ describe("changesOf", () => {
     expect(changesOf(SERVER, { ...draftOf(SERVER, "g"), role: "", tags: ["db"], username: "root" })).toEqual({
       role: null,
       tags: ["db"],
-      connection_settings: { username: "root", terminal_accounts: [] },
+      connection_settings: { username: "root", terminal_accounts: [], vnc_port: null },
     });
   });
 
   it("holds both connection settings after the accounts changed", () => {
     expect(changesOf(SERVER, { ...draftOf(SERVER, "g"), terminalAccounts: ["ops"] })).toEqual({
-      connection_settings: { username: "megoo", terminal_accounts: ["ops"] },
+      connection_settings: { username: "megoo", terminal_accounts: ["ops"], vnc_port: null },
     });
   });
 
@@ -198,8 +223,23 @@ describe("changesOf", () => {
     const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: ["ops", "deploy"] } };
     expect(changesOf(server, draftOf(server, "g"))).toEqual({});
     expect(changesOf(server, { ...draftOf(server, "g"), terminalAccounts: ["deploy", "ops"] })).toEqual({
-      connection_settings: { username: "megoo", terminal_accounts: ["deploy", "ops"] },
+      connection_settings: { username: "megoo", terminal_accounts: ["deploy", "ops"], vnc_port: null },
     });
+  });
+
+  it("holds the connection settings only after the VNC port changed", () => {
+    const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: 5900 } };
+    expect(changesOf(server, draftOf(server, "g"))).toEqual({});
+    expect(changesOf(server, { ...draftOf(server, "g"), vncPort: "5901" })).toEqual({
+      connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: 5901 },
+    });
+    expect(changesOf(server, { ...draftOf(server, "g"), vncPort: "" })).toEqual({
+      connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null },
+    });
+  });
+
+  it("treats a server stored without a VNC port as having none", () => {
+    expect(changesOf(SERVER, { ...draftOf(SERVER, "g"), vncPort: "" })).toEqual({});
   });
 });
 
@@ -288,6 +328,23 @@ describe("fingerprintCommand", () => {
     ["rsa-sha2-512", "ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub"],
   ])("%s → %s", (type, command) => {
     expect(fingerprintCommand(type)).toBe(command);
+  });
+
+  it("prints the RDP certificate's SHA-256 with PowerShell for x509", () => {
+    const command = fingerprintCommand("x509");
+    expect(command).toContain("Win32_TSGeneralSetting");
+    expect(command).toContain("SSLCertificateSHA1Hash");
+    expect(command).toContain("Cert:\\LocalMachine\\Remote Desktop\\");
+    expect(command).toContain("GetCertHash('SHA256')");
+    expect(command).toContain("-join ':'");
+  });
+});
+
+describe("isCertificate", () => {
+  it("is true only for an RDP certificate", () => {
+    expect(isCertificate("x509")).toBe(true);
+    expect(isCertificate("ssh-ed25519")).toBe(false);
+    expect(isCertificate(null)).toBe(false);
   });
 });
 

@@ -54,6 +54,7 @@ export type FileAction = {
   sha256: string | null;
   reason: string | null;
   via: string | null;
+  direction: string | null;
   bytes_sent: number | null;
   overwrite: boolean;
   replaced: FileHash | null;

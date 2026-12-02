@@ -30,6 +30,8 @@ const PRODUCTION: ServerGroup = {
     idle_minutes: 30,
     recording_days: 90,
     file_transfer: false,
+    desktop_clipboard: false,
+    desktop_drive: false,
   },
 };
 
@@ -101,6 +103,8 @@ describe("SessionPolicyDialog", () => {
         idle_minutes: 30,
         recording_days: 90,
         file_transfer: false,
+        desktop_clipboard: false,
+        desktop_drive: false,
       },
     });
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
@@ -123,6 +127,8 @@ describe("SessionPolicyDialog", () => {
         idle_minutes: 30,
         recording_days: 90,
         file_transfer: false,
+        desktop_clipboard: false,
+        desktop_drive: false,
       },
     });
   });
@@ -145,6 +151,8 @@ describe("SessionPolicyDialog", () => {
         idle_minutes: 15,
         recording_days: 90,
         file_transfer: false,
+        desktop_clipboard: false,
+        desktop_drive: false,
       },
     });
   });

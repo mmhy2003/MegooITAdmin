@@ -137,6 +137,7 @@ describe("reasonText", () => {
     "sudo_too_wide",
     "account_check_failed",
     "ssh_error",
+    "rdp_error",
   ];
 
   it("covers every reason", () => {

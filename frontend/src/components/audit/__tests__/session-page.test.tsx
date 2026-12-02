@@ -25,6 +25,7 @@ const LIVE: RemoteSession = {
   user_name: "Ada Admin",
   server_id: "srv-db",
   server_name: "db-01",
+  protocol: "ssh",
   server_group_id: "g-production",
   group_name: "production",
   account: "deploy",

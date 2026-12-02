@@ -7,8 +7,11 @@ export const MAX_TAGS = 20;
 /** An account a terminal may sign in as: a lowercase Linux user name, as the backend checks it. */
 export const TERMINAL_ACCOUNT_PATTERN = /^[a-z_][a-z0-9_.-]{0,31}$/;
 export const MAX_TERMINAL_ACCOUNTS = 8;
-/** The login account the platform uses, and the accounts a terminal may open as (none: terminals are off). */
-export type ConnectionSettings = { username: string; terminal_accounts: string[] };
+/**
+ * The login account the platform uses, the accounts a terminal may open as (none: terminals are off), and the port of
+ * a Linux server's VNC desktop (none: no desktop). A row stored before VNC ports has no `vnc_port`.
+ */
+export type ConnectionSettings = { username: string; terminal_accounts: string[]; vnc_port?: number | null };
 export type HostKeyState = "none" | "not_pinned" | "pinned" | "changed";
 /** The key a server presented when it no longer matched the pinned one. */
 export type HostKeyOffer = { fingerprint: string; type: string; at: string };
@@ -48,6 +51,12 @@ export type Server = {
   can_view_logs: boolean;
   metrics_interval_seconds: number;
   monitoring: Monitoring | null;
+  /** RDP for a Windows server, VNC for a Linux one with a VNC port, otherwise none. */
+  desktop_protocol: "rdp" | "vnc" | null;
+  desktop_account_count: number;
+  can_connect_desktop: boolean;
+  /** What a pinned RDP certificate says of itself; only for a Windows server. */
+  certificate: { subject: string; not_after: string } | null;
 };
 export type ConnectionReason =
   | "unreachable"
@@ -59,7 +68,8 @@ export type ConnectionReason =
   | "sudo_checker_missing"
   | "sudo_too_wide"
   | "account_check_failed"
-  | "ssh_error";
+  | "ssh_error"
+  | "rdp_error";
 export type CheckName =
   | "host_key"
   | "platform_key"
@@ -76,6 +86,9 @@ export type HostKeyFetchResult = {
   reason: ConnectionReason | null;
   fingerprint: string | null;
   type: string | null;
+  /** Only for a certificate: what it says of itself. */
+  subject: string | null;
+  not_after: string | null;
 };
 export const CHECK_LABELS: Record<CheckName, string> = {
   host_key: "The host key matches the pinned key",
@@ -91,7 +104,7 @@ export const CHECK_STATUS_LABELS: Record<CheckStatus, string> = {
   failed: "Failed",
   not_run: "Not checked",
 };
-/** What the dialog edits; port is a number, role "" when none. */
+/** What the dialog edits; port is a number, role "" when none, the VNC port as typed ("" when none). */
 export type ServerDraft = {
   name: string;
   address: string;
@@ -103,6 +116,7 @@ export type ServerDraft = {
   tags: string[];
   username: string;
   terminalAccounts: string[];
+  vncPort: string;
 };
 /** The body of POST /api/servers. */
 export type ServerBody = {
@@ -118,8 +132,27 @@ export type ServerBody = {
 };
 export type ServerFilters = { group: string | null; tags: string[] };
 
-/** The command that prints the key's fingerprint on the server: ed25519, ecdsa or rsa. */
+/** The key type of an RDP server's certificate, as the backend reports it. */
+export const CERTIFICATE_TYPE = "x509";
+
+/** Whether the key is a Windows server's RDP certificate rather than an SSH host key. */
+export function isCertificate(type: string | null): boolean {
+  return type === CERTIFICATE_TYPE;
+}
+
+/**
+ * The PowerShell line that prints the RDP certificate's SHA-256 on a Windows server: the thumbprint Remote Desktop
+ * uses, its certificate in the Remote Desktop store, and the hash as uppercase pairs joined by ":", as shown here.
+ */
+const CERTIFICATE_COMMAND =
+  "$t = (Get-CimInstance -Namespace root\\cimv2\\TerminalServices -ClassName Win32_TSGeneralSetting " +
+  '-Filter "TerminalName=\'RDP-Tcp\'").SSLCertificateSHA1Hash; ' +
+  "((Get-Item \"Cert:\\LocalMachine\\Remote Desktop\\$t\").GetCertHash('SHA256') | " +
+  "ForEach-Object { $_.ToString('X2') }) -join ':'";
+
+/** The command that prints the key's fingerprint on the server: ed25519, ecdsa or rsa, or a certificate's. */
 export function fingerprintCommand(type: string | null): string {
+  if (isCertificate(type)) return CERTIFICATE_COMMAND;
   let kind = "ed25519";
   if (type?.startsWith("ecdsa-")) kind = "ecdsa";
   else if (type === "ssh-rsa" || type?.startsWith("rsa-")) kind = "rsa";
@@ -169,6 +202,7 @@ export function draftOf(server: Server | null, groupId: string): ServerDraft {
       tags: [],
       username: DEFAULT_USERNAME,
       terminalAccounts: [],
+      vncPort: "",
     };
   }
   return {
@@ -182,12 +216,14 @@ export function draftOf(server: Server | null, groupId: string): ServerDraft {
     tags: server.tags,
     username: server.connection_settings.username,
     terminalAccounts: server.connection_settings.terminal_accounts,
+    vncPort: String(server.connection_settings.vnc_port ?? ""),
   };
 }
 
-/** The draft as the API takes it: trimmed, no empty role, tags sorted. */
+/** The draft as the API takes it: trimmed, no empty role, tags sorted, a VNC port only for Linux. */
 export function bodyOf(draft: ServerDraft): ServerBody {
   const role = draft.role.trim();
+  const vncPort = draft.vncPort.trim();
   return {
     name: draft.name.trim(),
     address: draft.address.trim(),
@@ -197,7 +233,11 @@ export function bodyOf(draft: ServerDraft): ServerBody {
     metrics_interval_seconds: draft.interval,
     role: role === "" ? null : role,
     tags: [...draft.tags].sort(),
-    connection_settings: { username: draft.username.trim(), terminal_accounts: draft.terminalAccounts },
+    connection_settings: {
+      username: draft.username.trim(),
+      terminal_accounts: draft.terminalAccounts,
+      vnc_port: draft.os === "linux" && vncPort !== "" ? Number(vncPort) : null,
+    },
   };
 }
 
@@ -218,7 +258,8 @@ export function changesOf(server: Server, draft: ServerDraft): Partial<ServerBod
   const settings = server.connection_settings;
   if (
     body.connection_settings.username !== settings.username ||
-    body.connection_settings.terminal_accounts.join(" ") !== settings.terminal_accounts.join(" ")
+    body.connection_settings.terminal_accounts.join(" ") !== settings.terminal_accounts.join(" ") ||
+    body.connection_settings.vnc_port !== (settings.vnc_port ?? null)
   ) {
     changes.connection_settings = body.connection_settings;
   }

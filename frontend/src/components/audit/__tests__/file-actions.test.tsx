@@ -34,6 +34,7 @@ const UPLOADED: FileAction = {
   replaced: null,
   before: null,
   link_target: null,
+  direction: null,
 };
 
 function action(seq: number, change: Partial<FileAction>): FileAction {

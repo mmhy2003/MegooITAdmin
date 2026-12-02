@@ -10,6 +10,8 @@ export type SessionPolicy = {
   idle_minutes: number;
   recording_days: number;
   file_transfer: boolean;
+  desktop_clipboard: boolean;
+  desktop_drive: boolean;
 };
 
 /** GET /api/servers/{id}/terminal-access. */
@@ -24,6 +26,22 @@ export type TerminalAccess = {
   idle_minutes: number;
 };
 
+/** GET /api/servers/{id}/desktop-access: the accounts are offered by label, never with a password. */
+export type DesktopAccess = {
+  protocol: "rdp" | "vnc";
+  accounts: { id: string; label: string }[];
+  require_reason: boolean;
+  require_second_factor: boolean;
+  second_factor_fresh_until: string | null;
+  hours: SessionHours | null;
+  hours_allow_now: boolean;
+  local_time: string | null;
+  idle_minutes: number;
+  clipboard: boolean;
+  /** Only an RDP desktop shares a drive. */
+  drive: boolean;
+};
+
 export const DEFAULT_POLICY: SessionPolicy = {
   require_reason: false,
   require_second_factor: false,
@@ -31,6 +49,8 @@ export const DEFAULT_POLICY: SessionPolicy = {
   idle_minutes: 15,
   recording_days: 90,
   file_transfer: false,
+  desktop_clipboard: false,
+  desktop_drive: false,
 };
 
 /** The days a group may keep its recordings, as the backend checks them. */
