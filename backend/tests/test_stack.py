@@ -1152,6 +1152,120 @@ def test_the_owner_moves_files_over_sftp_through_caddy(owner):
     assert (ended["type"], ended["reason"]) == ("ended", "exited"), ended
 
 
+def _desktop_socket_url() -> str:
+    return _env("STACK_URL").replace("http", "ws", 1) + "/api/ws/desktop"
+
+
+# The fake desktop's throwaway passwords (tools/fake-desktop/entrypoint.sh): desk's over RDP, and VNC's.
+DESKTOP_PASSWORD = "desk-password-1"
+VNC_PASSWORD = "vnc-pass"
+
+
+def _desktop_lab(owner: httpx.Client, group_name: str, name: str, protocol: str) -> tuple[str, str]:
+    """The fake desktop as a server in a group of its own, with the account a desktop signs in as: for rdp a Windows
+    server at its RDP port, its certificate fetched and pinned, and desk; for vnc a Linux server with its VNC port,
+    and the VNC password. Returns the server's id and the account's."""
+    group = owner.post("/api/server-groups", json={"name": group_name}).json()["id"]
+    if protocol == "rdp":
+        server = {"name": name, "address": "fake-desktop", "group_id": group, "os": "windows", "port": 3389}
+        account = {"username": "desk", "password": DESKTOP_PASSWORD}
+    else:
+        server = {
+            "name": name, "address": "fake-desktop", "group_id": group, "os": "linux", "port": 22,
+            "connection_settings": {"vnc_port": 5900},
+        }
+        account = {"password": VNC_PASSWORD}
+    response = owner.post("/api/servers", json=server)
+    assert response.status_code == 200, response.text
+    server_id = response.json()["id"]
+    if protocol == "rdp":
+        fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+        assert (fetched["ok"], fetched["type"]) == (True, "x509"), fetched
+        pinned = owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]})
+        assert pinned.status_code == 200, pinned.text
+        assert pinned.json()["host_key_state"] == "pinned", pinned.json()
+    added = owner.post(f"/api/servers/{server_id}/desktop-accounts", json=account)
+    assert added.status_code == 201, added.text
+    return server_id, added.json()["id"]
+
+
+@contextmanager
+def _open_desktop(owner: httpx.Client, server_id: str, account_id: str, protocol: str) -> Iterator[tuple]:
+    """A desktop socket on the server as the account, at 1024 by 768 and 96 DPI, and its opened message."""
+    origin = Origin(_env("STACK_URL"))
+    cookie = {"Cookie": f"megoo_session={owner.cookies.get('megoo_session')}"}
+    request = {
+        "type": "open", "server_id": server_id, "account_id": account_id, "reason": "stack test",
+        "width": 1024, "height": 768, "dpi": 96,
+    }
+    with connect(_desktop_socket_url(), origin=origin, additional_headers=cookie, open_timeout=10) as socket:
+        socket.send(json.dumps(request))
+        assert json.loads(socket.recv(timeout=10)) == {"type": "accepted"}
+        # guacd signs in and the backend waits for the remote screen's first frame, at most 30 s.
+        opened = json.loads(socket.recv(timeout=40))
+        assert (opened["type"], opened["protocol"]) == ("opened", protocol), opened
+        yield socket, opened
+
+
+def _instructions_until_sync(socket, timeout: float = 30) -> bytes:
+    """guacd's instructions the socket sends, read until they hold a sync. Text messages (watchers, active) may come
+    between the binary frames."""
+    received = b""
+    deadline = time.monotonic() + timeout
+    while b"4.sync," not in received:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            pytest.fail(f"Not within {timeout:.0f} s: a sync from the desktop, after {len(received)} bytes")
+        message = socket.recv(timeout=left)
+        if isinstance(message, bytes):
+            received += message
+    return received
+
+
+def _mouse(x: int, y: int, buttons: int) -> bytes:
+    args = (str(x), str(y), str(buttons))
+    return ("5.mouse," + ",".join(f"{len(arg)}.{arg}" for arg in args) + ";").encode()
+
+
+def test_the_owner_works_a_desktop_replays_it_and_ends_another_through_caddy(owner):
+    server_id, account_id = _desktop_lab(owner, "desktop-lab", "desk-1", "rdp")
+    with _open_desktop(owner, server_id, account_id, "rdp") as (socket, opened):
+        _instructions_until_sync(socket)
+        for x, y, buttons in ((100, 100, 0), (200, 150, 0), (200, 150, 1), (200, 150, 0)):
+            socket.send(_mouse(x, y, buttons))
+    sid = opened["session_id"]
+
+    found: list[dict] = []
+
+    def recorded() -> bool:
+        items = owner.get("/api/remote-sessions", params={"type": "desktop"}).json()["items"]
+        found[:] = [item for item in items if item["id"] == sid]
+        return bool(found) and found[0]["ended_at"] is not None and found[0]["recording_state"] == "available"
+
+    _wait(recorded, 20, "the desktop listed as ended with its recording available")
+    assert (found[0]["protocol"], found[0]["account"], found[0]["end_reason"]) == ("rdp", "desk", "disconnected")
+    replay = owner.get(f"/api/remote-sessions/{sid}/recording", timeout=30)
+    assert replay.status_code == 200, replay.text
+    assert replay.headers["x-recording-format"] == "guacamole"
+    assert replay.content.endswith(b"9.megoo-end;")
+    assert b"4.sync," in replay.content
+    assert _mouse(200, 150, 1) in replay.content
+
+    with _open_desktop(owner, server_id, account_id, "rdp") as (socket, opened):
+        sid2 = opened["session_id"]
+        response = owner.post(f"/api/remote-sessions/{sid2}/terminate", json={"reason": "stack test"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {"closed": True}
+        ended = _ended_from(socket)
+    assert (ended["type"], ended["reason"], ended["note"]) == ("ended", "terminated", "stack test"), ended
+    UUID(sid2)  # only a UUID goes into the SQL
+    assert _owner_sql(f"SELECT end_reason FROM remote_sessions WHERE id = '{sid2}'").strip() == "terminated"
+
+    vnc_id, vnc_account = _desktop_lab(owner, "desktop-vnc-lab", "desk-vnc", "vnc")
+    with _open_desktop(owner, vnc_id, vnc_account, "vnc") as (socket, opened):
+        _instructions_until_sync(socket)
+
+
 def test_after_sign_out_pages_redirect_to_login(owner):
     # Last in the file: it ends the session the `owner` fixture holds.
     response = owner.post("/api/auth/logout")
