@@ -61,6 +61,11 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["RECORDING_SWEEPER"] = "false"
     # Each run makes its own platform key in a fresh directory, never the image's path.
     os.environ["SSH_KEY_FILE"] = str(Path(tempfile.mkdtemp(prefix="megooitadmin-ssh-")) / "id_ed25519")
+    # guacd of the test set, in the fake desktop's network.
+    os.environ["GUACD_HOST"] = "127.0.0.1"
+    os.environ["GUACD_PORT"] = _required("TEST_GUACD_PORT")
+    # Each run keeps its desktops' drive folders in a fresh directory.
+    os.environ["DESKTOP_DRIVE_DIR"] = tempfile.mkdtemp(prefix="megooitadmin-drive-")
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
@@ -217,6 +222,14 @@ async def logs_sessions(database_at_head, monkeypatch: pytest.MonkeyPatch):
 def fake_server():
     """The fake sshd of the test set, prepared by megoo-setup.sh, with this run's platform key."""
     from fake_server import start
+
+    return start()
+
+
+@pytest.fixture(scope="session")
+def fake_desktop():
+    """The fake desktop of the test set: RDP with NLA and VNC, with guacd in its network."""
+    from fake_desktop import start
 
     return start()
 

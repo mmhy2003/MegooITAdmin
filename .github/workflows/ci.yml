@@ -22,7 +22,9 @@ env:
 jobs:
   backend:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The desktop tests open real RDP and VNC desktops through guacd, several seconds each: the suite takes about 15
+    # minutes, and the limit leaves room for a slow runner.
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: backend

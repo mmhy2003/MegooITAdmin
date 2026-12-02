@@ -36,6 +36,14 @@ class Settings(BaseSettings):
     recording_max_mb: int = Field(default=256, ge=1)
     # The largest upload or download of the Files panel, in MiB.
     file_transfer_max_mb: int = Field(default=1024, ge=1)
+    # The guacd daemon that opens RDP and VNC desktops. It takes passwords without authentication, so it is on the
+    # internal desktop network with the backend only.
+    guacd_host: str = "guacd"
+    guacd_port: int = 4822
+    # The most desktop data a session records, in MiB; the session ends when it passes it.
+    desktop_recording_max_mb: int = Field(default=1024, ge=1)
+    # The shared drive's volume, which guacd mounts too: one folder per desktop session.
+    desktop_drive_dir: str = "/var/lib/megooitadmin/drive"
     # It encrypts the authenticator secrets, so a lost key locks every account out of its second factor. The API
     # refuses to start without it (create_app and the entrypoint). The collector never gets it.
     auth_secret_key: str | None = Field(default=None, repr=False)
@@ -74,6 +82,9 @@ class Settings(BaseSettings):
 
     def recording_max_bytes(self) -> int:
         return self.recording_max_mb * 1024 * 1024
+
+    def desktop_recording_max_bytes(self) -> int:
+        return self.desktop_recording_max_mb * 1024 * 1024
 
     def file_transfer_max_bytes(self) -> int:
         return self.file_transfer_max_mb * 1024 * 1024

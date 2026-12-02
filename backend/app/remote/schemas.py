@@ -16,7 +16,7 @@ class SecondFactorIn(BaseModel):
 
 
 class SecondFactorOut(BaseModel):
-    # Until when this browser may open the group's terminals without another code.
+    # Until when this browser may open the group's terminals and desktops without another code.
     fresh_until: datetime
 
 
@@ -40,9 +40,10 @@ RecordingState = Literal["live", "available", "deleted", "not_recorded"]
 
 
 class RemoteSessionOut(BaseModel):
-    """A terminal session, as the Audit page lists it. The server's name and group are those at open."""
+    """A remote session, as the Audit page lists it. The server's name and group are those at open."""
 
     id: UUID
+    protocol: Literal["ssh", "rdp", "vnc"]
     user_id: UUID
     user_name: str
     # None once the server is removed.
@@ -107,7 +108,8 @@ class FileHashOut(BaseModel):
 
 
 class FileActionOut(BaseModel):
-    """A file event of a terminal session, as the session's Audit page lists it. Only what the event recorded is set."""
+    """A file, drive or clipboard event of a remote session, as the session's Audit page lists it. Only what the event
+    recorded is set."""
 
     seq: int
     time: datetime
@@ -133,6 +135,8 @@ class FileActionOut(BaseModel):
     before: FileHashOut | None
     # Where a renamed or deleted link pointed.
     link_target: str | None
+    # A clipboard use's way: "to_server" or "to_browser".
+    direction: str | None
 
 
 class FileActionList(BaseModel):

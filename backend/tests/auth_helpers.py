@@ -1,12 +1,17 @@
 """Shared helpers of the auth tests: accounts, codes, server groups, servers, grants and the audit events they
 record."""
 
+import base64
 import json
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 
 import pyotp
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from httpx import AsyncClient
 from sqlalchemy import inspect, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -175,3 +180,21 @@ async def pin_host_key(client: AsyncClient, server_id) -> dict:
     pinned = await client.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched.json()["fingerprint"]})
     assert pinned.status_code == 200, pinned.text
     return pinned.json()
+
+
+def certificate_line(common_name: str = "desktop", days: int = 30) -> str:
+    """A self-signed certificate, as an RDP server serves one, as the line a server's host key holds."""
+    private = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(private.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now)
+        .not_valid_after(now + timedelta(days=days))
+        .sign(private, hashes.SHA256())
+    )
+    return "x509 " + base64.b64encode(certificate.public_bytes(serialization.Encoding.DER)).decode()

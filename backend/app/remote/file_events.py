@@ -1,4 +1,5 @@
-"""The audit events of a terminal's file actions, and a session's file events read back from audit_log. Each event
+"""The audit events of a terminal's file actions, and a session's file, drive and clipboard events read back from
+audit_log. Each event
 holds the account, the path, the kind, the size and the SHA-256; a failure holds its reason and no hash when none was
 computed. File contents never enter an event."""
 
@@ -12,7 +13,7 @@ from app.audit import AuditEvent, Event, Result, Source
 from app.auth.models import User
 from app.auth.service import actor_of
 from app.remote import sessions
-from app.remote.actions import FILE_ACTIONS
+from app.remote.actions import SESSION_ACTIONS_LISTED
 from app.remote.live import LiveSession
 
 
@@ -46,11 +47,12 @@ def file_event(
 async def file_actions(
     db: AsyncSession, session_id: UUID, since: datetime, limit: int = 500
 ) -> tuple[list[AuditEvent], bool]:
-    """The session's file events from `since` on, oldest first, at most `limit`, and whether more were left out."""
+    """The session's file, drive and clipboard events from `since` on, oldest first, at most `limit`, and whether more
+    were left out."""
     query = (
         select(AuditEvent)
         .where(
-            AuditEvent.action.in_(FILE_ACTIONS),
+            AuditEvent.action.in_(SESSION_ACTIONS_LISTED),
             AuditEvent.context["remote_session"].astext == str(session_id),
             AuditEvent.time >= since,
         )

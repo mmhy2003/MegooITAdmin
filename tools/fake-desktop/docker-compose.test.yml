@@ -1,0 +1,36 @@
+# The fake desktop and guacd for backend pytest (the test set in megoocolab.toml). Paths are relative to
+# tools/test-services, the first file of the set. guacd shares the fake desktop's network, so the desktop listens on
+# the same port numbers inside and out: the backend on the host and guacd both reach it at 127.0.0.1:${RDP_PORT}
+# and 127.0.0.1:${VNC_PORT}, and guacd itself is published on 127.0.0.1:${TEST_GUACD_PORT}.
+services:
+  fake-desktop:
+    build: ../fake-desktop
+    environment:
+      RDP_PORT: ${RDP_PORT}
+      VNC_PORT: ${VNC_PORT}
+    ports:
+      - "127.0.0.1:${RDP_PORT}:${RDP_PORT}"
+      - "127.0.0.1:${VNC_PORT}:${VNC_PORT}"
+      - "127.0.0.1:${TEST_GUACD_PORT}:4822"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<> /dev/tcp/127.0.0.1/${RDP_PORT} && exec 4<> /dev/tcp/127.0.0.1/${VNC_PORT}"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+  guacd:
+    image: guacamole/guacd:1.6.0
+    # The backend's user id, so the backend may delete what guacd writes in a drive folder. That id has no home in
+    # the image, and FreeRDP fails the TLS step of every RDP connection without a writable one.
+    user: "10001:10001"
+    environment:
+      HOME: /tmp
+    network_mode: "service:fake-desktop"
+    depends_on:
+      fake-desktop:
+        condition: service_healthy
+    # The image's own check runs every 5 minutes; the set waits for it.
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 4822 || exit 1"]
+      interval: 2s
+      timeout: 5s
+      retries: 60

@@ -1,11 +1,14 @@
 import { ApiError, apiFetch } from "@/lib/api";
 import type { FileAction } from "@/lib/terminal/files";
 
-/** The recorded terminal sessions of `/api/remote-sessions`, for Audit → Sessions and the session page. */
+/** The recorded terminals and desktops of `/api/remote-sessions`, for Audit → Sessions and the session page. */
 
+export type SessionProtocol = "ssh" | "rdp" | "vnc";
+export const PROTOCOL_LABELS: Record<SessionProtocol, string> = { ssh: "SSH", rdp: "RDP", vnc: "VNC" };
 export type RecordingState = "live" | "available" | "deleted" | "not_recorded";
 export type RemoteSession = {
   id: string;
+  protocol: SessionProtocol;
   user_id: string;
   user_name: string;
   server_id: string | null;
@@ -31,12 +34,18 @@ export type SessionList = {
   people: { id: string; name: string }[];
   servers: string[];
 };
-export type SessionFilters = { state?: "live" | "ended"; person?: string; server?: string; since?: string };
+export type SessionFilters = {
+  state?: "live" | "ended";
+  person?: string;
+  server?: string;
+  since?: string;
+  type?: "terminal" | "desktop";
+};
 
 /** One page of sessions, newest first; empty filters and the first page stay out of the query. */
 export function listSessions(filters: SessionFilters, page = 1, background = false): Promise<SessionList> {
   const params = new URLSearchParams();
-  for (const key of ["state", "person", "server", "since"] as const) {
+  for (const key of ["state", "person", "server", "since", "type"] as const) {
     const value = filters[key];
     if (value) params.set(key, value);
   }

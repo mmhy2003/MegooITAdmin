@@ -183,6 +183,15 @@ async def test_an_ended_session_is_not_live(socket_base, person):
         await assert_refused(ws, "not_live")
 
 
+async def test_a_desktop_is_not_a_terminal(socket_base, person):
+    live.get(person.session_id).protocol = "rdp"
+    async with connect(socket_base, PATH, person.owner_cookie) as ws:
+        await ws.send(json.dumps({"type": "watch", "session_id": str(person.session_id)}))
+        await assert_refused(ws, "not_a_terminal")
+    assert await events("remote_session.watched") == []
+    assert live.get(person.session_id).watchers == set()
+
+
 @pytest.mark.parametrize(
     "message",
     ["not json", json.dumps({"type": "watch"}), json.dumps({"type": "watch", "session_id": "x"}),

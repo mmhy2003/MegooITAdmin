@@ -1,9 +1,9 @@
-"""The live terminal sessions of this process. It holds this process's live sessions only, as the one backend runs
-them: watching and ending a session work inside that process, with no Valkey. Each live session keeps the last
-TAIL_BYTES of its output for a new watcher, feeds its watchers what the server prints, and takes an Owner's request to
-end. A watcher that falls more than WATCHER_QUEUE_BYTES behind is dropped. It also holds the session's file side, its
-account and the sign-in that opened it, and when it was last active: typing, or a file action, which touch() tells the
-bridge about. Nothing here awaits but Watcher.next."""
+"""The live sessions of this process, terminals and desktops. It holds this process's live sessions only, as the one
+backend runs them: watching and ending a session work inside that process, with no Valkey. Each live session keeps the
+last TAIL_BYTES of its output for a new watcher, feeds its watchers what the server prints, and takes an Owner's request
+to end. A watcher that falls more than WATCHER_QUEUE_BYTES behind is dropped. It also holds the session's file side, its
+account and the sign-in that opened it, a desktop's guacd connection and drive folder, and when it was last active:
+typing, or a file action, which touch() tells the bridge about. Nothing here awaits but Watcher.next."""
 
 import asyncio
 import time
@@ -14,6 +14,7 @@ from uuid import UUID
 from app.remote.sessions import SessionFacts
 
 if TYPE_CHECKING:
+    from app.desktop.drive import SessionDrive
     from app.remote.files import SessionFiles
 
 TAIL_BYTES = 262_144
@@ -76,6 +77,10 @@ class LiveSession:
     last_active: float = field(default_factory=time.monotonic)
     # Set by touch(): a file action the browser is not told about yet.
     activity: asyncio.Event = field(default_factory=asyncio.Event)
+    protocol: str = "ssh"
+    # A desktop's guacd connection id, which a watcher joins.
+    guac_id: str | None = None
+    drive: "SessionDrive | None" = None
 
     def touch(self) -> None:
         """A file action: moves the idle clock and wakes the task that tells the browser."""
@@ -83,7 +88,8 @@ class LiveSession:
         self.activity.set()
 
     def transfers_running(self) -> int:
-        return 0 if self.files is None else self.files.running
+        side = self.files if self.files is not None else self.drive
+        return 0 if side is None else side.running
 
     def output(self, data: bytes) -> None:
         self.tail += data
@@ -135,9 +141,20 @@ def new_live(
     account: str = "",
     auth_session_id: UUID | None = None,
     files: "SessionFiles | None" = None,
+    protocol: str = "ssh",
+    guac_id: str | None = None,
+    drive: "SessionDrive | None" = None,
 ) -> LiveSession:
     return LiveSession(
-        facts=facts, cols=cols, rows=rows, account=account, auth_session_id=auth_session_id, files=files
+        facts=facts,
+        cols=cols,
+        rows=rows,
+        account=account,
+        auth_session_id=auth_session_id,
+        files=files,
+        protocol=protocol,
+        guac_id=guac_id,
+        drive=drive,
     )
 
 

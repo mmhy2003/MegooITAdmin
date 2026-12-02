@@ -30,6 +30,8 @@ const PRODUCTION: ServerGroup = {
     idle_minutes: 30,
     recording_days: 90,
     file_transfer: false,
+    desktop_clipboard: false,
+    desktop_drive: false,
   },
 };
 
@@ -101,6 +103,8 @@ describe("SessionPolicyDialog", () => {
         idle_minutes: 30,
         recording_days: 90,
         file_transfer: false,
+        desktop_clipboard: false,
+        desktop_drive: false,
       },
     });
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(saved));
@@ -123,6 +127,8 @@ describe("SessionPolicyDialog", () => {
         idle_minutes: 30,
         recording_days: 90,
         file_transfer: false,
+        desktop_clipboard: false,
+        desktop_drive: false,
       },
     });
   });
@@ -145,6 +151,8 @@ describe("SessionPolicyDialog", () => {
         idle_minutes: 15,
         recording_days: 90,
         file_transfer: false,
+        desktop_clipboard: false,
+        desktop_drive: false,
       },
     });
   });
@@ -225,6 +233,55 @@ describe("SessionPolicyDialog", () => {
     expect(screen.getByRole("switch", { name: "Allow file transfer" })).toHaveAccessibleDescription(
       "Upload, download, rename, delete and edit in the terminal's Files panel. Every action is recorded with its hash.",
     );
+  });
+
+  it("shows the desktop switches off by default, under a Desktops heading", () => {
+    renderDialog(STAGING);
+
+    expect(screen.getByText("Desktops")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Clipboard" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Shared drive" })).not.toBeChecked();
+    expect(screen.getByRole("switch", { name: "Clipboard" })).toHaveAccessibleDescription(
+      "Copy and paste text between the browser and desktops. Each use is audited, without its content.",
+    );
+    expect(screen.getByRole("switch", { name: "Shared drive" })).toHaveAccessibleDescription(
+      "Move files through a drive inside Windows desktops (RDP only). Each file is audited with its SHA-256.",
+    );
+  });
+
+  it("shows the group's saved desktop switches", () => {
+    renderDialog({ ...STAGING, session_policy: { ...DEFAULT_POLICY, desktop_clipboard: true, desktop_drive: true } });
+
+    expect(screen.getByRole("switch", { name: "Clipboard" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Shared drive" })).toBeChecked();
+  });
+
+  it("switches the clipboard and the shared drive on and saves them", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(STAGING);
+    const { user } = renderDialog(STAGING);
+
+    await user.click(screen.getByRole("switch", { name: "Clipboard" }));
+    await user.click(screen.getByRole("switch", { name: "Shared drive" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-staging/session-policy", {
+      method: "PUT",
+      body: { ...DEFAULT_POLICY, desktop_clipboard: true, desktop_drive: true },
+    });
+  });
+
+  it("switches the shared drive off and saves only that", async () => {
+    vi.mocked(apiFetch).mockResolvedValue(STAGING);
+    const both = { ...DEFAULT_POLICY, desktop_clipboard: true, desktop_drive: true };
+    const { user } = renderDialog({ ...STAGING, session_policy: both });
+
+    await user.click(screen.getByRole("switch", { name: "Shared drive" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-staging/session-policy", {
+      method: "PUT",
+      body: { ...both, desktop_drive: false },
+    });
   });
 
   it.each(["0", "3651", ""])("refuses keeping recordings for %j days without sending it", async (value) => {

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
+import { stubGuacFactory, type StubGuacClient } from "@/__tests__/helpers/stub-guacamole";
 import { SessionsPage } from "@/components/terminal/sessions-page";
 import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { stubFactory, type StubTerminal } from "@/lib/terminal/__tests__/stub-terminal";
@@ -10,6 +11,7 @@ import type { TerminalStore } from "@/lib/terminal/store";
 
 let store: TerminalStore;
 let terminals: StubTerminal[];
+let clients: StubGuacClient[];
 
 function Grab() {
   const current = useTerminalStore();
@@ -22,8 +24,10 @@ function Grab() {
 function renderPage() {
   const stub = stubFactory();
   terminals = stub.terminals;
+  const guac = stubGuacFactory();
+  clients = guac.clients;
   return render(
-    <TerminalProvider createTerminal={stub.factory}>
+    <TerminalProvider createTerminal={stub.factory} createGuacClient={guac.factory}>
       <Grab />
       <SessionsPage />
     </TerminalProvider>,
@@ -56,9 +60,33 @@ async function connect(name: string, idleSeconds = 900, reason: string | null = 
   return ws;
 }
 
+/** Open a desktop on `name` as CORP\\ops that the socket accepts and opens. */
+async function connectDesktop(name: string, protocol: "rdp" | "vnc" = "rdp"): Promise<FakeWebSocket> {
+  let result!: Promise<unknown>;
+  const info = { serverId: `id-${name}`, serverName: name, protocol, accountId: "a-1", accountLabel: "CORP\\ops" };
+  act(() => {
+    result = store.openDesktop({ ...info, reason: null }, { width: 1280, height: 720, dpi: 96 });
+  });
+  const ws = lastSocket();
+  await act(async () => {
+    ws.open();
+    ws.receive({ type: "accepted" });
+    await result;
+    ws.receive({ type: "opened", session_id: `r-${name}`, protocol, idle_seconds: 900 });
+  });
+  return ws;
+}
+
 /** Let the stub factory's promise settle, so the terminal is made and opened. */
 async function settle() {
   await act(async () => {});
+}
+
+/** Let the desktop's client and the Guacamole library load settle. */
+async function settleDesktop() {
+  await act(async () => {
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+  });
 }
 
 beforeEach(() => {
@@ -71,9 +99,11 @@ afterEach(() => {
 });
 
 describe("SessionsPage", () => {
-  it("says how to open a terminal when none is open", () => {
+  it("says how to open a terminal or a desktop when none is open", () => {
     renderPage();
-    expect(screen.getByText(/No terminals open/)).toHaveTextContent("No terminals open. Open one from a server's page.");
+    expect(screen.getByText(/No terminals or desktops open/)).toHaveTextContent(
+      "No terminals or desktops open. Open one from a server's page.",
+    );
     expect(screen.getByRole("link", { name: /server's page/ })).toHaveAttribute("href", "/servers");
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   });
@@ -169,7 +199,7 @@ describe("SessionsPage", () => {
     expect(within(overlay).queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
     await user.click(within(overlay).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
-    expect(screen.getByText(/No terminals open/)).toBeInTheDocument();
+    expect(screen.getByText(/No terminals or desktops open/)).toBeInTheDocument();
   });
 
   it("keeps a terminal when another tab is shown, and attaches it again", async () => {
@@ -224,7 +254,7 @@ describe("SessionsPage", () => {
     await user.click(screen.getByRole("button", { name: "Close web-1 as ops" }));
     expect(ws.closedByClient).toBe(true);
     expect(terminals[0].disposed).toBe(true);
-    expect(screen.getByText(/No terminals open/)).toBeInTheDocument();
+    expect(screen.getByText(/No terminals or desktops open/)).toBeInTheDocument();
   });
 
   it("closes an ended terminal from its overlay", async () => {
@@ -236,5 +266,38 @@ describe("SessionsPage", () => {
     await user.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Close" }));
     expect(screen.getAllByRole("tab")).toHaveLength(1);
     expect(screen.getByRole("tab", { name: /web-1/ })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("shows a terminal and a desktop as tabs, the desktop's with its account and protocol, and switches", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await connect("web-1");
+    await settle();
+    await connectDesktop("win-1");
+    await settleDesktop();
+
+    const desktopTab = screen.getByRole("tab", { name: /win-1.*CORP\\ops.*RDP.*Connected/ });
+    expect(desktopTab).toHaveAttribute("aria-selected", "true");
+    expect(within(desktopTab).getByText("RDP")).toBeInTheDocument();
+    const terminalTab = screen.getByRole("tab", { name: /web-1.*ops.*Connected/ });
+    expect(within(terminalTab).queryByText("RDP")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Desktop" })).toBeInTheDocument();
+    expect(screen.getByTestId("desktop").contains(clients[0].display.element)).toBe(true);
+    expect(screen.queryByTestId("terminal")).not.toBeInTheDocument();
+
+    await user.click(terminalTab);
+    expect(terminalTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("terminal").contains(terminals[0].opened[0])).toBe(true);
+    expect(screen.queryByTestId("desktop")).not.toBeInTheDocument();
+    expect(clients[0].display.element.isConnected).toBe(false);
+
+    await user.click(desktopTab);
+    expect(screen.getByTestId("desktop").contains(clients[0].display.element)).toBe(true);
+  });
+
+  it("shows a VNC badge on a VNC desktop's tab", async () => {
+    renderPage();
+    await connectDesktop("lin-1", "vnc");
+    expect(within(screen.getByRole("tab", { name: /lin-1/ })).getByText("VNC")).toBeInTheDocument();
   });
 });

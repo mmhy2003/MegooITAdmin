@@ -245,6 +245,34 @@ function ServerForm({ server, groups, groupId, tags, onSaved, onStale }: FormPro
             )}
           </div>
         )}
+        {draft.os === "linux" && (
+          <div className="space-y-2">
+            <Label htmlFor="server-vnc-port">VNC port</Label>
+            <Input
+              id="server-vnc-port"
+              type="number"
+              min={1}
+              max={65535}
+              step={1}
+              className="w-32"
+              placeholder="5900"
+              aria-describedby="server-vnc-port-hint"
+              value={draft.vncPort}
+              onChange={(e) => set("vncPort", e.target.value)}
+            />
+            <p id="server-vnc-port-hint" className="text-sm text-muted-foreground">
+              People with Connect desktop can open its desktop over VNC. Empty: no desktop over VNC.
+            </p>
+            {draft.vncPort.trim() !== "" && (
+              <Alert className="border-amber text-amber-ink">
+                <TriangleAlertIcon aria-hidden />
+                <AlertDescription className="text-amber-ink">
+                  VNC is not encrypted and the server is not verified.
+                </AlertDescription>
+              </Alert>
+            )}
+          </div>
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="server-role">Role</Label>

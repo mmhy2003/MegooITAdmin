@@ -33,12 +33,18 @@ async def serving(app):
 
 
 def connect(base: str, path: str, cookie: str | None = None, origin: str | None = "default"):
-    """A websockets client for ws://<base><path>. The Origin is the server's own unless given; None sends none."""
+    """A websockets client for ws://<base><path>. The Origin is the server's own unless given; None sends none.
+
+    A desktop's socket buffers every frame it receives. A desktop draws without pause, and a test that stops reading
+    would otherwise stop the client reading its TCP connection at 16 frames: its close frame's answer then waits
+    behind them, and each close takes websockets' close_timeout of 10 seconds. Other sockets keep the limit, which
+    the slow-browser tests rely on."""
+    options = {"max_queue": None} if path.startswith("/api/ws/desktop") else {}
     if origin == "default":
         origin = f"http://{base}"
     headers = {"Cookie": f"{COOKIE}={cookie}"} if cookie else None
     return ws_connect(
-        f"ws://{base}{path}", origin=None if origin is None else Origin(origin), additional_headers=headers
+        f"ws://{base}{path}", origin=None if origin is None else Origin(origin), additional_headers=headers, **options
     )
 
 

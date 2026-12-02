@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { uploadToDrive } from "@/lib/desktop/drive";
 import { FakeXhr } from "@/lib/terminal/__tests__/fake-xhr";
 import { MAX_TRANSFERS, Transfers } from "@/lib/terminal/transfers";
 
@@ -39,6 +40,12 @@ describe("Transfers", () => {
         detail: null,
       },
     ]);
+  });
+
+  it("uploads through the uploader it was given", () => {
+    const drive = new Transfers(() => sessionId, onActivity, uploadToDrive);
+    void drive.upload(file("a.txt"), "/docs", false);
+    expect(FakeXhr.made[0].url).toBe("/api/remote-sessions/s-1/drive/content?path=%2Fdocs%2Fa.txt&replace=false");
   });
 
   it("asks to replace when told to", () => {

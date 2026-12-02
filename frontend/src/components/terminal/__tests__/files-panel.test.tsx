@@ -40,7 +40,7 @@ function Grab() {
 function ActivePanel() {
   const { sessions, activeId } = useTerminals();
   const active = sessions.find((s) => s.id === activeId);
-  return active ? <FilesPanel snapshot={active} /> : null;
+  return active?.kind === "terminal" ? <FilesPanel snapshot={active} /> : null;
 }
 
 function entry(name: string, change: Partial<FileEntry> = {}): FileEntry {

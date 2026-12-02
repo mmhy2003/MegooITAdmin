@@ -35,6 +35,10 @@ SERVER_KEYS = {
     "can_manage",
     "can_connect",
     "can_view_logs",
+    "can_connect_desktop",
+    "desktop_protocol",
+    "desktop_account_count",
+    "certificate",
     "metrics_interval_seconds",
     "monitoring",
 }
@@ -70,7 +74,7 @@ async def test_an_admin_registers_a_server_into_their_group(api, clock):
     )
     assert (server["group_id"], server["group_name"]) == (str(staging.id), "staging")
     assert server["tags"] == ["eu-west", "web"]
-    assert server["connection_settings"] == {"username": "megoo", "terminal_accounts": []}
+    assert server["connection_settings"] == {"username": "megoo", "terminal_accounts": [], "vnc_port": None}
     assert server["host_key"] is None
     assert server["host_key_state"] == "not_pinned"
     for field in ("fingerprint", "type", "pinned_at", "changed_at", "offered"):
@@ -87,7 +91,10 @@ async def test_an_admin_registers_a_server_into_their_group(api, clock):
     assert created.context == {"server_group_id": str(staging.id)}
     assert created.change == {
         "address": {"before": None, "after": "10.0.0.1"},
-        "connection_settings": {"before": None, "after": {"username": "megoo", "terminal_accounts": []}},
+        "connection_settings": {
+            "before": None,
+            "after": {"username": "megoo", "terminal_accounts": [], "vnc_port": None},
+        },
         "group": {"before": None, "after": "staging"},
         "metrics_interval_seconds": {"before": None, "after": 5},
         "name": {"before": None, "after": "db-01"},
@@ -106,7 +113,7 @@ async def test_the_role_and_login_account_are_kept_and_recorded(api, clock):
         )
 
     assert response.status_code == 200, response.text
-    settings = {"username": "admin", "terminal_accounts": []}
+    settings = {"username": "admin", "terminal_accounts": [], "vnc_port": None}
     assert (response.json()["role"], response.json()["connection_settings"]) == ("db", settings)
     (created,) = await events("server.created")
     assert created.change["role"] == {"before": None, "after": "db"}
@@ -211,13 +218,34 @@ async def test_root_as_the_login_account_answers_422(api, clock):
     assert await events("server.changed") == []
 
 
-async def test_a_windows_server_has_no_host_key_state(api, clock):
+async def test_a_windows_server_offers_rdp_and_waits_for_its_certificate(api, clock):
     staging = await make_group("staging")
     async with signed_in(api, clock, OWNER, "owner") as (_, owner):
         response = await owner.post("/api/servers", json=body(staging.id, os="windows", port=3389))
 
     assert response.status_code == 200, response.text
-    assert (response.json()["host_key_state"], response.json()["can_connect"]) == ("none", False)
+    server = response.json()
+    assert (server["host_key_state"], server["can_connect"]) == ("not_pinned", False)
+    assert (server["desktop_protocol"], server["desktop_account_count"], server["certificate"]) == ("rdp", 0, None)
+    assert server["can_connect_desktop"] is True
+
+
+async def test_a_vnc_port_is_kept_on_linux_and_refused_on_windows(api, clock):
+    staging = await make_group("staging")
+    vnc = {"username": "megoo", "vnc_port": 5900}
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        linux = await owner.post("/api/servers", json=body(staging.id, connection_settings=vnc))
+        windows = await owner.post(
+            "/api/servers", json=body(staging.id, "win-01", os="windows", port=3389, connection_settings=vnc)
+        )
+        plain = await owner.post("/api/servers", json=body(staging.id, "db-02"))
+
+    assert linux.status_code == 200, linux.text
+    assert linux.json()["connection_settings"]["vnc_port"] == 5900
+    assert linux.json()["desktop_protocol"] == "vnc"
+    assert windows.status_code == 422, windows.text
+    assert plain.json()["desktop_protocol"] is None
+    assert await server_count() == 2
 
 
 async def test_can_connect_follows_connect_ssh(api, clock):

@@ -1,5 +1,5 @@
-"""The audit action names of the server groups an Owner manages, of the servers an Admin manages in them, and of
-their SSH host keys and connection tests."""
+"""The audit action names of the server groups an Owner manages, of the servers an Admin manages in them, of
+their SSH host keys and connection tests, and of their desktop accounts."""
 
 SERVER_GROUP_CREATED = "server_group.created"
 SERVER_GROUP_CHANGED = "server_group.changed"
@@ -31,4 +31,12 @@ CONNECTION_ACTIONS = frozenset(
         SERVER_HOST_KEY_KEPT,
         SERVER_CONNECTION_TESTED,
     }
+)
+
+SERVER_DESKTOP_ACCOUNT_ADDED = "server.desktop_account_added"
+SERVER_DESKTOP_ACCOUNT_CHANGED = "server.desktop_account_changed"
+SERVER_DESKTOP_ACCOUNT_REMOVED = "server.desktop_account_removed"
+
+DESKTOP_ACCOUNT_ACTIONS = frozenset(
+    {SERVER_DESKTOP_ACCOUNT_ADDED, SERVER_DESKTOP_ACCOUNT_CHANGED, SERVER_DESKTOP_ACCOUNT_REMOVED}
 )

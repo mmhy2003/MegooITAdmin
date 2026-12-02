@@ -12,10 +12,11 @@ from remote_helpers import a_source
 from socket_helpers import serving
 
 from app.audit import record_alone
+from app.auth.service import actor_of
 from app.core.db import SessionLocal
 from app.main import create_app
 from app.remote import history, live, sessions
-from app.remote.actions import SFTP_DELETED
+from app.remote.actions import DRIVE_UPLOADED, REMOTE_SESSION_CLIPBOARD, SFTP_DELETED
 from app.remote.file_events import file_event
 
 
@@ -159,3 +160,34 @@ async def test_reading_records_no_event(api, clock):
         before = await audit_rows()
         assert (await as_owner.get(_url(opened.id))).status_code == 200
         assert await audit_rows() == before
+
+
+async def test_a_desktops_drive_and_clipboard_events_are_listed(api, clock):
+    group = await make_group("staging")
+    server = await make_server(group.id, "win-1", os="windows", port=3389)
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, as_owner):
+        opened = await sessions.open_session(
+            server, owner, account="desk", reason=None, source=a_source(), protocol="rdp", port=3389
+        )
+        async with SessionLocal() as db:
+            _, facts = await history.facts_of(db, opened.id)
+        upload = {"account": "desk", "path": "/report.txt", "size": 5, "sha256": sha(b"hello")}
+        clipboard = {"direction": "to_server", "size": 12, "mimetype": "text/plain"}
+        for action, detail in ((DRIVE_UPLOADED, upload), (REMOTE_SESSION_CLIPBOARD, clipboard)):
+            await record_alone(sessions.session_event(action, facts, actor_of(owner), source=a_source(), detail=detail))
+        answer = await as_owner.get(_url(opened.id))
+    assert answer.status_code == 200, answer.text
+    drive, copy = answer.json()["items"]
+    assert (drive["action"], drive["path"], drive["size"], drive["sha256"], drive["direction"]) == (
+        DRIVE_UPLOADED,
+        "/report.txt",
+        5,
+        sha(b"hello"),
+        None,
+    )
+    assert (copy["action"], copy["direction"], copy["size"], copy["path"]) == (
+        REMOTE_SESSION_CLIPBOARD,
+        "to_server",
+        12,
+        None,
+    )

@@ -1,9 +1,13 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
+import { stubGuacFactory, type StubGuacClient } from "@/__tests__/helpers/stub-guacamole";
 import { SessionPage } from "@/components/audit/session-page";
 import { formatTime } from "@/components/profile/profile-page";
 import type { PlatformRole } from "@/lib/access";
+import { StubSessionRecording } from "@/lib/desktop/__tests__/stub-recording";
+import { RECORDING_MARKER } from "@/lib/desktop/protocol";
+import { createPlayer, type PlayerFactory, type RecordingModule } from "@/lib/desktop/replay";
 import { ApiError, apiFetch } from "@/lib/api";
 import { fetchRecording, getSession, listFileActions, type RemoteSession } from "@/lib/remote-sessions";
 import { StubViewTerminal } from "@/lib/terminal/__tests__/stub-terminal";
@@ -25,6 +29,7 @@ const LIVE: RemoteSession = {
   user_name: "Ada Admin",
   server_id: "srv-db",
   server_name: "db-01",
+  protocol: "ssh",
   server_group_id: "g-production",
   group_name: "production",
   account: "deploy",
@@ -60,6 +65,10 @@ const RECORDING = new Uint8Array([
 ]);
 
 const factory: ViewTerminalFactory = async () => ({ terminal: new StubViewTerminal(), dispose: () => {} });
+const playerFactory: PlayerFactory = async (blob) =>
+  createPlayer(blob, { SessionRecording: StubSessionRecording } as unknown as RecordingModule);
+
+let guacClients: StubGuacClient[];
 
 function mockMe(platform_role: PlatformRole | null) {
   vi.mocked(apiFetch).mockImplementation(async (path: string) => {
@@ -79,7 +88,16 @@ function mockMe(platform_role: PlatformRole | null) {
 function renderPage(session: RemoteSession, role: PlatformRole | null = "owner") {
   mockMe(role);
   vi.mocked(getSession).mockResolvedValue(session);
-  return render(<SessionPage sessionId="s-1" createTerminal={factory} />);
+  const stub = stubGuacFactory();
+  guacClients = stub.clients;
+  return render(
+    <SessionPage
+      sessionId="s-1"
+      createTerminal={factory}
+      createPlayer={playerFactory}
+      createGuacClient={stub.factory}
+    />,
+  );
 }
 
 function socket(): FakeWebSocket {
@@ -100,6 +118,7 @@ beforeEach(() => {
   vi.mocked(fetchRecording).mockResolvedValue(RECORDING);
   vi.mocked(listFileActions).mockReset();
   vi.mocked(listFileActions).mockResolvedValue({ items: [], truncated: false });
+  StubSessionRecording.instances = [];
 });
 
 afterEach(() => {
@@ -124,6 +143,38 @@ describe("SessionPage", () => {
     expect(screen.getByText("Ended by Olive Owner")).toBeInTheDocument();
     expect(screen.getByText("Note: Use the runbook instead")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit");
+  });
+
+  it.each([
+    ["ssh", "SSH"],
+    ["rdp", "RDP"],
+    ["vnc", "VNC"],
+  ] as const)("shows the type of a %s session", async (protocol, label) => {
+    renderPage({ ...ENDED, protocol });
+
+    await screen.findByRole("heading", { name: "Ada Admin on db-01" });
+    expect(fact("Type")).toBe(label);
+  });
+
+  it("replays a terminal in the terminal player", async () => {
+    renderPage(ENDED);
+
+    expect(await screen.findByRole("button", { name: "Play" })).toBeInTheDocument();
+    expect(screen.getByTestId("terminal")).toBeInTheDocument();
+    expect(screen.queryByTestId("desktop-replay")).not.toBeInTheDocument();
+    expect(StubSessionRecording.instances).toEqual([]);
+    expect(await screen.findByRole("heading", { name: "File actions" })).toBeInTheDocument();
+  });
+
+  it.each(["rdp", "vnc"] as const)("replays a %s desktop in the desktop player", async (protocol) => {
+    vi.mocked(fetchRecording).mockResolvedValue(new TextEncoder().encode(`4.sync,1.0;${RECORDING_MARKER}`));
+    renderPage({ ...ENDED, protocol });
+
+    expect(await screen.findByRole("button", { name: "Play" })).toBeInTheDocument();
+    expect(screen.getByTestId("desktop-replay")).toContainElement(StubSessionRecording.instances[0].display.element);
+    expect(screen.queryByTestId("terminal")).not.toBeInTheDocument();
+    expect(fetchRecording).toHaveBeenCalledWith("s-1", expect.any(Function));
+    expect(await screen.findByRole("heading", { name: "File and clipboard actions" })).toBeInTheDocument();
   });
 
   it("says what is missing from a session's facts", async () => {
@@ -167,6 +218,56 @@ describe("SessionPage", () => {
     expect(await screen.findByRole("button", { name: "Play" })).toBeInTheDocument();
     expect(getSession).toHaveBeenCalledTimes(2);
     expect(fetchRecording).toHaveBeenCalledWith("s-1", expect.any(Function));
+    expect(screen.queryByRole("button", { name: "End session" })).not.toBeInTheDocument();
+  });
+
+  it.each(["rdp", "vnc"] as const)("lets an Owner watch a live %s desktop and end it", async (protocol) => {
+    renderPage({ ...LIVE, protocol }, "owner");
+
+    expect(await screen.findByText("Connecting…")).toBeInTheDocument();
+    const ws = socket();
+    expect(ws.url).toMatch(/\/api\/ws\/desktop\/watch$/);
+    act(() => {
+      ws.open();
+      ws.receive({ type: "watching", protocol });
+    });
+    expect(ws.sent).toEqual([{ type: "watch", session_id: "s-1" }]);
+    expect(await screen.findByText("Watching read-only")).toBeInTheDocument();
+    await vi.waitFor(() => expect(guacClients).toHaveLength(1));
+    expect(screen.getByTestId("desktop-watch")).toContainElement(guacClients[0].display.element);
+    expect(screen.queryByTestId("terminal")).not.toBeInTheDocument();
+    expect(fetchRecording).not.toHaveBeenCalled();
+
+    const end = screen.getAllByRole("button", { name: "End session" });
+    expect(end).toHaveLength(1);
+    fireEvent.click(end[0]);
+
+    expect(await screen.findByRole("dialog", { name: "End this session?" })).toBeInTheDocument();
+  });
+
+  it("reads the desktop again when the watched desktop ends", async () => {
+    renderPage({ ...LIVE, protocol: "rdp" }, "owner");
+    await screen.findByText("Connecting…");
+    const ws = socket();
+    vi.mocked(getSession).mockResolvedValue({ ...ENDED, protocol: "rdp", recording_state: "not_recorded" });
+
+    act(() => {
+      ws.open();
+      ws.receive({ type: "watching", protocol: "rdp" });
+      ws.receive({ type: "ended", reason: "terminated" });
+    });
+
+    expect(await screen.findByText("This session was not recorded.")).toBeInTheDocument();
+    expect(getSession).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("button", { name: "End session" })).not.toBeInTheDocument();
+  });
+
+  it("shows an Auditor nothing of a live desktop but that it replays after it ends", async () => {
+    renderPage({ ...LIVE, protocol: "rdp" }, "auditor");
+
+    expect(await screen.findByText("You can replay this session after it ends.")).toBeInTheDocument();
+    expect(FakeWebSocket.instances).toEqual([]);
+    expect(screen.queryByTestId("desktop-watch")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "End session" })).not.toBeInTheDocument();
   });
 

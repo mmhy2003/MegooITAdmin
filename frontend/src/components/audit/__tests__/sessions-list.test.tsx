@@ -15,6 +15,7 @@ const LIVE: RemoteSession = {
   user_name: "Ada Admin",
   server_id: "srv-db",
   server_name: "db-01",
+  protocol: "ssh",
   server_group_id: "g-production",
   group_name: "production",
   account: "deploy",
@@ -38,6 +39,7 @@ const ENDED: RemoteSession = {
   user_name: "Ben Operator",
   server_id: "srv-app",
   server_name: "app-01",
+  protocol: "ssh",
   account: "root",
   started_at: "2026-11-29T09:00:00Z",
   ended_at: "2026-11-29T09:42:05Z",
@@ -161,7 +163,9 @@ describe("SessionsList", () => {
     await screen.findByRole("row", { name: /Ada Admin/ });
 
     await choose("State", "Live");
-    await waitFor(() => expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live", { background: false }));
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live", { background: false }),
+    );
 
     await choose("Person", "Ben Operator");
     await waitFor(() =>
@@ -195,6 +199,54 @@ describe("SessionsList", () => {
     await choose("Server", "All servers");
     fireEvent.change(screen.getByLabelText("Since"), { target: { value: "" } });
     await waitFor(() => expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions", { background: false }));
+  });
+
+  it("shows each session's type", async () => {
+    mockList({ "/remote-sessions": page([LIVE, { ...ENDED, protocol: "rdp" }, { ...OLDER, protocol: "vnc" }]) });
+    render(<SessionsList role="owner" />);
+
+    const live = await screen.findByRole("row", { name: /Ada Admin/ });
+    expect(screen.getByRole("columnheader", { name: "Type" })).toBeInTheDocument();
+    expect(within(live).getByText("SSH")).toBeInTheDocument();
+    const [rdp, vnc] = screen.getAllByRole("row", { name: /Ben Operator/ });
+    expect(within(rdp).getByText("RDP")).toBeInTheDocument();
+    expect(within(vnc).getByText("VNC")).toBeInTheDocument();
+  });
+
+  it("reads the list again with the type filter", async () => {
+    mockList();
+    render(<SessionsList role="owner" />);
+    await screen.findByRole("row", { name: /Ada Admin/ });
+
+    await choose("Type", "Desktops");
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?type=desktop", { background: false }),
+    );
+
+    await choose("State", "Live");
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live&type=desktop", { background: false }),
+    );
+
+    await choose("Type", "Terminals");
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live&type=terminal", { background: false }),
+    );
+
+    await choose("Type", "All");
+    await waitFor(() =>
+      expect(apiFetch).toHaveBeenLastCalledWith("/remote-sessions?state=live", { background: false }),
+    );
+  });
+
+  it("says no session matches the type filter", async () => {
+    mockList({ "/remote-sessions?type=desktop": page([]) });
+    render(<SessionsList role="owner" />);
+    await screen.findByRole("row", { name: /Ada Admin/ });
+
+    await choose("Type", "Desktops");
+
+    expect(await screen.findByText("No session matches these filters.")).toBeInTheDocument();
   });
 
   it("loads the next page with More", async () => {

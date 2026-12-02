@@ -2,8 +2,10 @@
 
 import { X } from "lucide-react";
 import Link from "next/link";
+import { DesktopPane } from "@/components/desktop/desktop-pane";
 import { TerminalPane } from "@/components/terminal/terminal-pane";
 import { useTerminals, useTerminalStore } from "@/components/terminal/terminal-provider";
+import { Badge } from "@/components/ui/badge";
 import type { TerminalState } from "@/lib/terminal/session";
 
 const TAB_CLASSES = {
@@ -20,7 +22,7 @@ const STATES: Record<TerminalState, { label: string; dot: string }> = {
   failed: { label: "Failed", dot: "bg-pink" },
 };
 
-/** The Sessions page: this browser tab's terminals as tabs, opened from a server's page. */
+/** The Sessions page: this browser tab's terminals and desktops as tabs, opened from a server's page. */
 export function SessionsPage() {
   const store = useTerminalStore();
   const { sessions, activeId } = useTerminals();
@@ -29,7 +31,7 @@ export function SessionsPage() {
   if (sessions.length === 0) {
     return (
       <p className="text-muted-foreground">
-        No terminals open. Open one from a{" "}
+        No terminals or desktops open. Open one from a{" "}
         <Link href="/servers" className="text-primary underline underline-offset-4">
           server&apos;s page
         </Link>
@@ -39,10 +41,11 @@ export function SessionsPage() {
   }
   return (
     <div className="flex min-h-[calc(100svh-8rem)] flex-col gap-3">
-      <div role="tablist" aria-label="Terminals" className="flex gap-1 overflow-x-auto border-b">
+      <div role="tablist" aria-label="Sessions" className="flex gap-1 overflow-x-auto border-b">
         {sessions.map((s) => {
           const selected = s.id === activeId;
           const { label, dot } = STATES[s.state];
+          const account = s.kind === "terminal" ? s.info.account : s.info.accountLabel;
           return (
             <div key={s.id} className={selected ? TAB_CLASSES.selected : TAB_CLASSES.other}>
               <button
@@ -56,12 +59,17 @@ export function SessionsPage() {
               >
                 <span aria-hidden className={`size-2 rounded-full ${dot}`} />
                 <span>{s.info.serverName}</span>
-                <span className="font-mono text-muted-foreground">{s.info.account}</span>
+                <span className="font-mono text-muted-foreground">{account}</span>
+                {s.kind === "desktop" && (
+                  <Badge variant="outline" className="px-1 py-0 text-[10px]">
+                    {s.info.protocol.toUpperCase()}
+                  </Badge>
+                )}
                 <span className="sr-only">{label}</span>
               </button>
               <button
                 type="button"
-                aria-label={`Close ${s.info.serverName} as ${s.info.account}`}
+                aria-label={`Close ${s.info.serverName} as ${account}`}
                 className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                 onClick={() => store.close(s.id)}
               >
@@ -78,7 +86,11 @@ export function SessionsPage() {
           aria-labelledby={`terminal-tab-${active.id}`}
           className="flex min-h-0 flex-1 flex-col"
         >
-          <TerminalPane key={active.id} snapshot={active} />
+          {active.kind === "terminal" ? (
+            <TerminalPane key={active.id} snapshot={active} />
+          ) : (
+            <DesktopPane key={active.id} snapshot={active} />
+          )}
         </div>
       )}
     </div>

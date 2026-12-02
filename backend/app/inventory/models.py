@@ -51,6 +51,9 @@ class ServerGroup(Base):
     session_recording_days: Mapped[int] = mapped_column(SmallInteger, server_default=text("90"))
     # Whether its terminals' Files panel may browse and move files (SFTP).
     session_file_transfer: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    # Whether its desktops may share the clipboard, and its RDP desktops a drive.
+    session_desktop_clipboard: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    session_desktop_drive: Mapped[bool] = mapped_column(Boolean, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

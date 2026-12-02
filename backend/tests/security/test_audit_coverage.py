@@ -36,6 +36,19 @@ def test_exempt_lists_only_real_routes():
     assert set(EXEMPT) <= real, f"EXEMPT names routes the app does not have: {sorted(set(EXEMPT) - real)}"
 
 
+def test_the_desktop_account_and_drive_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    accounts = "/api/servers/{server_id}/desktop-accounts"
+    assert declared[("POST", accounts)] == {"server.desktop_account_added"}
+    assert declared[("PATCH", f"{accounts}/{{account_id}}")] == {"server.desktop_account_changed"}
+    assert declared[("DELETE", f"{accounts}/{{account_id}}")] == {"server.desktop_account_removed"}
+    assert declared[("PUT", "/api/remote-sessions/{session_id}/drive/content")] == {"drive.uploaded"}
+
+
 def sample_app() -> FastAPI:
     app = FastAPI()
 

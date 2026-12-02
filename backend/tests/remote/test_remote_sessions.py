@@ -13,7 +13,12 @@ from app.auth.service import actor_of
 from app.core.config import Settings
 from app.main import create_app
 from app.remote import recording_crypto, sessions
-from app.remote.actions import REMOTE_SESSION_CLOSED, REMOTE_SESSION_OPENED, REMOTE_SESSION_WATCHED
+from app.remote.actions import (
+    REMOTE_SESSION_CLOSED,
+    REMOTE_SESSION_OPENED,
+    REMOTE_SESSION_TERMINATED,
+    REMOTE_SESSION_WATCHED,
+)
 from app.remote.models import RecordingChunk
 
 
@@ -115,6 +120,7 @@ async def test_close_session_records_the_closed_event_once(setting):
         "duration_seconds": 12,
         "exit_status": None,
         "recording_bytes": None,
+        "protocol": "ssh",
     }
     assert str(event.source_ip) == "127.0.0.1"
     assert again == 0
@@ -207,7 +213,7 @@ async def test_session_event_carries_the_session_and_its_person(setting):
     assert (event.action, event.result, event.actor) == (REMOTE_SESSION_WATCHED, "success", owner)
     assert (event.target.type, event.target.id, event.target.name) == ("server", str(server.id), "web-1")
     assert event.context == {"server_group_id": str(group.id), "remote_session": str(facts.id)}
-    assert event.result_detail == {"user_id": str(user.id), "user_name": "Ada", "mode": "read_only"}
+    assert event.result_detail == {"user_id": str(user.id), "user_name": "Ada", "protocol": "ssh", "mode": "read_only"}
     assert (event.reason, event.source) == ("Check", a_source())
 
 
@@ -221,7 +227,7 @@ async def test_session_event_of_a_removed_server_has_no_target_id(setting):
 
     assert (event.target.id, event.target.name) == (None, "web-1")
     assert event.result == "failure" and event.reason is None
-    assert event.result_detail == {"user_id": str(user.id), "user_name": "Ada"}
+    assert event.result_detail == {"user_id": str(user.id), "user_name": "Ada", "protocol": "ssh"}
 
 
 async def test_a_record_failure_leaves_no_row(setting, monkeypatch):
@@ -256,6 +262,75 @@ async def test_attempt_event_is_a_failure_with_the_refusal(setting):
         "protocol": "ssh",
     }
     assert event.source == a_source()
+
+
+async def test_a_desktop_is_opened_with_its_protocol_and_port(setting):
+    user, group, server = setting
+    opened = await sessions.open_session(
+        server, user, account="Administrator", reason=None, source=a_source(), protocol="rdp", port=3389
+    )
+
+    [row] = await session_rows()
+    assert row.protocol == "rdp"
+    assert opened.protocol == "rdp"
+    [event] = await events(REMOTE_SESSION_OPENED)
+    assert event.result_detail == {"account": "Administrator", "address": "10.0.0.7", "port": 3389, "protocol": "rdp"}
+
+
+async def test_a_desktop_attempt_carries_its_protocol_and_port(setting):
+    user, _, server = setting
+    event = sessions.attempt_event(
+        server, user, account="ops", reason=None, source=None, refusal="unreachable", protocol="vnc", port=5900
+    )
+
+    assert event.result_detail == {
+        "reason": "unreachable",
+        "account": "ops",
+        "address": "10.0.0.7",
+        "port": 5900,
+        "protocol": "vnc",
+    }
+
+
+async def test_a_desktops_closed_event_carries_its_protocol(setting):
+    user, _, server = setting
+    opened = await sessions.open_session(
+        server, user, account="ops", reason=None, source=a_source(), protocol="rdp", port=3389
+    )
+
+    await sessions.close_session(opened, end_reason="closed", exit_status=None, actor=actor_of(user), source=None)
+
+    [event] = await events(REMOTE_SESSION_CLOSED)
+    assert event.result_detail["protocol"] == "rdp"
+
+
+async def test_close_stale_keeps_the_protocol(setting):
+    user, _, server = setting
+    desktop = await sessions.open_session(server, user, account="ops", reason=None, source=None, protocol="vnc")
+    terminal = await _open(user, server)
+
+    await sessions.close_stale()
+
+    closed = {event.context["remote_session"]: event for event in await events(REMOTE_SESSION_CLOSED)}
+    assert closed[str(desktop.id)].result_detail["protocol"] == "vnc"
+    assert closed[str(terminal.id)].result_detail["protocol"] == "ssh"
+
+
+async def test_session_event_of_a_desktop_carries_its_protocol(setting):
+    user, group, server = setting
+    facts = sessions.SessionFacts(
+        id=uuid.uuid4(),
+        server_id=server.id,
+        server_name="web-1",
+        group_id=group.id,
+        user_id=user.id,
+        user_name="Ada",
+        protocol="rdp",
+    )
+
+    event = sessions.session_event(REMOTE_SESSION_TERMINATED, facts, actor_of(user), source=None)
+
+    assert event.result_detail == {"user_id": str(user.id), "user_name": "Ada", "protocol": "rdp"}
 
 
 async def test_close_stale_closes_every_open_row_as_the_backend(setting):

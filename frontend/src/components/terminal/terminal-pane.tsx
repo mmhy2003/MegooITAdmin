@@ -36,7 +36,7 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
   const [filesOpen, setFilesOpen] = useState(false);
 
   useEffect(() => {
-    const session = store.session(id);
+    const session = store.terminal(id);
     const el = ref.current;
     if (session === undefined || el === null) return;
     session.attach(el);
@@ -51,7 +51,7 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
 
   // The terminal's width changes with the panel.
   useEffect(() => {
-    store.session(id)?.fit();
+    store.terminal(id)?.fit();
   }, [store, id, filesOpen]);
 
   const left =

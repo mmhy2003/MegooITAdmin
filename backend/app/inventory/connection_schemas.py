@@ -1,5 +1,6 @@
 """The request and response bodies of a server's host key and connection test, and of the platform's public key."""
 
+from datetime import datetime
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, StringConstraints, field_validator
@@ -18,6 +19,7 @@ Reason = Literal[
     "sudo_too_wide",
     "account_check_failed",
     "ssh_error",
+    "rdp_error",
 ]
 CheckName = Literal[
     "host_key", "platform_key", "not_root", "not_in_docker_group", "in_log_groups", "sudo_checker", "sudo_limited"
@@ -42,6 +44,9 @@ class HostKeyFetchResult(BaseModel):
     reason: Reason | None
     fingerprint: str | None
     type: str | None
+    # Only for a certificate: what it says of itself.
+    subject: str | None = None
+    not_after: datetime | None = None
 
 
 class HostKeyPin(BaseModel):

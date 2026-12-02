@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
+import { DesktopPlayer } from "@/components/audit/desktop-player";
+import { DesktopWatchPane } from "@/components/audit/desktop-watch-pane";
 import { EndSessionDialog } from "@/components/audit/end-session-dialog";
 import { FileActions } from "@/components/audit/file-actions";
 import { RECORDING_TEXTS, RecordingPlayer } from "@/components/audit/recording-player";
@@ -15,7 +17,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { PlatformRole } from "@/lib/access";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
-import { endReasonLabel, getSession, type RemoteSession } from "@/lib/remote-sessions";
+import { loadPlayer, type PlayerFactory } from "@/lib/desktop/replay";
+import type { GuacClientFactory } from "@/lib/desktop/session";
+import { endReasonLabel, getSession, PROTOCOL_LABELS, type RemoteSession } from "@/lib/remote-sessions";
 import { createViewXterm, type ViewTerminalFactory } from "@/lib/terminal/xterm";
 
 function BackLink() {
@@ -28,14 +32,19 @@ function BackLink() {
 
 /**
  * `/audit/sessions/[sessionId]`, where every event of a session links: its facts, then the watch of a live session
- * for an Owner, or the replay of an ended one, and its file actions. Only Owners and Auditors read sessions; anyone else gets the placeholder.
+ * for an Owner (a terminal's or a desktop's, which has its own End session button), or the replay of an ended one (a terminal's or a desktop's player, by its protocol), and its file
+ * actions. Only Owners and Auditors read sessions; anyone else gets the placeholder.
  */
 export function SessionPage({
   sessionId,
   createTerminal = createViewXterm,
+  createPlayer = loadPlayer,
+  createGuacClient,
 }: {
   sessionId: string;
   createTerminal?: ViewTerminalFactory;
+  createPlayer?: PlayerFactory;
+  createGuacClient?: GuacClientFactory;
 }) {
   // `undefined` while /auth/me is read; `null` for a person with no platform role.
   const [role, setRole] = useState<PlatformRole | null | undefined>(undefined);
@@ -88,13 +97,14 @@ export function SessionPage({
 
   const live = session.ended_at === null;
   const owner = role === "owner";
+  const desktop = session.protocol !== "ssh";
   return (
     <div className="space-y-6">
       {error && <Alert variant="destructive">{messageFor(error)}</Alert>}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <h2 className="text-xl font-semibold tracking-tight">{`${session.user_name} on ${session.server_name}`}</h2>
         <div className="flex flex-wrap gap-2">
-          {live && owner && (
+          {live && owner && !desktop && (
             <Button variant="destructive" onClick={() => setEnding(true)}>
               End session
             </Button>
@@ -105,20 +115,32 @@ export function SessionPage({
       <Facts session={session} />
       {session.recording_state === "live" &&
         (owner ? (
-          <WatchPane sessionId={session.id} createTerminal={createTerminal} onSessionEnded={reload} />
+          desktop ? (
+            <DesktopWatchPane
+              sessionId={session.id}
+              createGuacClient={createGuacClient}
+              onSessionEnded={reload}
+              onEnd={() => setEnding(true)}
+            />
+          ) : (
+            <WatchPane sessionId={session.id} createTerminal={createTerminal} onSessionEnded={reload} />
+          )
         ) : (
           <p className="text-muted-foreground">You can replay this session after it ends.</p>
         ))}
-      {session.recording_state === "available" && (
-        <RecordingPlayer sessionId={session.id} createTerminal={createTerminal} />
-      )}
+      {session.recording_state === "available" &&
+        (desktop ? (
+          <DesktopPlayer sessionId={session.id} createPlayer={createPlayer} />
+        ) : (
+          <RecordingPlayer sessionId={session.id} createTerminal={createTerminal} />
+        ))}
       {session.recording_state === "deleted" && (
         <p className="text-muted-foreground">{RECORDING_TEXTS.recording_deleted}</p>
       )}
       {session.recording_state === "not_recorded" && (
         <p className="text-muted-foreground">{RECORDING_TEXTS.not_recorded}</p>
       )}
-      <FileActions sessionId={session.id} live={live} />
+      <FileActions sessionId={session.id} live={live} desktop={desktop} />
       {owner && (
         <EndSessionDialog
           session={live ? session : null}
@@ -137,6 +159,7 @@ function Facts({ session }: { session: RemoteSession }) {
       <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-[max-content_1fr] lg:grid-cols-[max-content_1fr_max-content_1fr]">
         <Fact term="Person">{session.user_name}</Fact>
         <Fact term="Server">{session.server_name}</Fact>
+        <Fact term="Type">{PROTOCOL_LABELS[session.protocol]}</Fact>
         <Fact term="Group">{session.group_name ?? "Deleted"}</Fact>
         <Fact term="Account" mono>
           {session.account}

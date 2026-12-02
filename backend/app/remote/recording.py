@@ -5,6 +5,10 @@ its data (4 bytes), all big-endian, then the data. The Recorder buffers encoded 
 piece of the recording, sealed with recording_crypto, every FLUSH_EVERY seconds (the caller's timer) or once
 FLUSH_BYTES are pending; an event never spans two pieces. The first event of a recording is the terminal's size at
 open. stream() reads the pieces back in order as one replay stream: MAGIC, the events, then an END event.
+
+A desktop records the Guacamole instructions it carries as OUTPUT (from guacd) and INPUT (the person's pointer)
+events, in larger pieces (flush_bytes). guac_stream() reads them back as a plain Guacamole dump: the instructions in
+order, then guac.MARKER once the whole recording was read.
 """
 
 import asyncio
@@ -17,6 +21,7 @@ from uuid import UUID
 from sqlalchemy import select
 
 from app.core.db import SessionLocal
+from app.desktop import guac
 from app.remote.models import RecordingChunk
 from app.remote.recording_crypto import RecordingUndecryptable, open_piece, seal_piece
 
@@ -89,8 +94,10 @@ class Recorder:
         cols: int,
         rows: int,
         now: Callable[[], float] = time.monotonic,
+        flush_bytes: int = FLUSH_BYTES,
     ) -> None:
         self._session_id = session_id
+        self._flush_bytes = flush_bytes
         self._key = key
         self._max_bytes = max_bytes
         self._now = now
@@ -111,7 +118,7 @@ class Recorder:
             raise RecordingLimit
         self.data_bytes += len(data)
         self._add(kind, data)
-        if len(self._pending) >= FLUSH_BYTES:
+        if len(self._pending) >= self._flush_bytes:
             await self.flush()
 
     async def output(self, data: bytes) -> None:
@@ -143,10 +150,9 @@ class Recorder:
         return self.stored_bytes
 
 
-async def stream(session_id: UUID, key: bytes) -> AsyncIterator[bytes]:
-    """The replay stream of a recording, under its unwrapped key. A piece that does not open ends it without END."""
-    yield MAGIC
-    last, last_t = -1, 0
+async def _pieces(session_id: UUID) -> AsyncIterator[tuple[int, bytes]]:
+    """The sealed pieces of a recording in seq order, STREAM_BATCH per query."""
+    last = -1
     while True:
         async with SessionLocal() as db:
             rows = (
@@ -158,15 +164,45 @@ async def stream(session_id: UUID, key: bytes) -> AsyncIterator[bytes]:
                 )
             ).all()
         for seq, data in rows:
-            try:
-                plain = open_piece(key, session_id, seq, data)
-            except RecordingUndecryptable:
-                return
-            events = decode(plain)
-            if events:
-                last_t = events[-1].t_ms
             last = seq
-            yield plain
+            yield seq, data
         if len(rows) < STREAM_BATCH:
-            break
+            return
+
+
+async def stream(session_id: UUID, key: bytes) -> AsyncIterator[bytes]:
+    """The replay stream of a recording, under its unwrapped key. A piece that does not open ends it without END."""
+    yield MAGIC
+    last_t = 0
+    async for seq, data in _pieces(session_id):
+        try:
+            plain = open_piece(key, session_id, seq, data)
+        except RecordingUndecryptable:
+            return
+        events = decode(plain)
+        if events:
+            last_t = events[-1].t_ms
+        yield plain
     yield encode(RecEvent(last_t, END, b""))
+
+
+async def guac_stream(session_id: UUID, key: bytes, recording_bytes: int | None) -> AsyncIterator[bytes]:
+    """A desktop's recording replays as a plain Guacamole dump: the data of its OUTPUT and INPUT events in order (a
+    RESIZE is not an instruction), then guac.MARKER. A missing piece (the first is seq 0), a piece that does not open
+    or one that does not decode ends it without the marker, so a player can tell a damaged recording from a whole
+    one. So do pieces that do not add up to the row's recording_bytes, which tell a missing last piece; None (the last
+    piece was not written) counts as no pieces."""
+    expected = 0
+    stored = 0
+    async for seq, data in _pieces(session_id):
+        if seq != expected:
+            return
+        try:
+            events = decode(open_piece(key, session_id, seq, data))
+        except (RecordingUndecryptable, ValueError):
+            return
+        yield b"".join(event.data for event in events if event.kind in (OUTPUT, INPUT))
+        expected += 1
+        stored += len(data)
+    if stored == (recording_bytes or 0):
+        yield guac.MARKER

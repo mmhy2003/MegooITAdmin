@@ -30,6 +30,7 @@ export type StartResult = { ok: true } | { ok: false; detail: string };
  * `fileTransfer` is whether its group allowed file transfer when it opened.
  */
 export type SessionSnapshot = {
+  kind: "terminal";
   id: string;
   info: TerminalInfo;
   state: TerminalState;
@@ -93,6 +94,7 @@ export class TerminalSession {
     this.#now = options.now ?? Date.now;
     this.transfers = new Transfers(() => this.#snapshot.sessionId, () => this.touch());
     this.#snapshot = {
+      kind: "terminal",
       id,
       info,
       state: "connecting",

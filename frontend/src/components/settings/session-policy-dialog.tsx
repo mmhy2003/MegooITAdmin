@@ -44,7 +44,8 @@ function newHours(): SessionHours {
 
 /**
  * The Owner sets what a group's remote access requires (a reason, a code, allowed hours and the idle timeout), whether
- * it allows file transfer, and how long the group keeps its recordings.
+ * it allows file transfer and, on desktops, the clipboard and a shared drive, and how long the group keeps its
+ * recordings.
  */
 export function SessionPolicyDialog({ group, open, onOpenChange, onSaved }: Props) {
   return (
@@ -62,6 +63,8 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
   const [requireReason, setRequireReason] = useState(saved.require_reason);
   const [requireCode, setRequireCode] = useState(saved.require_second_factor);
   const [fileTransfer, setFileTransfer] = useState(saved.file_transfer);
+  const [clipboard, setClipboard] = useState(saved.desktop_clipboard);
+  const [drive, setDrive] = useState(saved.desktop_drive);
   const [limited, setLimited] = useState(saved.hours !== null);
   // Kept while the switch is off, so turning it on again brings the same hours back.
   const [hours, setHours] = useState<SessionHours>(saved.hours ?? newHours);
@@ -86,6 +89,8 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
     idle_minutes: idleMinutes,
     recording_days: recordingDays,
     file_transfer: fileTransfer,
+    desktop_clipboard: clipboard,
+    desktop_drive: drive,
   };
   const unchanged = JSON.stringify(policy) === JSON.stringify(saved);
 
@@ -152,6 +157,37 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
             Upload, download, rename, delete and edit in the terminal&apos;s Files panel. Every action is recorded with
             its hash.
           </p>
+        </div>
+        <div className="space-y-3">
+          <h3 className="text-sm font-medium">Desktops</h3>
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Switch
+                id="policy-desktop-clipboard"
+                aria-describedby="policy-desktop-clipboard-hint"
+                checked={clipboard}
+                onCheckedChange={setClipboard}
+              />
+              <Label htmlFor="policy-desktop-clipboard">Clipboard</Label>
+            </div>
+            <p id="policy-desktop-clipboard-hint" className="text-sm text-muted-foreground">
+              Copy and paste text between the browser and desktops. Each use is audited, without its content.
+            </p>
+          </div>
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Switch
+                id="policy-desktop-drive"
+                aria-describedby="policy-desktop-drive-hint"
+                checked={drive}
+                onCheckedChange={setDrive}
+              />
+              <Label htmlFor="policy-desktop-drive">Shared drive</Label>
+            </div>
+            <p id="policy-desktop-drive-hint" className="text-sm text-muted-foreground">
+              Move files through a drive inside Windows desktops (RDP only). Each file is audited with its SHA-256.
+            </p>
+          </div>
         </div>
         <div className="space-y-3">
           <div className="flex items-center gap-2">

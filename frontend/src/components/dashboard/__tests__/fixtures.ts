@@ -33,6 +33,10 @@ export function server(
     can_connect: true,
     can_view_logs: false,
     metrics_interval_seconds: 5,
+    desktop_protocol: null,
+    desktop_account_count: 0,
+    can_connect_desktop: false,
+    certificate: null,
     monitoring: state === null ? null : { state, reason, since: "2026-11-26T11:00:00Z", last_sample_at: null },
     ...extra,
   };

@@ -7,6 +7,7 @@ import {
   getSession,
   listFileActions,
   listSessions,
+  PROTOCOL_LABELS,
   RECORDING_STATE_TEXTS,
   terminateSession,
 } from "@/lib/remote-sessions";
@@ -58,10 +59,22 @@ describe("listSessions", () => {
     expect(call(1)[0]).toBe("/api/remote-sessions?state=ended");
   });
 
+  it("puts the type in the query", async () => {
+    answer(empty);
+    await listSessions({ type: "desktop", state: "live" });
+    expect(call()[0]).toBe("/api/remote-sessions?state=live&type=desktop");
+  });
+
   it("marks a background re-read", async () => {
     answer(empty);
     await listSessions({}, 1, true);
     expect(call()[1].headers).toEqual({ "x-megoo-background": "1" });
+  });
+});
+
+describe("PROTOCOL_LABELS", () => {
+  it("names the three protocols", () => {
+    expect(PROTOCOL_LABELS).toEqual({ ssh: "SSH", rdp: "RDP", vnc: "VNC" });
   });
 });
 

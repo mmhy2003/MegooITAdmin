@@ -139,8 +139,8 @@ export function AccessForm({ value, groups, onChange }: Props) {
             );
           })}
           <p className="text-sm text-muted-foreground">
-            Only Connect SSH and Connect RDP are checked by the app for now. The other switches are saved for the
-            features that come later.
+            Only Connect SSH and Connect desktop are checked by the app for now. The other switches are saved for
+            the features that come later.
           </p>
         </div>
       )}

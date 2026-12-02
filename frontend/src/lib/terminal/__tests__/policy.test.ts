@@ -22,6 +22,8 @@ describe("DEFAULT_POLICY", () => {
       idle_minutes: 15,
       recording_days: 90,
       file_transfer: false,
+      desktop_clipboard: false,
+      desktop_drive: false,
     });
     expect(WARN_BEFORE_IDLE).toBe(60);
     expect([MIN_RECORDING_DAYS, MAX_RECORDING_DAYS]).toEqual([1, 3650]);

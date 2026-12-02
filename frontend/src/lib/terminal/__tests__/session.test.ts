@@ -139,9 +139,9 @@ describe("TerminalSession.start", () => {
     });
   });
 
-  it("has no watchers, no end note and no file transfer at first", () => {
+  it("is a terminal's snapshot, with no watchers, no end note and no file transfer at first", () => {
     const s = make();
-    expect(s.snapshot()).toMatchObject({ watchers: 0, endNote: null, fileTransfer: false });
+    expect(s.snapshot()).toMatchObject({ kind: "terminal", watchers: 0, endNote: null, fileTransfer: false });
   });
 
   it("knows on opened whether file transfer is on", async () => {

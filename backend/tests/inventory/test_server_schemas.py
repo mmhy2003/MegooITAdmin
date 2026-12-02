@@ -204,3 +204,19 @@ def test_a_patch_knows_which_fields_were_sent():
 
     assert patch.model_fields_set == {"port", "role"}
     assert ServerPatch().model_fields_set == set()
+
+
+def test_a_vnc_port_defaults_to_none_and_is_kept_on_linux():
+    assert ConnectionSettings().vnc_port is None
+    assert server(connection_settings={"vnc_port": 5900}).connection_settings.vnc_port == 5900
+
+
+@pytest.mark.parametrize("port", [0, 65536])
+def test_a_vnc_port_out_of_range_fails(port):
+    with pytest.raises(ValidationError):
+        ConnectionSettings(vnc_port=port)
+
+
+def test_a_vnc_port_on_windows_fails():
+    with pytest.raises(ValidationError, match="vnc_port"):
+        server(os="windows", port=3389, connection_settings={"vnc_port": 5900})

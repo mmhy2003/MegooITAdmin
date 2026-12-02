@@ -33,11 +33,12 @@ RUN = "megoocolab-runner services run stack -- uv run pytest -m stack"
 NETWORKS = {
     "caddy": {"edge"},
     "frontend": {"edge"},
-    "backend": {"edge", "core", "servers"},
+    "backend": {"edge", "core", "servers", "desktop"},
     "collector": {"core", "servers"},
     "logs": {"core", "servers"},
     "db": {"core", "exec"},
     "valkey": {"core"},
+    "guacd": {"desktop", "desktop_egress"},
 }
 
 
@@ -151,7 +152,7 @@ def test_caddy_passes_the_upstream_proxys_forwarded_proto_on():
     assert response.headers["location"].startswith("https://")
 
 
-def test_the_stack_has_exactly_its_seven_services():
+def test_the_stack_has_exactly_its_eight_services():
     assert set(_model()["services"]) == set(NETWORKS)
 
 
@@ -166,16 +167,17 @@ def test_each_service_is_only_on_its_own_networks():
         assert set(_model()["services"][name]["networks"]) == networks, name
 
 
-def test_core_exec_and_sandbox_are_internal_and_edge_and_servers_are_not():
+def test_core_exec_sandbox_and_desktop_are_internal_and_edge_servers_and_desktop_egress_are_not():
     networks = _declared()["networks"]
-    assert set(networks) == {"edge", "core", "servers", "exec", "sandbox"}
-    assert {name for name, network in networks.items() if network.get("internal")} == {"core", "exec", "sandbox"}
+    assert set(networks) == {"edge", "core", "servers", "exec", "sandbox", "desktop", "desktop_egress"}
+    internal = {name for name, network in networks.items() if network.get("internal")}
+    assert internal == {"core", "exec", "sandbox", "desktop"}
 
 
 def test_the_backend_mounts_the_ssh_key_volume_and_the_collector_and_the_logs_worker_read_it():
     services = _model()["services"]
     for name, read_only in (("backend", False), ("collector", True), ("logs", True)):
-        volumes = services[name]["volumes"]
+        volumes = [v for v in services[name]["volumes"] if v["source"] == "ssh_key"]
         assert [(v["type"], v["source"], v["target"]) for v in volumes] == [("volume", "ssh_key", "/var/lib/megooitadmin/ssh")], name
         assert volumes[0].get("read_only", False) is read_only, name
     mounting = {"backend", "collector", "logs"}
@@ -184,8 +186,25 @@ def test_the_backend_mounts_the_ssh_key_volume_and_the_collector_and_the_logs_wo
     assert "ssh_key" in _model()["volumes"]
 
 
-def test_docker_compose_yml_holds_no_fake_server():
-    assert "fake-server" not in _declared()["services"]
+def test_the_backend_and_guacd_share_the_desktop_drive_volume_and_no_other_service_mounts_it():
+    services = _model()["services"]
+    drive = ("volume", "desktop_drive", "/var/lib/megooitadmin/drive")
+    for name in ("backend", "guacd"):
+        assert drive in [(v["type"], v["source"], v["target"]) for v in services[name]["volumes"]], name
+    mounting = {
+        name for name, service in services.items()
+        if any(v["source"] == "desktop_drive" for v in service.get("volumes", []))
+    }
+    assert mounting == {"backend", "guacd"}
+    assert services["backend"]["environment"]["DESKTOP_DRIVE_DIR"] == "/var/lib/megooitadmin/drive"
+
+
+def test_guacd_runs_as_the_backends_user_id():
+    assert _model()["services"]["guacd"]["user"] == "10001:10001"
+
+
+def test_docker_compose_yml_holds_no_fake_server_and_no_fake_desktop():
+    assert not {"fake-server", "fake-desktop"} & set(_declared()["services"])
 
 
 def _written(path: Path) -> dict:
@@ -1131,6 +1150,120 @@ def test_the_owner_moves_files_over_sftp_through_caddy(owner):
         socket.send(b"exit\n")
         ended = _ended_from(socket)
     assert (ended["type"], ended["reason"]) == ("ended", "exited"), ended
+
+
+def _desktop_socket_url() -> str:
+    return _env("STACK_URL").replace("http", "ws", 1) + "/api/ws/desktop"
+
+
+# The fake desktop's throwaway passwords (tools/fake-desktop/entrypoint.sh): desk's over RDP, and VNC's.
+DESKTOP_PASSWORD = "desk-password-1"
+VNC_PASSWORD = "vnc-pass"
+
+
+def _desktop_lab(owner: httpx.Client, group_name: str, name: str, protocol: str) -> tuple[str, str]:
+    """The fake desktop as a server in a group of its own, with the account a desktop signs in as: for rdp a Windows
+    server at its RDP port, its certificate fetched and pinned, and desk; for vnc a Linux server with its VNC port,
+    and the VNC password. Returns the server's id and the account's."""
+    group = owner.post("/api/server-groups", json={"name": group_name}).json()["id"]
+    if protocol == "rdp":
+        server = {"name": name, "address": "fake-desktop", "group_id": group, "os": "windows", "port": 3389}
+        account = {"username": "desk", "password": DESKTOP_PASSWORD}
+    else:
+        server = {
+            "name": name, "address": "fake-desktop", "group_id": group, "os": "linux", "port": 22,
+            "connection_settings": {"vnc_port": 5900},
+        }
+        account = {"password": VNC_PASSWORD}
+    response = owner.post("/api/servers", json=server)
+    assert response.status_code == 200, response.text
+    server_id = response.json()["id"]
+    if protocol == "rdp":
+        fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+        assert (fetched["ok"], fetched["type"]) == (True, "x509"), fetched
+        pinned = owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]})
+        assert pinned.status_code == 200, pinned.text
+        assert pinned.json()["host_key_state"] == "pinned", pinned.json()
+    added = owner.post(f"/api/servers/{server_id}/desktop-accounts", json=account)
+    assert added.status_code == 201, added.text
+    return server_id, added.json()["id"]
+
+
+@contextmanager
+def _open_desktop(owner: httpx.Client, server_id: str, account_id: str, protocol: str) -> Iterator[tuple]:
+    """A desktop socket on the server as the account, at 1024 by 768 and 96 DPI, and its opened message."""
+    origin = Origin(_env("STACK_URL"))
+    cookie = {"Cookie": f"megoo_session={owner.cookies.get('megoo_session')}"}
+    request = {
+        "type": "open", "server_id": server_id, "account_id": account_id, "reason": "stack test",
+        "width": 1024, "height": 768, "dpi": 96,
+    }
+    with connect(_desktop_socket_url(), origin=origin, additional_headers=cookie, open_timeout=10) as socket:
+        socket.send(json.dumps(request))
+        assert json.loads(socket.recv(timeout=10)) == {"type": "accepted"}
+        # guacd signs in and the backend waits for the remote screen's first frame, at most 30 s.
+        opened = json.loads(socket.recv(timeout=40))
+        assert (opened["type"], opened["protocol"]) == ("opened", protocol), opened
+        yield socket, opened
+
+
+def _instructions_until_sync(socket, timeout: float = 30) -> bytes:
+    """guacd's instructions the socket sends, read until they hold a sync. Text messages (watchers, active) may come
+    between the binary frames."""
+    received = b""
+    deadline = time.monotonic() + timeout
+    while b"4.sync," not in received:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            pytest.fail(f"Not within {timeout:.0f} s: a sync from the desktop, after {len(received)} bytes")
+        message = socket.recv(timeout=left)
+        if isinstance(message, bytes):
+            received += message
+    return received
+
+
+def _mouse(x: int, y: int, buttons: int) -> bytes:
+    args = (str(x), str(y), str(buttons))
+    return ("5.mouse," + ",".join(f"{len(arg)}.{arg}" for arg in args) + ";").encode()
+
+
+def test_the_owner_works_a_desktop_replays_it_and_ends_another_through_caddy(owner):
+    server_id, account_id = _desktop_lab(owner, "desktop-lab", "desk-1", "rdp")
+    with _open_desktop(owner, server_id, account_id, "rdp") as (socket, opened):
+        _instructions_until_sync(socket)
+        for x, y, buttons in ((100, 100, 0), (200, 150, 0), (200, 150, 1), (200, 150, 0)):
+            socket.send(_mouse(x, y, buttons))
+    sid = opened["session_id"]
+
+    found: list[dict] = []
+
+    def recorded() -> bool:
+        items = owner.get("/api/remote-sessions", params={"type": "desktop"}).json()["items"]
+        found[:] = [item for item in items if item["id"] == sid]
+        return bool(found) and found[0]["ended_at"] is not None and found[0]["recording_state"] == "available"
+
+    _wait(recorded, 20, "the desktop listed as ended with its recording available")
+    assert (found[0]["protocol"], found[0]["account"], found[0]["end_reason"]) == ("rdp", "desk", "disconnected")
+    replay = owner.get(f"/api/remote-sessions/{sid}/recording", timeout=30)
+    assert replay.status_code == 200, replay.text
+    assert replay.headers["x-recording-format"] == "guacamole"
+    assert replay.content.endswith(b"9.megoo-end;")
+    assert b"4.sync," in replay.content
+    assert _mouse(200, 150, 1) in replay.content
+
+    with _open_desktop(owner, server_id, account_id, "rdp") as (socket, opened):
+        sid2 = opened["session_id"]
+        response = owner.post(f"/api/remote-sessions/{sid2}/terminate", json={"reason": "stack test"})
+        assert response.status_code == 200, response.text
+        assert response.json() == {"closed": True}
+        ended = _ended_from(socket)
+    assert (ended["type"], ended["reason"], ended["note"]) == ("ended", "terminated", "stack test"), ended
+    UUID(sid2)  # only a UUID goes into the SQL
+    assert _owner_sql(f"SELECT end_reason FROM remote_sessions WHERE id = '{sid2}'").strip() == "terminated"
+
+    vnc_id, vnc_account = _desktop_lab(owner, "desktop-vnc-lab", "desk-vnc", "vnc")
+    with _open_desktop(owner, vnc_id, vnc_account, "vnc") as (socket, opened):
+        _instructions_until_sync(socket)
 
 
 def test_after_sign_out_pages_redirect_to_login(owner):

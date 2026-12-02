@@ -22,6 +22,8 @@ function policyText(policy: SessionPolicy): string {
   if (policy.require_second_factor) parts.push("Code");
   if (policy.hours) parts.push(`${daysText(policy.hours.days)} ${policy.hours.from}–${policy.hours.to}`);
   if (policy.file_transfer) parts.push("file transfer");
+  if (policy.desktop_clipboard) parts.push("clipboard");
+  if (policy.desktop_drive) parts.push("shared drive");
   if (policy.recording_days !== DEFAULT_POLICY.recording_days) parts.push(`recordings ${policy.recording_days} days`);
   if (parts.length === 0 && policy.idle_minutes === DEFAULT_POLICY.idle_minutes) return "None";
   return [...parts, `idle ${policy.idle_minutes} min`].join(" · ");

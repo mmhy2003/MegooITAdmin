@@ -1,0 +1,18 @@
+# The fake desktop of the stack set and of make up STACK=dev|e2e, without a published port: on servers, where the
+# backend reads its certificate, and on desktop_egress, where guacd reaches it, both at fake-desktop, RDP on 3389 and
+# VNC on 5900. A real server is outside both networks and reached from either. The real instance never gets it.
+# Paths are relative to the repository root, where docker-compose.yml is.
+services:
+  fake-desktop:
+    build: ./tools/fake-desktop
+    environment:
+      RDP_PORT: 3389
+      VNC_PORT: 5900
+    restart: unless-stopped
+    networks: [servers, desktop_egress]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<> /dev/tcp/127.0.0.1/3389 && exec 4<> /dev/tcp/127.0.0.1/5900"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 60s

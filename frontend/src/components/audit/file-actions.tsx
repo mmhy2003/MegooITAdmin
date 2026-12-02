@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useRefresh } from "@/hooks/use-refresh";
 import { ApiError } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
+import { driveErrorText } from "@/lib/desktop/drive";
 import { listFileActions } from "@/lib/remote-sessions";
 import { fileErrorText, formatBytes, type FileAction, type FileHash } from "@/lib/terminal/files";
 
@@ -21,12 +22,25 @@ const ACTION_LABELS: Record<string, string> = {
   "sftp.edited": "Edited",
   "sftp.renamed": "Renamed",
   "sftp.deleted": "Deleted",
+  "drive.uploaded": "Uploaded to shared drive",
+  "drive.downloaded": "Downloaded from shared drive",
+};
+
+/** A clipboard use, by its direction; its content is never recorded, only its size. */
+const CLIPBOARD_LABELS: Record<string, string> = {
+  to_server: "Clipboard to server",
+  to_browser: "Clipboard to browser",
 };
 
 /** How many characters of a hash the table shows; the full one is in its title and its copy button. */
 const SHORT_HASH = 12;
 
 function actionLabel(row: FileAction): string {
+  if (row.action === "remote_session.clipboard") {
+    return row.direction !== null && Object.hasOwn(CLIPBOARD_LABELS, row.direction)
+      ? CLIPBOARD_LABELS[row.direction]
+      : "Clipboard";
+  }
   const label = Object.hasOwn(ACTION_LABELS, row.action) ? ACTION_LABELS[row.action] : row.action;
   return row.via === "editor" ? `${label} (editor)` : label;
 }
@@ -42,11 +56,25 @@ function hashText({ size, sha256 }: FileHash): string {
   return parts.filter((part) => part !== null).join(", ");
 }
 
+/** The reason of a failure, in the words of the panel that refused it. */
+function failureText(row: FileAction, reason: string): string {
+  return row.action.startsWith("drive.") ? driveErrorText(reason) : fileErrorText(reason);
+}
+
 /**
- * The file actions of a terminal session, on its Audit page (mockup screen 6): each upload, download, edit, rename
- * and delete with its path, size and SHA-256. A live session's list is read again in the background.
+ * The file actions of a session, on its Audit page (mockup screen 6): a terminal's uploads, downloads, edits, renames
+ * and deletes, or a desktop's shared drive transfers and clipboard uses, with their path, size and SHA-256. A live
+ * session's list is read again in the background.
  */
-export function FileActions({ sessionId, live = false }: { sessionId: string; live?: boolean }) {
+export function FileActions({
+  sessionId,
+  live = false,
+  desktop = false,
+}: {
+  sessionId: string;
+  live?: boolean;
+  desktop?: boolean;
+}) {
   const [list, setList] = useState<{ items: FileAction[]; truncated: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -70,14 +98,16 @@ export function FileActions({ sessionId, live = false }: { sessionId: string; li
     <Card>
       <CardHeader>
         <CardTitle>
-          <h3>File actions</h3>
+          <h3>{desktop ? "File and clipboard actions" : "File actions"}</h3>
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         {error && <Alert variant="destructive">{messageFor(error)}</Alert>}
         {list === null && error === null && <Skeleton className="h-24 w-full" />}
         {list !== null && list.items.length === 0 && (
-          <p className="text-muted-foreground">No file actions in this session.</p>
+          <p className="text-muted-foreground">
+            {desktop ? "No file or clipboard actions in this session." : "No file actions in this session."}
+          </p>
         )}
         {list !== null && list.items.length > 0 && (
           <Table>
@@ -126,7 +156,7 @@ function ActionRow({ row }: { row: FileAction }) {
         {failed ? (
           <div className="space-y-1">
             <Badge variant="destructive">Failed</Badge>
-            {row.reason !== null && <p>{fileErrorText(row.reason)}</p>}
+            {row.reason !== null && <p>{failureText(row, row.reason)}</p>}
             {row.bytes_sent !== null && <p className="text-muted-foreground">{`${formatBytes(row.bytes_sent)} sent`}</p>}
           </div>
         ) : (

@@ -5,6 +5,7 @@ import { formatTime } from "@/components/profile/profile-page";
 import { ApiError } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
 import { listFileActions } from "@/lib/remote-sessions";
+import { driveErrorText } from "@/lib/desktop/drive";
 import { fileErrorText, type FileAction } from "@/lib/terminal/files";
 
 vi.mock("@/lib/auth/navigate");
@@ -34,6 +35,7 @@ const UPLOADED: FileAction = {
   replaced: null,
   before: null,
   link_target: null,
+  direction: null,
 };
 
 function action(seq: number, change: Partial<FileAction>): FileAction {
@@ -93,6 +95,72 @@ describe("FileActions", () => {
     expect(first[5]).toBe("Success");
     expect(within(rows()[0]).getByTitle(SHA)).toHaveTextContent("aaaaaaaaaaaa");
     expect(cells(rows()[4])[2]).toBe("/home/deploy/app.conf → /home/deploy/app.conf.old");
+  });
+
+  it("lists a desktop's drive and clipboard actions under their own title", async () => {
+    vi.mocked(listFileActions).mockResolvedValue({
+      items: [
+        action(1, { action: "drive.uploaded", path: "/report.xlsx", kind: null }),
+        action(2, { action: "drive.downloaded", path: "/out/log.txt", kind: null, size: 512 }),
+        action(3, {
+          action: "remote_session.clipboard",
+          path: null,
+          kind: null,
+          sha256: null,
+          size: 42,
+          direction: "to_server",
+        }),
+        action(4, {
+          action: "remote_session.clipboard",
+          path: null,
+          kind: null,
+          sha256: null,
+          size: 7,
+          direction: "to_browser",
+        }),
+        action(5, {
+          action: "drive.uploaded",
+          path: "/big.iso",
+          kind: null,
+          result: "failure",
+          sha256: null,
+          reason: "too_large",
+        }),
+      ],
+      truncated: false,
+    });
+
+    render(<FileActions sessionId="s-1" desktop />);
+
+    expect(await screen.findByRole("heading", { name: "File and clipboard actions" })).toBeInTheDocument();
+    expect(rows().map((row) => cells(row)[1])).toEqual([
+      "Uploaded to shared drive",
+      "Downloaded from shared drive",
+      "Clipboard to server",
+      "Clipboard to browser",
+      "Uploaded to shared drive",
+    ]);
+    const upload = cells(rows()[0]);
+    expect(upload[2]).toBe("/report.xlsx");
+    expect(upload[3]).toBe("2.0 KiB");
+    expect(upload[4]).toContain("aaaaaaaaaaaa");
+    expect(upload[5]).toBe("Success");
+    expect(cells(rows()[1])[3]).toBe("512 B");
+    const clipboard = cells(rows()[2]);
+    expect(clipboard[2]).toBe("");
+    expect(clipboard[3]).toBe("42 B");
+    expect(clipboard[4]).toBe("");
+    const refused = cells(rows()[4]);
+    expect(refused[5]).toContain("Failed");
+    expect(refused[5]).toContain(driveErrorText("too_large"));
+  });
+
+  it("says when a desktop has no file or clipboard actions", async () => {
+    vi.mocked(listFileActions).mockResolvedValue({ items: [], truncated: false });
+
+    render(<FileActions sessionId="s-1" desktop />);
+
+    expect(await screen.findByText("No file or clipboard actions in this session.")).toBeInTheDocument();
   });
 
   it("copies the full hash", async () => {

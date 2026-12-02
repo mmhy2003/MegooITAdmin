@@ -61,6 +61,10 @@ const DB: Server = {
   can_view_logs: false,
   metrics_interval_seconds: 5,
   monitoring: null,
+  desktop_protocol: null,
+  desktop_account_count: 0,
+  can_connect_desktop: false,
+  certificate: null,
 };
 
 const FINGERPRINT = "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
@@ -242,6 +246,8 @@ function mockApi(
     }
     if (path === "/servers/s-1/host-key/fetch") return new Promise(() => {});
     if (path === "/servers/s-1/terminal-access") return new Promise(() => {});
+    if (path === "/servers/s-1/desktop-access") return new Promise(() => {});
+    if (path === "/servers/s-1/desktop-accounts") return [];
     if (path === "/ssh/public-key") return { public_key: "ssh-ed25519 AAAAplatform megooitadmin" };
     if (path === "/server-groups") return [];
     if (path === "/server-tags") return [];
@@ -1003,6 +1009,235 @@ describe("ServerPage", () => {
 
       await screen.findByRole("heading", { name: "db-01", level: 2 });
       expect(screen.queryByText(OFF)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("A Windows server's certificate", () => {
+    const CERT = "SHA256:AB:CD:EF:01:23";
+    const WIN_NOT_PINNED: Server = {
+      ...DB,
+      name: "win-01",
+      os: "windows",
+      port: 3389,
+      can_connect: false,
+      desktop_protocol: "rdp",
+      can_connect_desktop: true,
+    };
+    const WIN_PINNED: Server = {
+      ...WIN_NOT_PINNED,
+      host_key_state: "pinned",
+      host_key_fingerprint: CERT,
+      host_key_type: "x509",
+      host_key_pinned_at: "2026-11-03T10:00:00Z",
+      certificate: { subject: "CN=win-01", not_after: "2027-05-01T00:00:00Z" },
+    };
+    const WIN_CHANGED: Server = {
+      ...WIN_PINNED,
+      host_key_state: "changed",
+      host_key_changed_at: "2026-11-04T11:00:00Z",
+      host_key_offered: { fingerprint: "SHA256:99:88", type: "x509", at: "2026-11-04T11:00:00Z" },
+    };
+
+    it.each([
+      {
+        server: WIN_NOT_PINNED,
+        badge: "Certificate not pinned",
+        banner: "The certificate of win-01 is not pinned yet. Nothing connects to it until it is.",
+        button: "Pin certificate",
+      },
+      { server: WIN_PINNED, badge: "Certificate pinned", banner: null, button: null },
+      {
+        server: WIN_CHANGED,
+        badge: "Certificate changed",
+        banner: "Certificate changed: desktops of win-01 are blocked",
+        button: "Review certificate",
+      },
+    ])("shows a manager the $badge badge, banner and button", async ({ server, badge, banner, button }) => {
+      mockApi(server);
+      render(<ServerPage serverId="s-1" />);
+
+      await screen.findByRole("heading", { name: "win-01", level: 2 });
+      expect(screen.getByText(badge)).toHaveAttribute("data-slot", "badge");
+      expect(screen.queryByText(/^Host key/)).not.toBeInTheDocument();
+      if (banner) expect(screen.getByText(banner)).toBeInTheDocument();
+      for (const name of ["Pin certificate", "Review certificate"]) {
+        if (name === button) expect(screen.getByRole("button", { name })).toBeEnabled();
+        else expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+      }
+      expect(screen.queryByRole("button", { name: "Test connection" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Platform access" })).not.toBeInTheDocument();
+    });
+
+    it("shows the pinned certificate's fingerprint, subject, expiry and pin time", async () => {
+      mockApi(WIN_PINNED);
+      render(<ServerPage serverId="s-1" />);
+
+      await screen.findByRole("heading", { name: "win-01", level: 2 });
+      const field = card("Connection").getByText("Certificate").nextSibling as HTMLElement;
+      expect(within(field).getByText(CERT)).toHaveClass("font-mono");
+      expect(field).toHaveTextContent("CN=win-01");
+      expect(field).toHaveTextContent(`Expires ${formatTime("2027-05-01T00:00:00Z")}`);
+      expect(field).toHaveTextContent(`Pinned ${formatTime(WIN_PINNED.host_key_pinned_at!)}`);
+      expect(card("Connection").queryByText("Host key")).not.toBeInTheDocument();
+    });
+
+    it("says the certificate is not pinned yet in the field", async () => {
+      mockApi(WIN_NOT_PINNED);
+      render(<ServerPage serverId="s-1" />);
+
+      await screen.findByRole("heading", { name: "win-01", level: 2 });
+      expect(card("Connection").getByText("Certificate").nextSibling).toHaveTextContent("Not pinned yet");
+    });
+
+    it("tells when another certificate was seen, and asks a non-manager to have it reviewed", async () => {
+      mockApi({ ...WIN_CHANGED, can_manage: false, host_key_offered: null });
+      render(<ServerPage serverId="s-1" />);
+
+      await screen.findByRole("heading", { name: "win-01", level: 2 });
+      expect(
+        screen.getByText(
+          `On ${formatTime(WIN_CHANGED.host_key_changed_at!)} the server presented another certificate than the ` +
+            "pinned one. It may have been renewed, or someone may be in the way.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByText("The new certificate could not be read.")).toBeInTheDocument();
+      expect(screen.getByText("An Admin of staging must review it.")).toBeInTheDocument();
+    });
+
+    it("opens the pin dialog for the certificate", async () => {
+      mockApi(WIN_NOT_PINNED);
+      render(<ServerPage serverId="s-1" />);
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: "Pin certificate" }));
+      expect(screen.getByRole("dialog", { name: "Pin the certificate of win-01" })).toBeInTheDocument();
+      expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/servers/s-1/host-key/fetch", { method: "POST" });
+    });
+
+    it("opens the review dialog for the certificate", async () => {
+      mockApi(WIN_CHANGED);
+      render(<ServerPage serverId="s-1" />);
+      const user = userEvent.setup();
+
+      await user.click(await screen.findByRole("button", { name: "Review certificate" }));
+      expect(screen.getByRole("dialog", { name: "Review the certificate of win-01" })).toBeInTheDocument();
+    });
+  });
+
+  describe("Connect desktop", () => {
+    const WIN: Server = {
+      ...DB,
+      name: "win-01",
+      os: "windows",
+      port: 3389,
+      can_connect: false,
+      host_key_state: "pinned",
+      host_key_fingerprint: "SHA256:AB:CD",
+      host_key_type: "x509",
+      certificate: { subject: "CN=win-01", not_after: "2027-05-01T00:00:00Z" },
+      desktop_protocol: "rdp",
+      desktop_account_count: 1,
+      can_connect_desktop: true,
+    };
+    const VNC: Server = {
+      ...PINNED,
+      connection_settings: { username: "deploy", terminal_accounts: ["ops"], vnc_port: 5900 },
+      desktop_protocol: "vnc",
+      desktop_account_count: 1,
+      can_connect_desktop: true,
+    };
+    const VNC_WARNING = "VNC is not encrypted and the server is not verified.";
+
+    function renderPage() {
+      return render(
+        <TerminalProvider createTerminal={stubFactory().factory}>
+          <ServerPage serverId="s-1" />
+        </TerminalProvider>,
+      );
+    }
+
+    it("opens the desktop dialog on a Windows server with a pinned certificate and an account", async () => {
+      const user = userEvent.setup();
+      mockApi(WIN);
+      renderPage();
+
+      const connect = await screen.findByRole("button", { name: "Connect desktop" });
+      expect(connect).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
+      await user.click(connect);
+      expect(screen.getByRole("dialog", { name: "Connect desktop on win-01" })).toBeInTheDocument();
+      expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/servers/s-1/desktop-access");
+    });
+
+    it.each([
+      ["no desktop account", { ...WIN, desktop_account_count: 0 }],
+      ["a certificate not pinned yet", { ...WIN, host_key_state: "not_pinned" as const }],
+      ["a changed certificate", { ...WIN, host_key_state: "changed" as const }],
+    ])("disables Connect desktop for %s", async (_name, server) => {
+      mockApi(server);
+      renderPage();
+
+      expect(await screen.findByRole("button", { name: "Connect desktop" })).toBeDisabled();
+    });
+
+    it("offers no Connect desktop without the grant", async () => {
+      mockApi({ ...WIN, can_connect_desktop: false });
+      renderPage();
+
+      await screen.findByRole("heading", { name: "win-01", level: 2 });
+      expect(screen.queryByRole("button", { name: "Connect desktop" })).not.toBeInTheDocument();
+    });
+
+    it("shows both Connect buttons and the VNC warning on a Linux server with VNC", async () => {
+      mockApi(VNC);
+      renderPage();
+
+      expect(await screen.findByRole("button", { name: "Connect desktop" })).toBeEnabled();
+      expect(screen.getByRole("button", { name: "Connect" })).toBeEnabled();
+      expect(screen.getByText(VNC_WARNING)).toBeInTheDocument();
+    });
+
+    it("enables VNC whatever the SSH host key, with an account", async () => {
+      mockApi({ ...VNC, host_key_state: "not_pinned" });
+      renderPage();
+
+      expect(await screen.findByRole("button", { name: "Connect desktop" })).toBeEnabled();
+    });
+
+    it("shows no VNC warning on a Linux server without VNC", async () => {
+      mockApi(PINNED);
+      renderPage();
+
+      await screen.findByRole("heading", { name: "db-01", level: 2 });
+      expect(screen.queryByText(VNC_WARNING)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Connect desktop" })).not.toBeInTheDocument();
+    });
+  });
+
+  describe("Desktop accounts", () => {
+    it.each([
+      ["a Windows server", { ...DB, os: "windows" as const, desktop_protocol: "rdp" as const }],
+      ["a Linux server with VNC", { ...DB, desktop_protocol: "vnc" as const }],
+    ])("shows the card to a manager of %s", async (_name, server) => {
+      mockApi(server);
+      render(<ServerPage serverId="s-1" />);
+
+      expect(await screen.findByRole("heading", { name: "Desktop accounts" })).toBeInTheDocument();
+      await waitFor(() => expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/servers/s-1/desktop-accounts"));
+    });
+
+    it.each([
+      ["a Linux server without VNC", DB],
+      [
+        "someone who does not manage the server",
+        { ...DB, os: "windows" as const, desktop_protocol: "rdp" as const, can_manage: false },
+      ],
+    ])("shows no card for %s", async (_name, server) => {
+      mockApi(server);
+      render(<ServerPage serverId="s-1" />);
+
+      await screen.findByRole("heading", { name: "db-01", level: 2 });
+      expect(screen.queryByRole("heading", { name: "Desktop accounts" })).not.toBeInTheDocument();
     });
   });
 });

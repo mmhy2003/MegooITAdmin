@@ -442,16 +442,16 @@ async def _close_row(
     actor: Actor,
     source: Source,
 ) -> int:
-    """Writes the recording's last piece, then closes the row with the recording's size. The LiveSession ends, tells
-    its watchers why, and leaves the registry either way. Returns the seconds close_session returns."""
+    """Writes the recording's last piece, then closes the row with the recording's size: none when the last piece
+    could not be written, as the size would claim the stored pieces whole. The LiveSession ends, tells its watchers
+    why, and leaves the registry either way. Returns the seconds close_session returns."""
     try:
         stored = None
         if recorder is not None:
             try:
-                await recorder.finish()
+                stored = await recorder.finish()
             except Exception:
                 logger.exception("Could not write the last piece of a terminal session's recording")
-            stored = recorder.stored_bytes
         return await sessions.close_session(
             opened,
             end_reason=ended.reason,

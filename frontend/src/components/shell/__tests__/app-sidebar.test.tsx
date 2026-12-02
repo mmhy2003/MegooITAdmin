@@ -3,6 +3,7 @@ import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import { describe, expect, it, vi } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
+import { stubGuacFactory } from "@/__tests__/helpers/stub-guacamole";
 import { AppSidebar } from "@/components/shell/app-sidebar";
 import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { SidebarProvider } from "@/components/ui/sidebar";
@@ -32,7 +33,7 @@ function renderWithTerminals() {
   installFakeWebSocket();
   vi.mocked(usePathname).mockReturnValue("/servers");
   render(
-    <TerminalProvider createTerminal={stubFactory().factory}>
+    <TerminalProvider createTerminal={stubFactory().factory} createGuacClient={stubGuacFactory().factory}>
       <GrabStore />
       <SidebarProvider>
         <AppSidebar />
@@ -52,6 +53,21 @@ async function connect(name: string) {
     ws.receive({ type: "accepted" });
     await result;
     ws.receive({ type: "opened", session_id: `r-${name}`, idle_seconds: 900 });
+  });
+}
+
+async function connectDesktop(name: string) {
+  let result!: Promise<unknown>;
+  const info = { serverId: `id-${name}`, serverName: name, protocol: "rdp" as const, accountId: "a-1" };
+  act(() => {
+    result = store.openDesktop({ ...info, accountLabel: "ops", reason: null }, { width: 1280, height: 720, dpi: 96 });
+  });
+  const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+  await act(async () => {
+    ws.open();
+    ws.receive({ type: "accepted" });
+    await result;
+    ws.receive({ type: "opened", session_id: `r-${name}`, protocol: "rdp", idle_seconds: 900 });
   });
 }
 
@@ -79,12 +95,20 @@ describe("AppSidebar", () => {
     expect(screen.getByText("MegooITAdmin")).toHaveClass("font-brand");
   });
 
-  it("counts the connected terminals on Sessions", async () => {
+  it("counts the connected sessions on Sessions", async () => {
     renderWithTerminals();
     await connect("web-1");
     await connect("web-2");
     const item = screen.getByRole("link", { name: "Sessions" }).closest("li")!;
-    expect(within(item).getByLabelText("2 open terminals")).toHaveTextContent("2");
+    expect(within(item).getByLabelText("2 open sessions")).toHaveTextContent("2");
+  });
+
+  it("counts a connected desktop with a connected terminal", async () => {
+    renderWithTerminals();
+    await connect("web-1");
+    await connectDesktop("win-1");
+    const item = screen.getByRole("link", { name: "Sessions" }).closest("li")!;
+    expect(within(item).getByLabelText("2 open sessions")).toHaveTextContent("2");
   });
 
   it("shows no count without connected terminals", () => {

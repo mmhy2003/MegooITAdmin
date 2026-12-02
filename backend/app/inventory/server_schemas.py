@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.inventory.schemas import _none_if_empty
 
@@ -17,7 +17,7 @@ HOSTNAME_PATTERN = rf"^{HOST_LABEL}(\.{HOST_LABEL})*\.?$"
 MAX_TAGS = 20
 DEFAULT_USERNAME = "megoo"
 Os = Literal["linux", "windows"]
-HostKeyState = Literal["none", "not_pinned", "pinned", "changed"]
+HostKeyState = Literal["not_pinned", "pinned", "changed"]
 MonitoringState = Literal["reachable", "unreachable", "not_monitored"]
 
 
@@ -65,6 +65,8 @@ class ConnectionSettings(BaseModel):
     username: Username = DEFAULT_USERNAME
     # In the order the person chose; a row stored without the key has none.
     terminal_accounts: list[TerminalAccount] = Field(default=[], max_length=MAX_TERMINAL_ACCOUNTS)
+    # The port of the server's VNC desktop: Linux servers only. None offers no desktop.
+    vnc_port: Port | None = None
 
     @field_validator("username")
     @classmethod
@@ -97,6 +99,12 @@ class ServerIn(BaseModel):
 
     _role = field_validator("role")(_none_if_empty)
 
+    @model_validator(mode="after")
+    def _vnc_only_on_linux(self) -> "ServerIn":
+        if self.os == "windows" and self.connection_settings.vnc_port is not None:
+            raise ValueError("vnc_port is for Linux servers only")
+        return self
+
 
 class ServerPatch(BaseModel):
     """Only the fields sent change (model_fields_set). Only role may be sent as null."""
@@ -125,6 +133,13 @@ class HostKeyOffer(BaseModel):
     fingerprint: str
     type: str
     at: datetime
+
+
+class CertificateOut(BaseModel):
+    """What a pinned certificate says of itself."""
+
+    subject: str
+    not_after: datetime
 
 
 class Monitoring(BaseModel):
@@ -166,3 +181,10 @@ class ServerOut(BaseModel):
     can_connect: bool
     # Whether the person may follow its logs: a Linux server and View logs in its group.
     can_view_logs: bool
+    # The desktop the server offers: RDP on Windows, VNC on Linux with a VNC port, else None.
+    desktop_protocol: Literal["rdp", "vnc"] | None
+    desktop_account_count: int
+    # Whether the person may open its desktop: it offers one and they hold Connect desktop in its group.
+    can_connect_desktop: bool
+    # Only for a pinned certificate (a Windows server).
+    certificate: CertificateOut | None

@@ -5,8 +5,8 @@ Browser to backend:
     {"type":"watch","session_id"}, once and first, within WATCH_TIMEOUT seconds. Every frame after it is dropped.
 Backend to browser:
     {"type":"refused","detail"}: nothing is watched. detail is forbidden (not an Owner), not_found, not_live (the
-        session ended, or runs in no session of this process), too_many_watchers (live.MAX_WATCHERS watch it already)
-        or invalid_message.
+        session ended, or runs in no session of this process), not_a_terminal (a live desktop), too_many_watchers
+        (live.MAX_WATCHERS watch it already) or invalid_message.
     {"type":"watching","cols","rows"}: the person's terminal size now; then the session's last live.TAIL_BYTES of
         output as one binary frame, when there is any.
     Binary frames: the session's output, as the person's browser gets it.
@@ -104,6 +104,8 @@ async def _join(signed: SocketSession, asked: WatchIn, source: Source) -> tuple[
         async with SessionLocal() as db:
             row = await db.get(RemoteSession, asked.session_id)
         raise _Refused("not_found" if row is None else "not_live")
+    if live_session.protocol != "ssh":
+        raise _Refused("not_a_terminal")
     try:
         return live_session, live_session.add_watcher()
     except TooManyWatchers:

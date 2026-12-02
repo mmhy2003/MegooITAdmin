@@ -149,6 +149,7 @@ async def test_one_session_answers_its_fields(api, clock):
     assert answer.status_code == 200, answer.text
     assert answer.json() == {
         "id": str(opened.id),
+        "protocol": "ssh",
         "user_id": str(owner.id),
         "user_name": "owner",
         "server_id": str(server.id),
@@ -228,3 +229,35 @@ async def test_facts_of_a_session(api, clock):
     assert facts == sessions.SessionFacts(
         id=opened.id, server_id=server.id, server_name="web-1", group_id=group.id, user_id=owner.id, user_name="Olive"
     )
+
+
+async def test_the_type_filter_splits_terminals_from_desktops(api, clock):
+    group = await make_group("staging")
+    linux = await make_server(group.id, "web-1")
+    windows = await make_server(group.id, "win-1", os="windows", port=3389)
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        ssh = await open_row(linux, owner, started_at=AT)
+        vnc = await sessions.open_session(
+            linux, owner, account="desk", reason=None, source=a_source(), protocol="vnc"
+        )
+        await set_row(vnc.id, started_at=AT + timedelta(hours=1))
+        rdp = await sessions.open_session(
+            windows, owner, account="desk", reason=None, source=a_source(), protocol="rdp"
+        )
+        await set_row(rdp.id, started_at=AT + timedelta(hours=2))
+        everything = (await client.get(LIST)).json()["items"]
+        desktops = await client.get(LIST, params={"type": "desktop"})
+        terminals = await client.get(LIST, params={"type": "terminal"})
+        unknown = await client.get(LIST, params={"type": "phone"})
+    assert [(item["id"], item["protocol"]) for item in everything] == [
+        (str(rdp.id), "rdp"),
+        (str(vnc.id), "vnc"),
+        (str(ssh.id), "ssh"),
+    ]
+    assert desktops.status_code == 200, desktops.text
+    assert [(item["id"], item["protocol"]) for item in desktops.json()["items"]] == [
+        (str(rdp.id), "rdp"),
+        (str(vnc.id), "vnc"),
+    ]
+    assert [(item["id"], item["protocol"]) for item in terminals.json()["items"]] == [(str(ssh.id), "ssh")]
+    assert unknown.status_code == 422

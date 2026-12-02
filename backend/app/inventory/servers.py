@@ -15,9 +15,12 @@ from app.audit import Event, Target, changes, record
 from app.auth.models import User
 from app.auth.service import actor_of, auth_event
 from app.core.db import flush_refusing
+from app.desktop import accounts, certs
+from app.desktop.params import desktop_protocol
 from app.inventory import actions
 from app.inventory.models import Server, ServerGroup, ServerStatus, ServerTag
 from app.inventory.server_schemas import (
+    CertificateOut,
     ConnectionSettings,
     HostKeyOffer,
     HostKeyState,
@@ -75,17 +78,29 @@ async def _tags_of(db: AsyncSession, server_ids: Iterable[UUID]) -> dict[UUID, l
 
 
 def host_key_state(server: Server) -> HostKeyState:
-    if server.os != "linux":
-        return "none"
+    """The state of the server's SSH host key, or of its certificate for a Windows server."""
     if server.host_key is None:
         return "not_pinned"
     return "changed" if server.host_key_changed_at is not None else "pinned"
 
 
+def _certificate(server: Server) -> CertificateOut | None:
+    if server.host_key is None or not hostkeys.is_certificate(server.host_key):
+        return None
+    subject, not_after = certs.certificate_info(server.host_key)
+    return CertificateOut(subject=subject, not_after=not_after)
+
+
 def _out(
-    server: Server, group_name: str, tags: list[str], access: Access, status: ServerStatus | None = None
+    server: Server,
+    group_name: str,
+    tags: list[str],
+    access: Access,
+    status: ServerStatus | None = None,
+    account_count: int = 0,
 ) -> ServerOut:
     state = host_key_state(server)
+    protocol = desktop_protocol(server)
     offered = None
     if state == "changed" and server.host_key_offered is not None:
         offered = HostKeyOffer(
@@ -123,6 +138,10 @@ def _out(
         can_manage=access.manages(server.server_group_id),
         can_connect=server.os == "linux" and access.allows(Permission.CONNECT_SSH, server.server_group_id),
         can_view_logs=server.os == "linux" and access.allows(Permission.VIEW_LOGS, server.server_group_id),
+        desktop_protocol=protocol,
+        desktop_account_count=account_count,
+        can_connect_desktop=protocol is not None and access.allows(Permission.CONNECT_RDP, server.server_group_id),
+        certificate=_certificate(server),
     )
 
 
@@ -158,9 +177,12 @@ async def list_servers(db: AsyncSession, access: Access, group_id: UUID | None, 
     for tag in {tag.strip().lower() for tag in tags}:
         query = query.where(Server.id.in_(select(ServerTag.server_id).where(ServerTag.tag == tag)))
     rows = (await db.execute(query.order_by(func.lower(Server.name), Server.id))).all()
-    tags_of = await _tags_of(db, [server.id for server, _, _ in rows])
+    ids = [server.id for server, _, _ in rows]
+    tags_of = await _tags_of(db, ids)
+    counts = await accounts.account_count(db, ids)
     return [
-        _out(server, group_name, tags_of.get(server.id, []), access, status) for server, group_name, status in rows
+        _out(server, group_name, tags_of.get(server.id, []), access, status, counts.get(server.id, 0))
+        for server, group_name, status in rows
     ]
 
 
@@ -184,7 +206,8 @@ async def get_server(db: AsyncSession, access: Access, server_id: UUID) -> Serve
         )
     ).one()
     tags = await _tags_of(db, [server.id])
-    return _out(server, group_name, tags.get(server.id, []), access, status)
+    counts = await accounts.account_count(db, [server.id])
+    return _out(server, group_name, tags.get(server.id, []), access, status, counts.get(server.id, 0))
 
 
 async def create_server(db: AsyncSession, request: Request, user: User, access: Access, body: ServerIn) -> ServerOut:
@@ -211,6 +234,14 @@ async def create_server(db: AsyncSession, request: Request, user: User, access: 
     return _out(server, group.name, body.tags, access)
 
 
+def _pin_lost(host_key: str, before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Whether an edit from `before` to `after` leaves the pinned key meaningless: a certificate when the address,
+    the port or the OS changes, an SSH key when the server turns Windows."""
+    if hostkeys.is_certificate(host_key):
+        return any(before[field] != after[field] for field in ("address", "port", "os"))
+    return before["os"] != after["os"] and after["os"] == "windows"
+
+
 async def update_server(
     db: AsyncSession, request: Request, user: User, access: Access, server_id: UUID, body: ServerPatch
 ) -> ServerOut:
@@ -225,6 +256,8 @@ async def update_server(
     before = _fields(server)
     sent = body.model_dump(include=set(FIELDS) & body.model_fields_set)
     after = before | sent
+    if after["os"] == "windows" and after["connection_settings"]["vnc_port"] is not None:
+        raise HTTPException(422, "vnc_port_on_windows")
     target = group
     if body.group_id is not None and body.group_id != group.id:
         target = await _group(db, body.group_id)
@@ -238,9 +271,17 @@ async def update_server(
     if after["name"] != before["name"]:
         await _check_name(db, after["name"], server.id)
 
-    # An unconfirmed candidate belongs to the old address; a pinned key is never touched by an edit.
+    # An unconfirmed candidate belongs to the old address and OS: an SSH key pinned on a Windows server, or a
+    # certificate on a Linux one, would block it. A pinned SSH key is touched only when the server turns Windows; a
+    # pinned certificate belongs to the address, the port and the OS it was read from.
     moved_address = (after["address"], after["port"]) != (before["address"], before["port"])
-    if moved_address and server.host_key is None:
+    if (moved_address or after["os"] != before["os"]) and server.host_key is None:
+        server.host_key_offered = server.host_key_offered_at = None
+    if server.host_key is not None and _pin_lost(server.host_key, before, after):
+        changed = (changed or {}) | {
+            "host_key_fingerprint": {"before": hostkeys.fingerprint(server.host_key), "after": None}
+        }
+        server.host_key = server.host_key_pinned_at = server.host_key_changed_at = None
         server.host_key_offered = server.host_key_offered_at = None
     for field, value in after.items():
         setattr(server, field, value)
@@ -253,6 +294,7 @@ async def update_server(
     await flush_refusing(db, REFUSALS)
     await db.refresh(server)
     status = await db.scalar(select(ServerStatus).where(ServerStatus.server_id == server.id))
+    counts = await accounts.account_count(db, [server.id])
 
     # record() last: it holds the audit chain lock until the commit.
     if changed is not None:
@@ -262,7 +304,7 @@ async def update_server(
         await record(db, _event(request, user, actions.SERVER_MOVED, server, change=moved, detail=detail))
     if tags_changed is not None:
         await record(db, _event(request, user, actions.SERVER_TAGS_CHANGED, server, change=tags_changed))
-    return _out(server, target.name, new_tags, access, status)
+    return _out(server, target.name, new_tags, access, status, counts.get(server.id, 0))
 
 
 async def delete_server(db: AsyncSession, request: Request, user: User, server_id: UUID) -> None:

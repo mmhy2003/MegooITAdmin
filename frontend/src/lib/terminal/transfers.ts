@@ -1,8 +1,11 @@
 import { ApiError } from "@/lib/api";
-import { joinPath, uploadFile, type Upload } from "@/lib/terminal/files";
+import { joinPath, uploadFile, type Upload, type UploadOptions } from "@/lib/terminal/files";
 
 /** The most transfers a terminal runs at once, as the backend's limit per session. */
 export const MAX_TRANSFERS = 3;
+
+/** Starts one upload of `file` to `path`: a terminal's Files or a desktop's shared drive. */
+export type Uploader = (sessionId: string, path: string, file: Blob, options: UploadOptions) => Upload;
 
 export type TransferState = "running" | "done" | "failed" | "cancelled";
 
@@ -18,21 +21,24 @@ export type TransferItem = {
 };
 
 /**
- * The uploads of one terminal. Its `TerminalSession` keeps them, so an upload goes on while the person moves between
- * pages. `snapshot()` is the same array until something changes, as `useSyncExternalStore` needs.
+ * The uploads of one terminal, or of one desktop's shared drive. Its session keeps them, so an upload goes on while
+ * the person moves between pages. `snapshot()` is the same array until something changes, as `useSyncExternalStore`
+ * needs.
  */
 export class Transfers {
   readonly #sessionId: () => string | null;
   readonly #onActivity: () => void;
+  readonly #uploader: Uploader;
   #items: TransferItem[] = [];
   #uploads = new Map<string, Upload>();
   #listeners = new Set<() => void>();
   #nextId = 1;
 
   /** `onActivity` runs on progress and when an upload ends: the backend counts both as activity. */
-  constructor(sessionId: () => string | null, onActivity: () => void) {
+  constructor(sessionId: () => string | null, onActivity: () => void, uploader: Uploader = uploadFile) {
     this.#sessionId = sessionId;
     this.#onActivity = onActivity;
+    this.#uploader = uploader;
   }
 
   subscribe(listener: () => void): () => void {
@@ -75,7 +81,7 @@ export class Transfers {
       return Promise.resolve(failed);
     }
 
-    const upload = uploadFile(sessionId, item.path, file, {
+    const upload = this.#uploader(sessionId, item.path, file, {
       replace,
       onProgress: (loaded, total) => {
         this.#update(item.id, { loaded, total });

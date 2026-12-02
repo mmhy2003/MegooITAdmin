@@ -2,6 +2,7 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 
 from fastapi import APIRouter, FastAPI
 
@@ -11,6 +12,11 @@ from app.auth.router import router as auth_router
 from app.checks.router import router as checks_router
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
+from app.desktop.drive import sweep_leftovers
+from app.desktop.drive_router import router as drive_router
+from app.desktop.router import router as desktop_router
+from app.desktop.socket import router as desktop_socket_router
+from app.desktop.watch import router as desktop_watch_router
 from app.inventory.router import router as inventory_router
 from app.inventory.server_router import router as server_router
 from app.logs.listing_router import router as log_listing_router
@@ -50,6 +56,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await close_stale()
         except Exception:
             logger.exception("Could not close the stale terminal sessions")
+        # Nor any desktop: the drive folders it left are removed.
+        try:
+            sweep_leftovers(Path(settings.desktop_drive_dir))
+        except Exception:
+            logger.exception("Could not remove the leftover drive folders")
         # The sender delivers the events the collector queues. The tests switch it off (NOTIFICATION_SENDER=false).
         task = None
         if settings.notification_sender:
@@ -93,6 +104,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(log_listing_router)
     api.include_router(log_views_router)
     api.include_router(server_router)
+    api.include_router(desktop_router)
     api.include_router(checks_router)
     api.include_router(metrics_router)
     api.include_router(metrics_socket_router)
@@ -104,8 +116,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(notification_channels_router)
     api.include_router(remote_router)
     api.include_router(files_router)
+    api.include_router(drive_router)
     api.include_router(terminal_router)
     api.include_router(watch_router)
+    api.include_router(desktop_socket_router)
+    api.include_router(desktop_watch_router)
     app.include_router(api)
     return app
 

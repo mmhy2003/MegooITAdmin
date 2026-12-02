@@ -2,8 +2,8 @@
 
 Every route sits behind require_own_live_session: the session is live in this process, it is the caller's and from the
 sign-in that opened it, the caller still holds Connect SSH in the server's group, and the group's File transfer is on.
-A refused caller is an access.denied event; an ended session of the caller answers 409 not_live with no event. A route
-that passes the guard counts as activity for the idle timeout."""
+A refused caller is an access.denied event; an ended session of the caller answers 409 not_live, and a desktop
+409 not_a_terminal, with no event. A route that passes the guard counts as activity for the idle timeout."""
 
 import asyncio
 import hashlib
@@ -105,8 +105,8 @@ class Own:
 async def require_own_live_session(
     session_id: UUID, request: Request, db: DbSession, session: CurrentSession, user: CurrentUser
 ) -> Own:
-    """The checks, in this order: live, the caller's and from this sign-in, Connect SSH in the server's group now, the
-    group's File transfer now, the files still open."""
+    """The checks, in this order: live, the caller's and from this sign-in, a terminal, Connect SSH in the server's
+    group now, the group's File transfer now, the files still open."""
     live_session = live.get(session_id)
     if live_session is None:
         query = select(RemoteSession.id).where(RemoteSession.id == session_id, RemoteSession.user_id == user.id)
@@ -116,6 +116,8 @@ async def require_own_live_session(
     facts = live_session.facts
     if facts.user_id != user.id or live_session.auth_session_id != session.id:
         await deny(request, user, required=OWN_SESSION, status=404, detail=NOT_FOUND)
+    if live_session.protocol != "ssh":
+        raise HTTPException(409, "not_a_terminal")
     connect_ssh = Permission.CONNECT_SSH.value
     server = None if facts.server_id is None else await db.get(Server, facts.server_id)
     if server is None:

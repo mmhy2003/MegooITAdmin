@@ -677,5 +677,98 @@ def test_0016_goes_down_and_up_again():
     assert _file_transfer_column() == [("NO", "false")]
 
 
+def _desktops_objects() -> list:
+    return _fetch(
+        "SELECT to_regclass('server_desktop_accounts'),"
+        " to_regclass('server_desktop_accounts') IS NOT NULL"
+        " AND has_table_privilege('megooitadmin_api', 'server_desktop_accounts', 'DELETE'),"
+        " (SELECT count(*) FROM information_schema.columns WHERE table_name = 'server_groups'"
+        " AND column_name IN ('session_desktop_clipboard', 'session_desktop_drive')),"
+        " (SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname = 'remote_sessions_protocol_check')"
+    )
+
+
+def test_0017_goes_down_and_up_again():
+    command.downgrade(_config(), "0016")
+    try:
+        assert _desktops_objects() == [(None, False, 0, "CHECK ((protocol = 'ssh'::text))")]
+    finally:
+        upgrade_to_head()
+    assert _desktops_objects() == [
+        ("server_desktop_accounts", True, 2, "CHECK ((protocol = ANY (ARRAY['ssh'::text, 'rdp'::text, 'vnc'::text])))")
+    ]
+
+
+def test_the_database_refuses_a_session_protocol_of_telnet_and_takes_rdp_and_vnc():
+    _execute("INSERT INTO server_groups (id, name) VALUES (gen_random_uuid(), 'Migration probe group 0017')")
+    _execute(
+        "INSERT INTO users (id, email, name, password_changed_at)"
+        " VALUES (gen_random_uuid(), 'probe-0017@example.com', 'Probe 0017', now())"
+    )
+
+    def insert(protocol: str) -> None:
+        _execute(
+            "INSERT INTO remote_sessions (id, protocol, user_id, server_name, server_group_id, account)"
+            f" SELECT gen_random_uuid(), '{protocol}', u.id, 'probe-0017', g.id, 'ops'"
+            " FROM users u, server_groups g"
+            " WHERE u.email = 'probe-0017@example.com' AND g.name = 'Migration probe group 0017'"
+        )
+
+    try:
+        with pytest.raises(IntegrityError, match="remote_sessions_protocol_check"):
+            insert("telnet")
+        insert("rdp")
+        insert("vnc")
+        assert _fetch(
+            "SELECT protocol FROM remote_sessions WHERE server_name = 'probe-0017' ORDER BY protocol"
+        ) == [("rdp",), ("vnc",)]
+    finally:
+        # Its sessions cascade.
+        _execute("DELETE FROM users WHERE email = 'probe-0017@example.com'")
+        _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0017'")
+
+
+def _insert_desktop_account(server: str, username: str, domain: str = "NULL") -> None:
+    _execute(
+        "INSERT INTO server_desktop_accounts (id, server_id, username, domain, password)"
+        f" SELECT gen_random_uuid(), id, '{username}', {domain}, '\\x00' FROM servers WHERE name = '{server}'"
+    )
+
+
+def _probe_accounts() -> list:
+    return _fetch(
+        "SELECT count(*) FROM server_desktop_accounts a JOIN servers s ON s.id = a.server_id"
+        " WHERE s.name LIKE 'desktop-probe-%'"
+    )
+
+
+def test_the_database_refuses_a_second_account_of_the_same_name_on_a_server():
+    _execute("INSERT INTO server_groups (id, name) VALUES (gen_random_uuid(), 'Migration probe group 0017 accounts')")
+    for name in ("desktop-probe-a", "desktop-probe-b"):
+        _execute(
+            "INSERT INTO servers (id, server_group_id, name, address, port, os)"
+            f" SELECT gen_random_uuid(), id, '{name}', '10.0.0.7', 22, 'windows' FROM server_groups"
+            " WHERE name = 'Migration probe group 0017 accounts'"
+        )
+    try:
+        _insert_desktop_account("desktop-probe-a", "Administrator", "'CORP'")
+        with pytest.raises(IntegrityError, match="server_desktop_accounts_name_key"):
+            _insert_desktop_account("desktop-probe-a", "administrator", "'corp'")
+        # Without a domain it is another account.
+        _insert_desktop_account("desktop-probe-a", "administrator")
+        with pytest.raises(IntegrityError, match="server_desktop_accounts_name_key"):
+            _insert_desktop_account("desktop-probe-a", "ADMINISTRATOR")
+        # The same name on another server is fine.
+        _insert_desktop_account("desktop-probe-b", "Administrator", "'CORP'")
+        with pytest.raises(IntegrityError, match="server_desktop_accounts_username_check"):
+            _insert_desktop_account("desktop-probe-b", "")
+        assert _probe_accounts() == [(3,)]
+    finally:
+        # Their accounts cascade.
+        _execute("DELETE FROM servers WHERE name LIKE 'desktop-probe-%'")
+        _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0017 accounts'")
+    assert _fetch("SELECT count(*) FROM server_desktop_accounts") == [(0,)]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

@@ -24,6 +24,8 @@ const PRODUCTION: ServerGroup = {
     idle_minutes: 15,
     recording_days: 90,
     file_transfer: false,
+    desktop_clipboard: false,
+    desktop_drive: false,
   },
 };
 const STAGING: ServerGroup = {
@@ -125,6 +127,37 @@ describe("GroupsPage", () => {
 
     const row = within(await screen.findByRole("row", { name: /staging/ }));
     expect(row.getAllByRole("cell")[4]).toHaveTextContent(/^file transfer · idle 15 min$/);
+  });
+
+  it("shows the clipboard and the shared drive in a group's policy, beside file transfer", async () => {
+    const desktops = {
+      ...STAGING,
+      session_policy: { ...DEFAULT_POLICY, file_transfer: true, desktop_clipboard: true, desktop_drive: true },
+    };
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === "/server-groups") return [desktops];
+      if (path === "/users") return USERS;
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<GroupsPage />);
+
+    const row = within(await screen.findByRole("row", { name: /staging/ }));
+    expect(row.getAllByRole("cell")[4]).toHaveTextContent(
+      /^file transfer · clipboard · shared drive · idle 15 min$/,
+    );
+  });
+
+  it("shows the shared drive alone when only it is on", async () => {
+    const drive = { ...STAGING, session_policy: { ...DEFAULT_POLICY, desktop_drive: true } };
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === "/server-groups") return [drive];
+      if (path === "/users") return USERS;
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<GroupsPage />);
+
+    const row = within(await screen.findByRole("row", { name: /staging/ }));
+    expect(row.getAllByRole("cell")[4]).toHaveTextContent(/^shared drive · idle 15 min$/);
   });
 
   it("sets a group's remote access from its button and puts the saved group in its row", async () => {

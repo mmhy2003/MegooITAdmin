@@ -127,6 +127,27 @@ def test_the_log_listing_routes_need_view_logs():
         assert requirements.get(path) == "view_logs", path
 
 
+def test_the_desktop_account_routes_need_an_admin():
+    requirements = {
+        (method, context.path): access_requirement(context)
+        for context in api_routes(create_app())
+        for method in context.original_route.methods
+    }
+    collection = "/api/servers/{server_id}/desktop-accounts"
+    for method, path in (
+        ("GET", collection),
+        ("POST", collection),
+        ("PATCH", f"{collection}/{{account_id}}"),
+        ("DELETE", f"{collection}/{{account_id}}"),
+    ):
+        assert requirements.get((method, path)) == "admin", (method, path)
+
+
+def test_the_desktop_access_route_needs_connect_desktop():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    assert requirements.get("/api/servers/{server_id}/desktop-access") == "connect_rdp"
+
+
 def test_the_remote_session_routes_need_an_owner_or_an_auditor():
     requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
     for path in ("/api/remote-sessions", "/api/remote-sessions/{session_id}"):
@@ -140,3 +161,17 @@ def test_the_file_routes_need_connect_ssh_and_file_actions_an_owner_or_an_audito
     for path in files:
         assert requirements[path] == "connect_ssh", path
     assert requirements.get("/api/remote-sessions/{session_id}/file-actions") == "owner_or_auditor"
+
+
+def test_the_drive_routes_need_connect_desktop():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    drive = [path for path in requirements if path.startswith("/api/remote-sessions/{session_id}/drive")]
+    session = "/api/remote-sessions/{session_id}"
+    assert sorted(drive) == [f"{session}/drive", f"{session}/drive/content"]
+    for path in drive:
+        assert requirements[path] == "connect_rdp", path
+
+
+def test_the_second_factor_route_needs_connect_ssh_or_connect_desktop():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    assert requirements.get("/api/server-groups/{group_id}/second-factor") == "connect_ssh|connect_rdp"

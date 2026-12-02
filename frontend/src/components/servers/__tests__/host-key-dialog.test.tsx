@@ -1,9 +1,10 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { formatTime } from "@/components/profile/profile-page";
 import { HostKeyDialog } from "@/components/servers/host-key-dialog";
 import { ApiError, apiFetch } from "@/lib/api";
-import type { HostKeyFetchResult, Server } from "@/lib/servers";
+import { fingerprintCommand, type HostKeyFetchResult, type Server } from "@/lib/servers";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
@@ -33,10 +34,21 @@ const WEB: Server = {
   can_view_logs: false,
   metrics_interval_seconds: 5,
   monitoring: null,
+  desktop_protocol: null,
+  desktop_account_count: 0,
+  can_connect_desktop: false,
+  certificate: null,
 };
 
 const FINGERPRINT = "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG";
-const FETCHED: HostKeyFetchResult = { ok: true, reason: null, fingerprint: FINGERPRINT, type: "ssh-ed25519" };
+const FETCHED: HostKeyFetchResult = {
+  ok: true,
+  reason: null,
+  fingerprint: FINGERPRINT,
+  type: "ssh-ed25519",
+  subject: null,
+  not_after: null,
+};
 const PINNED: Server = { ...WEB, host_key_state: "pinned", host_key_fingerprint: FINGERPRINT, host_key_type: "ssh-ed25519" };
 const FETCH = ["/servers/s-1/host-key/fetch", { method: "POST" }];
 
@@ -161,5 +173,60 @@ describe("HostKeyDialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(apiFetch).toHaveBeenCalledTimes(1);
     expect(onPinned).not.toHaveBeenCalled();
+  });
+
+  describe("for a Windows server", () => {
+    const WINDOWS: Server = { ...WEB, os: "windows", port: 3389 };
+    const CERT = "SHA256:AB:CD:EF:01";
+    const CERT_FETCHED: HostKeyFetchResult = {
+      ok: true,
+      reason: null,
+      fingerprint: CERT,
+      type: "x509",
+      subject: "CN=win-01",
+      not_after: "2027-05-01T00:00:00Z",
+    };
+
+    function renderWindows() {
+      const onPinned = vi.fn();
+      render(<HostKeyDialog server={WINDOWS} open onOpenChange={vi.fn()} onPinned={onPinned} onStale={vi.fn()} />);
+      return { onPinned, user: userEvent.setup() };
+    }
+
+    it("says certificate, and shows its subject, expiry and the PowerShell line", async () => {
+      vi.mocked(apiFetch).mockResolvedValue(CERT_FETCHED);
+      renderWindows();
+
+      expect(screen.getByRole("heading", { name: "Pin the certificate of web-01" })).toBeInTheDocument();
+      expect(screen.getByText("Nothing connects to the server until its certificate is pinned.")).toBeInTheDocument();
+      expect(screen.getByText("Fetching the server's certificate…")).toBeInTheDocument();
+      expect(await screen.findByText(CERT)).toBeInTheDocument();
+      expect(screen.getByText("Subject").nextSibling).toHaveTextContent("CN=win-01");
+      expect(screen.getByText("Expires").nextSibling).toHaveTextContent(formatTime("2027-05-01T00:00:00Z"));
+      expect(screen.getByText("Compare it on the server, in PowerShell as an administrator:")).toBeInTheDocument();
+      expect(screen.getByText(fingerprintCommand("x509"))).toBeInTheDocument();
+      expect(screen.queryByText(/ssh-keygen/)).not.toBeInTheDocument();
+    });
+
+    it("pins the certificate", async () => {
+      vi.mocked(apiFetch).mockResolvedValueOnce(CERT_FETCHED).mockResolvedValueOnce(WINDOWS);
+      const { user, onPinned } = renderWindows();
+
+      await user.click(await screen.findByRole("checkbox", { name: "I compared the fingerprint and it matches" }));
+      await user.click(screen.getByRole("button", { name: "Pin this certificate" }));
+
+      expect(apiFetch).toHaveBeenCalledWith("/servers/s-1/host-key", { method: "PUT", body: { fingerprint: CERT } });
+      expect(onPinned).toHaveBeenCalledWith(WINDOWS);
+    });
+
+    it("shows no subject or expiry for an SSH key", async () => {
+      vi.mocked(apiFetch).mockResolvedValue(FETCHED);
+      renderDialog();
+
+      await screen.findByText(FINGERPRINT);
+      expect(screen.queryByText("Subject")).not.toBeInTheDocument();
+      expect(screen.queryByText("Expires")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Pin this key" })).toBeInTheDocument();
+    });
   });
 });
