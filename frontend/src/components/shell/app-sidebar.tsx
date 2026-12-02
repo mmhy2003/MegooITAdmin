@@ -18,7 +18,8 @@ const ACTIVE =
 export function AppSidebar() {
   const pathname = usePathname();
   const { isMobile, setOpenMobile } = useSidebar();
-  const openTerminals = useOpenTerminalCount();
+  // the connected terminals and desktops
+  const openSessions = useOpenTerminalCount();
 
   return (
     <Sidebar collapsible="icon">
@@ -51,12 +52,12 @@ export function AppSidebar() {
                             <span>{item.title}</span>
                           </Link>
                         </SidebarMenuButton>
-                        {item.href === "/sessions" && openTerminals > 0 && (
+                        {item.href === "/sessions" && openSessions > 0 && (
                           <SidebarMenuBadge
                             role="status"
-                            aria-label={`${openTerminals} open terminal${openTerminals === 1 ? "" : "s"}`}
+                            aria-label={`${openSessions} open session${openSessions === 1 ? "" : "s"}`}
                           >
-                            {openTerminals}
+                            {openSessions}
                           </SidebarMenuBadge>
                         )}
                       </SidebarMenuItem>

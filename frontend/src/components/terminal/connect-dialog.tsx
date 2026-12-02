@@ -41,8 +41,39 @@ export function ConnectDialog({ server, open, onOpenChange }: Props) {
 }
 
 /** Whether a code given earlier still covers the group. */
-function isFresh(until: string | null): boolean {
+export function isFresh(until: string | null): boolean {
   return until !== null && Date.parse(until) > Date.now();
+}
+
+/** Give the group an authenticator code; it then covers the group's sessions for 10 minutes in this browser. */
+export async function giveSecondFactor(groupId: string, code: string): Promise<void> {
+  await apiFetch(`/server-groups/${groupId}/second-factor`, { method: "POST", body: { code: code.trim() } });
+}
+
+/** The authenticator code field of a connect dialog. */
+export function CodeField({
+  groupName,
+  value,
+  onChange,
+}: {
+  groupName: string;
+  value: string;
+  onChange: (code: string) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      <Label htmlFor="connect-code">Authenticator code</Label>
+      <Input
+        id="connect-code"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        required
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <p className="text-sm text-muted-foreground">The code covers {groupName} for 10 minutes in this browser.</p>
+    </div>
+  );
 }
 
 function ConnectBody({ server, onDone }: { server: Server; onDone: () => void }) {
@@ -82,7 +113,7 @@ function ConnectBody({ server, onDone }: { server: Server; onDone: () => void })
     setError(null);
     if (needsCode) {
       try {
-        await apiFetch(`/server-groups/${server.group_id}/second-factor`, { method: "POST", body: { code: code.trim() } });
+        await giveSecondFactor(server.group_id, code);
         setCodeGiven(true);
       } catch (e) {
         setError(messageFor(e instanceof ApiError ? e.detail : "error"));
@@ -132,22 +163,7 @@ function ConnectBody({ server, onDone }: { server: Server; onDone: () => void })
               onChange={(e) => setReason(e.target.value)}
             />
           </div>
-          {needsCode && (
-            <div className="space-y-2">
-              <Label htmlFor="connect-code">Authenticator code</Label>
-              <Input
-                id="connect-code"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                required
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-              />
-              <p className="text-sm text-muted-foreground">
-                The code covers {server.group_name} for 10 minutes in this browser.
-              </p>
-            </div>
-          )}
+          {needsCode && <CodeField groupName={server.group_name} value={code} onChange={setCode} />}
           <div className="space-y-1 text-sm">
             <p>
               Allowed hours: {hoursText(access.hours)}
