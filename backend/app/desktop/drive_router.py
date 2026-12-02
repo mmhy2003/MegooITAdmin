@@ -424,7 +424,8 @@ def _place(folder: int, part: str, name: str, replace: bool) -> None:
     if replace:
         os.replace(part, name, src_dir_fd=folder, dst_dir_fd=folder)
         return
-    os.link(part, name, src_dir_fd=folder, dst_dir_fd=folder)
+    # With dir_fd, os.link follows a link by default: a part the desktop swapped for one would link its target.
+    os.link(part, name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
     os.unlink(part, dir_fd=folder)
 
 

@@ -31,7 +31,9 @@ export type DesktopFailedDetail =
   | "desktop_error"
   | "undecryptable"
   /** Not the backend's: the page could not load guacamole-common-js or make the client. */
-  | "client_failed";
+  | "client_failed"
+  /** Not the backend's: the socket closed with 4401 before the desktop opened. */
+  | "signed_out";
 export type DesktopEndReason =
   | "disconnected"
   | "idle"
@@ -162,6 +164,7 @@ export const DESKTOP_FAILED_TEXTS: Record<DesktopFailedDetail, string> = {
   desktop_error: "The desktop connection failed.",
   undecryptable: "The account's password cannot be read any more. An Admin must set it again.",
   client_failed: "This page could not show the desktop. Reload the page and connect again.",
+  signed_out: "You were signed out.",
 };
 
 export const DESKTOP_ENDED_TEXTS: Record<DesktopEndReason, string> = {

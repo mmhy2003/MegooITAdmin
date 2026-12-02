@@ -184,7 +184,8 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   [Windows servers](docs/server-setup.md#windows-servers) and [VNC on Linux](docs/server-setup.md#vnc-on-linux).
 - The `guacd` service is the Guacamole daemon only, not the Guacamole web app. It publishes no port and sits on
   `desktop`, an internal network it shares only with the backend, because it takes passwords without
-  authentication. The backend talks to it without TLS. While it is down a desktop fails with "guacd unavailable",
+  authentication. It reaches the servers' desktops on `desktop_egress`, a network of its own. The backend talks to
+  it without TLS. While it is down a desktop fails with "guacd unavailable",
   and the rest of the app works.
 - `DESKTOP_RECORDING_MAX_MB` (1024) in `.env` caps the recording of one desktop: the session ends when it passes
   it. `docker-compose.yml` fixes the other three settings in the backend's environment, and `.env` does not change

@@ -133,8 +133,9 @@ services:
   guacd:
     # Only the daemon that opens RDP and VNC desktops for the backend, not the Guacamole web app. guacd takes
     # passwords and connection parameters without authentication, so it publishes no port and only the backend
-    # reaches it, on desktop (internal). It reaches the managed servers on servers. The backend does not wait for it:
-    # a desktop fails with guacd_unavailable while it is down, and everything else works.
+    # reaches it, on desktop (internal). It reaches the managed servers on desktop_egress, which no other service
+    # joins: on servers, the collector and the logs worker could reach it too. The backend does not wait for it: a
+    # desktop fails with guacd_unavailable while it is down, and everything else works.
     image: guacamole/guacd:1.6.0
     restart: unless-stopped
     # The backend's user id, so the backend may delete what guacd writes in a drive folder. That id has no home in
@@ -144,7 +145,7 @@ services:
       HOME: /tmp
     volumes:
       - desktop_drive:/var/lib/megooitadmin/drive
-    networks: [desktop, servers]
+    networks: [desktop, desktop_egress]
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 4822 || exit 1"]
       <<: *healthcheck-timing
@@ -181,7 +182,8 @@ services:
       <<: *healthcheck-timing
 
 networks:
-  # edge and servers have a route out: caddy publishes a port, and the backend reaches managed servers.
+  # edge, servers and desktop_egress have a route out: caddy publishes a port, the backend reaches managed servers,
+  # and guacd reaches their desktops.
   edge: {}
   core:
     internal: true
@@ -193,6 +195,8 @@ networks:
   # The backend and guacd only.
   desktop:
     internal: true
+  # guacd only.
+  desktop_egress: {}
 
 volumes:
   db_data: {}

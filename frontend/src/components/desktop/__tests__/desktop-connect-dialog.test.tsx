@@ -123,7 +123,7 @@ describe("DesktopConnectDialog", () => {
     expect(screen.getByText("Ends after 15 minutes without using the keyboard or mouse.")).toBeInTheDocument();
   });
 
-  it("opens a desktop as the first account with the trimmed reason at the window's size, then shows it", async () => {
+  it("opens a desktop as the first account with the trimmed reason at the window's size and 96 DPI, then shows it", async () => {
     const user = userEvent.setup();
     vi.stubGlobal("devicePixelRatio", 2);
     mockApi(OPEN);
@@ -146,7 +146,8 @@ describe("DesktopConnectDialog", () => {
         reason: "patch",
         width: window.innerWidth,
         height: window.innerHeight,
-        dpi: 192,
+        // The display is shown at scale 1, so a high-DPI screen must not make Windows scale its workspace down.
+        dpi: 96,
       },
     ]);
     expect(screen.getByRole("button", { name: "Connecting…" })).toBeDisabled();
@@ -165,9 +166,8 @@ describe("DesktopConnectDialog", () => {
     });
   });
 
-  it("opens as another account picked, with no reason, and a DPI kept within bounds", async () => {
+  it("opens as another account picked, with no reason", async () => {
     const user = userEvent.setup();
-    vi.stubGlobal("devicePixelRatio", 5);
     mockApi({ ...OPEN, protocol: "vnc" });
     renderDialog();
 
@@ -177,7 +177,7 @@ describe("DesktopConnectDialog", () => {
     await user.click(connectButton());
     const ws = lastSocket();
     act(() => ws.open());
-    expect(ws.sent).toMatchObject([{ account_id: "a-2", reason: null, dpi: 384 }]);
+    expect(ws.sent).toMatchObject([{ account_id: "a-2", reason: null, dpi: 96 }]);
   });
 
   it("keeps Connect disabled while a required reason is empty", async () => {

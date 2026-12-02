@@ -105,6 +105,22 @@ async def test_a_failed_piece_ends_it_recording_failed(terminal, monkeypatch):
     assert row.end_reason == "recording_failed"
 
 
+async def test_a_last_piece_not_written_leaves_the_size_unknown(terminal, monkeypatch):
+    """A size would claim the stored pieces whole: the desktop's replay then tells the recording is cut short."""
+    ws, _ = terminal
+
+    async def fails(self):
+        raise RuntimeError("the database is down")
+
+    monkeypatch.setattr(recording.Recorder, "finish", fails)
+    await ws.send(b"exit\r")
+    await assert_ended(ws, "exited")
+    (row,) = await session_rows()
+    assert (row.end_reason, row.recording_bytes) == ("exited", None)
+    (closed,) = await events("remote_session.closed")
+    assert closed.result_detail["recording_bytes"] is None
+
+
 @pytest.fixture
 def small_cap(monkeypatch):
     """A cap of 1 MiB, set before the terminal opens."""

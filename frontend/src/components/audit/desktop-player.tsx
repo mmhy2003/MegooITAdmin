@@ -26,7 +26,11 @@ type Phase =
 
 type State = { playing: boolean; positionMs: number; durationMs: number };
 
+/** guacamole-common-js could not be loaded (a chunk gone after a redeploy), so nothing can play. */
+const PLAYER_FAILED = "player_failed";
+
 function failedText(detail: string): string {
+  if (detail === PLAYER_FAILED) return "This page could not load the player. Reload the page and try again.";
   return Object.hasOwn(RECORDING_TEXTS, detail) ? RECORDING_TEXTS[detail] : messageFor(detail);
 }
 
@@ -92,27 +96,32 @@ function Replay({
     if (box === null) return;
     let cancelled = false;
     let shown: ReplayPlayer | null = null;
-    void createPlayer(recording.blob).then((p) => {
-      if (cancelled) {
-        p.dispose();
-        return;
-      }
-      shown = p;
-      player.current = p;
-      const read = () => setState({ playing: p.playing(), positionMs: p.position(), durationMs: p.duration() });
-      const fit = () => {
-        const width = p.display.getWidth();
-        if (width > 0 && box.clientWidth > 0) p.display.scale(Math.min(box.clientWidth / width, 1));
-      };
-      p.onprogress = read;
-      p.onchange = read;
-      p.onload = read;
-      p.onerror = () => onFailed("not_a_recording");
-      p.display.onresize = fit;
-      box.replaceChildren(p.display.getElement());
-      fit();
-      read();
-    });
+    createPlayer(recording.blob).then(
+      (p) => {
+        if (cancelled) {
+          p.dispose();
+          return;
+        }
+        shown = p;
+        player.current = p;
+        const read = () => setState({ playing: p.playing(), positionMs: p.position(), durationMs: p.duration() });
+        const fit = () => {
+          const width = p.display.getWidth();
+          if (width > 0 && box.clientWidth > 0) p.display.scale(Math.min(box.clientWidth / width, 1));
+        };
+        p.onprogress = read;
+        p.onchange = read;
+        p.onload = read;
+        p.onerror = () => onFailed("not_a_recording");
+        p.display.onresize = fit;
+        box.replaceChildren(p.display.getElement());
+        fit();
+        read();
+      },
+      () => {
+        if (!cancelled) onFailed(PLAYER_FAILED);
+      },
+    );
     return () => {
       cancelled = true;
       player.current = null;

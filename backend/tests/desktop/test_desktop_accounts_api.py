@@ -158,6 +158,7 @@ async def test_a_windows_account_needs_a_user_name_and_a_vnc_password_does_not(a
         {"username": "desk"},
         {"username": "desk", "password": ""},
         {"username": "desk", "password": "x" * 257},
+        {"username": "desk", "password": CANARY + "x" * 257},
         {"username": "a\\b", "password": CANARY},
         {"username": "de\nsk", "password": CANARY},
         {"username": "x" * 105, "password": CANARY},
@@ -172,7 +173,27 @@ async def test_a_malformed_account_is_refused(api, clock, body):
     async with signed_in(api, clock, OWNER, "owner") as (_, client):
         response = await client.post(url(server.id), json=body)
     assert response.status_code == 422, response.text
+    assert CANARY not in response.text
     assert await count_of(server.id) == 0
+
+
+async def test_an_over_long_password_is_refused_without_echoing_it(api, clock):
+    """pydantic puts what it refused in each error's input: the password must not come back in the 422."""
+    staging = await make_group("staging")
+    server = await make_server(staging.id, "win-01", os="windows", port=3389)
+    async with signed_in(api, clock, OWNER, "owner") as (_, client):
+        account_id = (await client.post(url(server.id), json={"username": "desk", "password": CANARY})).json()["id"]
+        refused = [
+            await client.post(url(server.id), json={"username": "spare", "password": CANARY + "x" * 257}),
+            await client.patch(url(server.id, account_id), json={"password": CANARY + "x" * 257}),
+        ]
+
+    for response in refused:
+        assert response.status_code == 422, response.text
+        assert CANARY not in response.text
+        (error,) = response.json()["detail"]
+        assert error["loc"] == ["body", "password"]
+        assert "input" not in error
 
 
 async def test_the_password_is_in_no_response_no_event_and_no_row_in_clear(api, clock):

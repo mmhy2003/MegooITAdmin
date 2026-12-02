@@ -271,10 +271,11 @@ async def update_server(
     if after["name"] != before["name"]:
         await _check_name(db, after["name"], server.id)
 
-    # An unconfirmed candidate belongs to the old address. A pinned SSH key is touched only when the server turns
-    # Windows; a pinned certificate belongs to the address, the port and the OS it was read from.
+    # An unconfirmed candidate belongs to the old address and OS: an SSH key pinned on a Windows server, or a
+    # certificate on a Linux one, would block it. A pinned SSH key is touched only when the server turns Windows; a
+    # pinned certificate belongs to the address, the port and the OS it was read from.
     moved_address = (after["address"], after["port"]) != (before["address"], before["port"])
-    if moved_address and server.host_key is None:
+    if (moved_address or after["os"] != before["os"]) and server.host_key is None:
         server.host_key_offered = server.host_key_offered_at = None
     if server.host_key is not None and _pin_lost(server.host_key, before, after):
         changed = (changed or {}) | {

@@ -186,12 +186,14 @@ async def stream(session_id: UUID, key: bytes) -> AsyncIterator[bytes]:
     yield encode(RecEvent(last_t, END, b""))
 
 
-async def guac_stream(session_id: UUID, key: bytes) -> AsyncIterator[bytes]:
+async def guac_stream(session_id: UUID, key: bytes, recording_bytes: int | None) -> AsyncIterator[bytes]:
     """A desktop's recording replays as a plain Guacamole dump: the data of its OUTPUT and INPUT events in order (a
     RESIZE is not an instruction), then guac.MARKER. A missing piece (the first is seq 0), a piece that does not open
     or one that does not decode ends it without the marker, so a player can tell a damaged recording from a whole
-    one."""
+    one. So do pieces that do not add up to the row's recording_bytes, which tell a missing last piece; None (the last
+    piece was not written) counts as no pieces."""
     expected = 0
+    stored = 0
     async for seq, data in _pieces(session_id):
         if seq != expected:
             return
@@ -201,4 +203,6 @@ async def guac_stream(session_id: UUID, key: bytes) -> AsyncIterator[bytes]:
             return
         yield b"".join(event.data for event in events if event.kind in (OUTPUT, INPUT))
         expected += 1
-    yield guac.MARKER
+        stored += len(data)
+    if stored == (recording_bytes or 0):
+        yield guac.MARKER

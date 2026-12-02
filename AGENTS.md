@@ -114,10 +114,10 @@ that file. CI does not replace the checks above: run them before you push.
   FreeRDP's shadow server (account `desk`, a self-signed certificate) and over VNC by x11vnc, with `guacd` in its
   network, so both reach it at `127.0.0.1` on `RDP_PORT` and `VNC_PORT`. Its passwords are throwaway values of the
   fixture, in `tools/fake-desktop/entrypoint.sh`. The stack set and `make up STACK=dev|e2e` start one too, with
-  `guacd`, on the `servers` network: register it as address `fake-desktop`, either as a Windows server on port 3389
-  (RDP, desktop account `desk`) or as a Linux server with VNC port 5900. The remote-access suite covers the desktop
-  sockets, the desktop recordings and the Shared drive routes against it. Never connect to a real Windows server or
-  any other real desktop from the checks.
+  `guacd`, on `servers` and guacd's `desktop_egress` network: register it as address `fake-desktop`, either as a
+  Windows server on port 3389 (RDP, desktop account `desk`) or as a Linux server with VNC port 5900. The
+  remote-access suite covers the desktop sockets, the desktop recordings and the Shared drive routes against it. Never connect to a real Windows
+  server or any other real desktop from the checks.
 - The fake server is prepared by `backend/app/ssh/megoo-setup.sh`, like a real one. It has `megoo` plus the wrong
   accounts `megoo-docker`, `megoo-root`, `megoo-nologs`, `megoo-nosudo` and `megoo-wide`, and `ops`, a plain
   terminal account without sudo.

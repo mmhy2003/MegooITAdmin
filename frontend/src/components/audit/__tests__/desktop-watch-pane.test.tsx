@@ -148,6 +148,17 @@ describe("DesktopWatchPane", () => {
     },
   );
 
+  it("keeps the End session button when guacd dropped only the watch, and has the page read the session again", async () => {
+    const { ws, onSessionEnded } = await watching();
+
+    act(() => ws.receive({ type: "ended", reason: "connection_lost" }));
+
+    expect(await screen.findByText(desktopWatchText("connection_lost"))).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "End session" })).toBeInTheDocument();
+    // The desktop may have ended with the same reason: the page learns which from the session.
+    expect(onSessionEnded).toHaveBeenCalledTimes(1);
+  });
+
   it("shows a refusal", async () => {
     const { onSessionEnded } = renderPane();
     const ws = socket();

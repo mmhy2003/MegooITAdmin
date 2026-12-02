@@ -21,9 +21,11 @@ import { hoursText, type DesktopAccess } from "@/lib/terminal/policy";
 
 /** The longest reason the backend keeps. */
 const MAX_REASON = 500;
-/** The DPI the backend accepts. */
-const MIN_DPI = 48;
-const MAX_DPI = 384;
+/**
+ * The DPI a desktop opens at. Its width and height are CSS pixels and its display is shown at scale 1, so the screen's
+ * pixel ratio must not raise it: on a ratio of 2, Windows would scale to 200% and leave a workspace half the pane's size.
+ */
+const DPI = 96;
 
 type Props = {
   server: Server;
@@ -31,14 +33,9 @@ type Props = {
   onOpenChange: (open: boolean) => void;
 };
 
-/** The size a desktop opens at: the window's content area, and its DPI from the device's pixel ratio. */
+/** The size a desktop opens at: the window's content area. */
 function windowSize(): DesktopSize {
-  const dpi = Math.round((window.devicePixelRatio || 1) * 96);
-  return {
-    width: window.innerWidth,
-    height: window.innerHeight,
-    dpi: Math.min(MAX_DPI, Math.max(MIN_DPI, dpi)),
-  };
+  return { width: window.innerWidth, height: window.innerHeight, dpi: DPI };
 }
 
 /** Opens the desktop of `server` as one of its desktop accounts, with what the group's policy asks for. */

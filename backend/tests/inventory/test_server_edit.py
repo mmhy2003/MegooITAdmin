@@ -124,6 +124,34 @@ async def test_an_address_edit_keeps_the_pin_and_drops_an_unpinned_candidate(api
     assert (await stored(pinned.id)).host_key == key
 
 
+@pytest.mark.parametrize(
+    ("os_before", "os_after", "offered"),
+    [
+        ("linux", "windows", lambda: hostkeys.openssh_line(asyncssh.generate_private_key("ssh-ed25519"))),
+        ("windows", "linux", certificate_line),
+    ],
+    ids=["ssh_key_on_windows", "certificate_on_linux"],
+)
+async def test_an_os_edit_drops_an_unpinned_candidate(api, clock, os_before, os_after, offered):
+    """The candidate was read over the old OS's protocol: pinned on the new one, it would block the server."""
+    staging = await make_group("staging")
+    server = await make_server(staging.id, "db-01", os=os_before)
+    async with owner_session() as session:
+        await session.execute(
+            update(Server)
+            .where(Server.id == server.id)
+            .values(host_key_offered=offered(), host_key_offered_at=func.now())
+        )
+        await session.commit()
+
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        response = await owner.patch(f"/api/servers/{server.id}", json={"os": os_after})
+
+    assert response.status_code == 200, response.text
+    dropped = await stored(server.id)
+    assert (dropped.os, dropped.host_key_offered, dropped.host_key_offered_at) == (os_after, None, None)
+
+
 async def pin(server_id, line: str) -> None:
     async with owner_session() as session:
         await session.execute(

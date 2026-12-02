@@ -377,6 +377,59 @@ describe("DesktopSession clipboard", () => {
     expect(client.clipboardStreams).toEqual([]);
   });
 
+  /** Press Ctrl, then V, in the focused desktop; whether the browser may still paste. */
+  function pressCtrlV(s: DesktopSession, el: HTMLElement): boolean {
+    s.focus();
+    const target = el.firstElementChild as HTMLElement;
+    target.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Control", code: "ControlLeft", keyCode: 17, ctrlKey: true, bubbles: true }),
+    );
+    return target.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "v", code: "KeyV", keyCode: 86, ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+  }
+
+  function releaseV(el: HTMLElement): void {
+    const target = el.firstElementChild as HTMLElement;
+    target.dispatchEvent(new KeyboardEvent("keyup", { key: "v", code: "KeyV", keyCode: 86, ctrlKey: true, bubbles: true }));
+  }
+
+  it("lets Ctrl+V reach the browser's paste, and sends the V once the pasted text is on the remote clipboard", async () => {
+    const { s, client, el } = await connected("rdp", true);
+    expect(pressCtrlV(s, el)).toBe(true);
+    expect(client.keys).toEqual([[1, 0xffe3]]);
+    s.sendClipboard("new text");
+    expect(client.clipboardStreams[0].text()).toBe("new text");
+    expect(client.keys).toEqual([
+      [1, 0xffe3],
+      [1, 0x76],
+      [0, 0x76],
+    ]);
+    releaseV(el);
+    expect(client.keys).toHaveLength(3);
+  });
+
+  it("sends the V when Ctrl+V pasted no text, so the remote clipboard is pasted", async () => {
+    const { s, client, el } = await connected("rdp", true);
+    pressCtrlV(s, el);
+    releaseV(el);
+    expect(client.clipboardStreams).toEqual([]);
+    expect(client.keys).toEqual([
+      [1, 0xffe3],
+      [1, 0x76],
+      [0, 0x76],
+    ]);
+  });
+
+  it("keeps Ctrl+V from the browser when the clipboard is off", async () => {
+    const { s, client, el } = await connected("rdp", false);
+    expect(pressCtrlV(s, el)).toBe(false);
+    expect(client.keys).toEqual([
+      [1, 0xffe3],
+      [1, 0x76],
+    ]);
+  });
+
   it("keeps the remote clipboard's text", async () => {
     const { s, client } = await connected();
     client.remoteClipboard("from windows ✓");

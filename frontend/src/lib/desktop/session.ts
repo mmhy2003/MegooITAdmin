@@ -78,6 +78,8 @@ const RESIZE_DEBOUNCE_MS = 250;
 const INPUT_CLOCK_MS = 1000;
 /** Control_L, Alt_L and Delete. */
 const CTRL_ALT_DEL = [0xffe3, 0xffe9, 0xffff];
+/** v and V: with Ctrl or Cmd, a paste. */
+const PASTE_KEYS = new Set([0x76, 0x56]);
 
 /**
  * One desktop: its socket (see `backend/app/desktop/socket.py`), the Guacamole client driving a tunnel over it, the
@@ -107,6 +109,9 @@ export class DesktopSession {
   /** The size the remote desktop has, for RDP. */
   #sentSize: { width: number; height: number } | null = null;
   #resizeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The V of a Ctrl+V left to the browser's paste, while it is held, and whether the desktop has had it. */
+  #pasteKey: number | null = null;
+  #pasteSent = false;
   #disposed = false;
   #snapshot: DesktopSnapshot;
 
@@ -207,7 +212,10 @@ export class DesktopSession {
     this.#input();
   }
 
-  /** Put `text` on the remote desktop's clipboard, when the group allows the clipboard. */
+  /**
+   * Put `text` on the remote desktop's clipboard, when the group allows the clipboard. When it is the paste of a
+   * Ctrl+V, the V follows, so the desktop pastes this text rather than what its clipboard held.
+   */
   sendClipboard(text: string): void {
     const client = this.#client;
     const Guacamole = this.#guacamole;
@@ -216,6 +224,7 @@ export class DesktopSession {
     const writer = new Guacamole.StringWriter(client.createClipboardStream("text/plain"));
     writer.sendText(text);
     writer.sendEnd();
+    this.#sendPasteKey();
   }
 
   /** Close the socket: the backend ends the desktop. */
@@ -316,12 +325,25 @@ export class DesktopSession {
     const keyboard = new Guacamole.Keyboard(this.#ensureHost());
     keyboard.onkeydown = (keysym) => {
       if (this.#client === null || !this.#attached()) return true;
+      if (this.#snapshot.clipboard && PASTE_KEYS.has(keysym) && (keyboard.modifiers.ctrl || keyboard.modifiers.meta)) {
+        // The browser pastes only if the key goes through; the V is sent once the pasted text is (or on release).
+        this.#pasteKey = keysym;
+        this.#pasteSent = false;
+        this.#input();
+        return true;
+      }
       this.#client.sendKeyEvent(1, keysym);
       this.#input();
       return false;
     };
     keyboard.onkeyup = (keysym) => {
       if (this.#client === null || !this.#attached()) return;
+      if (keysym === this.#pasteKey) {
+        // When nothing was pasted (no text), the desktop pastes its own clipboard, as it would have.
+        this.#sendPasteKey();
+        this.#pasteKey = null;
+        return;
+      }
       this.#client.sendKeyEvent(0, keysym);
       this.#input();
     };
@@ -403,10 +425,20 @@ export class DesktopSession {
       keyboard.onkeyup = null;
     }
     this.#keyboard = null;
+    this.#pasteKey = null;
     this.#tunnel.disconnect();
     this.#client?.disconnect();
     this.#client = null;
     this.#pending = [];
+  }
+
+  /** Press and release the held V of a Ctrl+V, once. */
+  #sendPasteKey(): void {
+    const keysym = this.#pasteKey;
+    if (keysym === null || this.#pasteSent || this.#client === null) return;
+    this.#pasteSent = true;
+    this.#client.sendKeyEvent(1, keysym);
+    this.#client.sendKeyEvent(0, keysym);
   }
 
   /** The person used the pointer or the keyboard. */

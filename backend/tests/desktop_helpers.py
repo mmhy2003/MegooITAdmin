@@ -84,5 +84,10 @@ async def recording_dump(session_id: UUID) -> bytes:
     """A desktop session's recording as the replay streams it: its key read as the owner and unwrapped, then the
     Guacamole dump."""
     async with owner_session() as session:
-        wrapped = await session.scalar(select(RemoteSession.recording_key).where(RemoteSession.id == session_id))
-    return b"".join([part async for part in recording.guac_stream(session_id, unwrap_key(wrapped, session_id))])
+        wrapped, size = (
+            await session.execute(
+                select(RemoteSession.recording_key, RemoteSession.recording_bytes).where(RemoteSession.id == session_id)
+            )
+        ).one()
+    key = unwrap_key(wrapped, session_id)
+    return b"".join([part async for part in recording.guac_stream(session_id, key, size)])

@@ -119,6 +119,16 @@ describe("DesktopPlayer", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("This recording cannot be read.");
   });
 
+  it("says the player could not be loaded, as after a redeploy", async () => {
+    vi.mocked(fetchRecording).mockResolvedValue(bytes(DUMP + RECORDING_MARKER));
+    const missing: PlayerFactory = () => Promise.reject(new Error("Loading chunk failed"));
+    render(<DesktopPlayer sessionId="s-1" createPlayer={missing} />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This page could not load the player. Reload the page and try again.",
+    );
+  });
+
   it("stops the recording when it goes away", async () => {
     vi.mocked(fetchRecording).mockResolvedValue(bytes(DUMP + RECORDING_MARKER));
     const { unmount } = render(<DesktopPlayer sessionId="s-1" createPlayer={factory} />);

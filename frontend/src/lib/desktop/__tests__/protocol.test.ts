@@ -35,6 +35,7 @@ const FAILED = [
   "desktop_error",
   "undecryptable",
   "client_failed",
+  "signed_out",
 ];
 const ENDED = [
   "disconnected",
@@ -164,6 +165,7 @@ describe("texts", () => {
     expect(desktopFailedText("client_failed")).toBe(
       "This page could not show the desktop. Reload the page and connect again.",
     );
+    expect(desktopFailedText("signed_out")).toBe("You were signed out.");
     expect(desktopEndedText("server_closed")).toBe(
       "The desktop was closed on the server, or you signed out of Windows.",
     );

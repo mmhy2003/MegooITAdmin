@@ -19,6 +19,7 @@ from app.auth.sessions import COOKIE
 from app.core.config import Settings, get_settings
 from app.desktop import guac
 from app.desktop.drive import MAX_TRANSFERS, SessionDrive, sweep_leftovers
+from app.desktop.drive_router import _place
 from app.main import create_app
 from app.remote import live
 from app.remote.files import BadPath, TooManyTransfers
@@ -131,6 +132,24 @@ def test_remove_deletes_the_folder_and_what_was_written_in_it(drive):
     assert not drive.root.exists() and drive.closed
     drive.remove()
     assert drive.closed
+
+
+def test_a_part_swapped_for_a_link_is_placed_as_the_link_not_its_target(tmp_path):
+    """The desktop may write links in its folder: a part it swapped for one must not hard-link what it points at."""
+    outside = tmp_path / "outside.txt"
+    outside.write_text("not the desktop's")
+    folder = tmp_path / "drive"
+    folder.mkdir()
+    (folder / ".part").symlink_to(outside)
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        _place(fd, ".part", "new.txt", replace=False)
+    finally:
+        os.close(fd)
+
+    assert (folder / "new.txt").is_symlink()
+    assert os.stat(outside).st_nlink == 1
+    assert not (folder / ".part").exists(follow_symlinks=False)
 
 
 def test_sweep_removes_every_leftover(tmp_path):

@@ -38,7 +38,7 @@ NETWORKS = {
     "logs": {"core", "servers"},
     "db": {"core", "exec"},
     "valkey": {"core"},
-    "guacd": {"desktop", "servers"},
+    "guacd": {"desktop", "desktop_egress"},
 }
 
 
@@ -167,9 +167,9 @@ def test_each_service_is_only_on_its_own_networks():
         assert set(_model()["services"][name]["networks"]) == networks, name
 
 
-def test_core_exec_sandbox_and_desktop_are_internal_and_edge_and_servers_are_not():
+def test_core_exec_sandbox_and_desktop_are_internal_and_edge_servers_and_desktop_egress_are_not():
     networks = _declared()["networks"]
-    assert set(networks) == {"edge", "core", "servers", "exec", "sandbox", "desktop"}
+    assert set(networks) == {"edge", "core", "servers", "exec", "sandbox", "desktop", "desktop_egress"}
     internal = {name for name, network in networks.items() if network.get("internal")}
     assert internal == {"core", "exec", "sandbox", "desktop"}
 

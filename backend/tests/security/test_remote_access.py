@@ -759,6 +759,9 @@ async def test_a_canary_password_appears_nowhere_in_clear(api, clock, socket_bas
         for answer in (
             await owner.post(accounts, json={"username": "spare", "password": canary}),
             await owner.post(accounts, json={"username": "bad\\name", "password": canary}),
+            # Over the length a password may have: a 422 must not echo it.
+            await owner.post(accounts, json={"username": "spare", "password": canary + "x" * 257}),
+            await owner.patch(f"{accounts}/{account_id}", json={"password": canary + "x" * 257}),
             await owner.patch(f"{accounts}/{account_id}", json={"password": canary}),
             await owner.get(accounts),
             await owner.get(f"/api/servers/{server.id}"),

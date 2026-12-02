@@ -16,7 +16,22 @@ export type DesktopWatchFactory = (sessionId: string, options: DesktopWatchSessi
 const newWatch: DesktopWatchFactory = (sessionId, options) => new DesktopWatchSession(sessionId, options);
 
 /** Ends of a watch that are the watch's own: the desktop itself may go on. */
-const WATCH_ONLY_ENDS = new Set(["too_slow", "signed_out", "disconnected", "desktop_error", "client_failed"]);
+const WATCH_ONLY_ENDS = new Set([
+  "too_slow",
+  "signed_out",
+  "disconnected",
+  "desktop_error",
+  "client_failed",
+  "connection_lost",
+]);
+
+/**
+ * guacd dropped the watcher and the desktop did not end within the backend's grace, or the desktop itself ended with
+ * the same reason: only the session says which.
+ */
+function maybeEnded({ state, detail }: DesktopWatchSnapshot): boolean {
+  return state === "ended" && detail === "connection_lost";
+}
 
 /** Whether the watch stopped because the desktop ended, so its recording can be read. */
 function sessionEnded({ state, detail }: DesktopWatchSnapshot): boolean {
@@ -28,7 +43,7 @@ type Props = {
   sessionId: string;
   createGuacClient?: GuacClientFactory;
   createWatch?: DesktopWatchFactory;
-  /** Called once when the watched desktop ends. */
+  /** Called once when the watched desktop ends, or may have ended: the page reads the session again. */
   onSessionEnded?: () => void;
   /** The Owner asks to end the desktop: the page asks to confirm. */
   onEnd?: () => void;
@@ -63,7 +78,7 @@ export function DesktopWatchPane({ sessionId, createGuacClient, createWatch = ne
   }, [sessionId, createGuacClient, createWatch]);
 
   useEffect(() => {
-    if (sessionEnded(snapshot)) ended.current?.();
+    if (sessionEnded(snapshot) || maybeEnded(snapshot)) ended.current?.();
   }, [snapshot]);
 
   const { state, detail } = snapshot;

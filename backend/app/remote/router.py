@@ -227,7 +227,7 @@ async def replay_recording(session_id: UUID, request: Request, db: DbSession, us
             recording.stream(row.id, key), media_type="application/octet-stream", headers={"Cache-Control": "no-store"}
         )
     return StreamingResponse(
-        recording.guac_stream(row.id, key),
+        recording.guac_stream(row.id, key, row.recording_bytes),
         media_type="application/octet-stream",
         headers={"Cache-Control": "no-store", "X-Recording-Format": "guacamole"},
     )

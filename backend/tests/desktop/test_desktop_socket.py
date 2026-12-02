@@ -17,9 +17,12 @@ from app.main import create_app
 
 PATH = "/api/ws/desktop"
 OWNER = "owner@example.com"
-# The person's pointer, at a place and with a button guacd itself never reports, and a key: "a" pressed.
+# The person's pointer, at a place and with a button guacd itself never reports, and a key: "a" pressed. Each is
+# released after: a key held on the fake desktop repeats into its xterm, and the busy screen slows every later test.
 POINTER = encode("mouse", "123", "321", "1")
+POINTER_UP = encode("mouse", "123", "321", "0")
 KEY = encode("key", "97", "1")
+KEY_UP = encode("key", "97", "0")
 ACCOUNTS = {"rdp": "desk", "vnc": "VNC password"}
 
 
@@ -55,6 +58,8 @@ async def test_a_full_desktop_is_a_row_with_both_events_and_a_recording(api, clo
             await frames_until(ws, "sync")
             await ws.send(POINTER)
             await ws.send(KEY)
+            await ws.send(KEY_UP)
+            await ws.send(POINTER_UP)
 
     row = await closed_row()
     assert str(row.id) == opened["session_id"]
@@ -87,6 +92,7 @@ async def test_a_text_frame_after_open_is_ignored(api, clock, socket_base, fake_
             await frames_until(ws, "sync")
             await ws.send(json.dumps({"type": "resize", "cols": 1, "rows": 1}))
             await ws.send(POINTER)
+            await ws.send(POINTER_UP)
 
     row = await closed_row()
     assert row.end_reason == "disconnected"

@@ -27,8 +27,9 @@ async def desktop(clean_auth):
     return opened.id, opened.key
 
 
-async def _record(desktop) -> None:
-    """Three pieces: the server's size, the person's mouse with a sync, then a drawing."""
+async def _record(desktop) -> int:
+    """Four pieces: the server's size, the person's mouse, a sync, then a drawing. Returns the bytes stored, as the
+    row's recording_bytes holds them."""
     session_id, key = desktop
     recorder = Recorder(session_id, key, max_bytes=1_000_000, cols=1280, rows=720, flush_bytes=1)
     await recorder.output(SIZE)
@@ -36,11 +37,11 @@ async def _record(desktop) -> None:
     await recorder.flush()
     await recorder.output(SYNC)
     await recorder.output(DRAW)
-    await recorder.finish()
+    return await recorder.finish()
 
 
-async def _dump(session_id, key) -> bytes:
-    return b"".join([part async for part in recording.guac_stream(session_id, key)])
+async def _dump(session_id, key, recording_bytes: int | None) -> bytes:
+    return b"".join([part async for part in recording.guac_stream(session_id, key, recording_bytes)])
 
 
 async def _seqs(session_id) -> list[int]:
@@ -52,10 +53,10 @@ async def _seqs(session_id) -> list[int]:
 
 
 async def test_it_yields_the_instructions_in_order_then_the_marker(desktop):
-    await _record(desktop)
+    stored = await _record(desktop)
     assert await _seqs(desktop[0]) == [0, 1, 2, 3]
 
-    assert await _dump(*desktop) == SIZE + MOUSE + SYNC + DRAW + MARKER
+    assert await _dump(*desktop, stored) == SIZE + MOUSE + SYNC + DRAW + MARKER
 
 
 async def test_it_reads_past_one_batch(desktop):
@@ -65,22 +66,22 @@ async def test_it_reads_past_one_batch(desktop):
     for part in parts:
         await recorder.output(part)
 
-    assert await _dump(session_id, key) == b"".join(parts) + MARKER
+    assert await _dump(session_id, key, await recorder.finish()) == b"".join(parts) + MARKER
 
 
 async def test_a_deleted_middle_piece_ends_it_without_the_marker(desktop):
-    await _record(desktop)
+    stored = await _record(desktop)
     async with owner_session() as session:
         await session.execute(
             text("DELETE FROM session_recording_chunks WHERE session_id = :id AND seq = 1"), {"id": desktop[0]}
         )
         await session.commit()
 
-    assert await _dump(*desktop) == SIZE
+    assert await _dump(*desktop, stored) == SIZE
 
 
 async def test_a_corrupted_piece_ends_it_without_the_marker(desktop):
-    await _record(desktop)
+    stored = await _record(desktop)
     async with owner_session() as session:
         await session.execute(
             text("UPDATE session_recording_chunks SET data = :d WHERE session_id = :id AND seq = 1"),
@@ -88,11 +89,11 @@ async def test_a_corrupted_piece_ends_it_without_the_marker(desktop):
         )
         await session.commit()
 
-    assert await _dump(*desktop) == SIZE
+    assert await _dump(*desktop, stored) == SIZE
 
 
 async def test_a_piece_that_does_not_decode_ends_it_without_the_marker(desktop):
-    await _record(desktop)
+    stored = await _record(desktop)
     session_id, key = desktop
     async with owner_session() as session:
         await session.execute(
@@ -101,21 +102,44 @@ async def test_a_piece_that_does_not_decode_ends_it_without_the_marker(desktop):
         )
         await session.commit()
 
-    assert await _dump(*desktop) == SIZE
+    assert await _dump(*desktop, stored) == SIZE
 
 
 async def test_a_missing_first_piece_gives_nothing(desktop):
-    await _record(desktop)
+    stored = await _record(desktop)
     async with owner_session() as session:
         await session.execute(
             text("DELETE FROM session_recording_chunks WHERE session_id = :id AND seq = 0"), {"id": desktop[0]}
         )
         await session.commit()
 
-    assert await _dump(*desktop) == b""
+    assert await _dump(*desktop, stored) == b""
 
 
 async def test_a_wrong_key_gives_nothing(desktop):
+    stored = await _record(desktop)
+
+    assert await _dump(desktop[0], recording_crypto.new_key(), stored) == b""
+
+
+async def test_a_missing_last_piece_ends_it_without_the_marker(desktop):
+    """Nothing comes after the last piece to show a gap: the row's size tells the recording is short."""
+    stored = await _record(desktop)
+    async with owner_session() as session:
+        await session.execute(
+            text("DELETE FROM session_recording_chunks WHERE session_id = :id AND seq = 3"), {"id": desktop[0]}
+        )
+        await session.commit()
+
+    assert await _dump(*desktop, stored) == SIZE + MOUSE + SYNC
+
+
+async def test_pieces_with_no_size_on_the_row_end_it_without_the_marker(desktop):
+    """The last piece could not be written when the session closed: the row has no size."""
     await _record(desktop)
 
-    assert await _dump(desktop[0], recording_crypto.new_key()) == b""
+    assert await _dump(*desktop, None) == SIZE + MOUSE + SYNC + DRAW
+
+
+async def test_no_pieces_and_no_size_is_a_whole_empty_recording(desktop):
+    assert await _dump(*desktop, None) == MARKER
