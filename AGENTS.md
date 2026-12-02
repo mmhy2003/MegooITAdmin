@@ -63,7 +63,11 @@ Run these before any merge:
   Owner's watch socket (`WS /api/ws/terminal/watch`) and the recordings: encrypted pieces in
   `session_recording_chunks`, replayed only by Owners and Auditors. It also covers the Files panel's routes
   (`/api/remote-sessions/{id}/files…`): only the session's own person and sign-in, the File transfer switch,
-  normalized paths, and no file content in events.
+  normalized paths, and no file content in events. It covers desktops the same way: `WS /api/ws/desktop` (Connect
+  desktop, no `guacd` connection on a refusal, no password in clear anywhere, no file or pipe stream from the browser
+  to `guacd`, no clipboard in a recording or an event), its watch socket (`WS /api/ws/desktop/watch`), desktop
+  recordings, and the Shared drive routes (`/api/remote-sessions/{id}/drive…`): only the desktop's own person, while
+  the group's drive switch is on. The host-key-pinning suite covers a Windows server's RDP certificate.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
   `python tools/release/versions.py check`. `make release-check` runs `check` and `plan` and belongs to a release
   (step 6 below), because `plan` passes only there.

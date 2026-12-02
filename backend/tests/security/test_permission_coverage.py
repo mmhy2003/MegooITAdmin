@@ -143,6 +143,11 @@ def test_the_desktop_account_routes_need_an_admin():
         assert requirements.get((method, path)) == "admin", (method, path)
 
 
+def test_the_desktop_access_route_needs_connect_desktop():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    assert requirements.get("/api/servers/{server_id}/desktop-access") == "connect_rdp"
+
+
 def test_the_remote_session_routes_need_an_owner_or_an_auditor():
     requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
     for path in ("/api/remote-sessions", "/api/remote-sessions/{session_id}"):
