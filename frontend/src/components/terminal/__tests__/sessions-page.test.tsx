@@ -1,9 +1,10 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockElementSize } from "@/__tests__/helpers/element-size";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
+import { mockMatchMedia } from "@/__tests__/helpers/match-media";
 import { stubGuacFactory, type StubGuacClient } from "@/__tests__/helpers/stub-guacamole";
 import { server } from "@/components/dashboard/__tests__/fixtures";
 import { SessionsPage } from "@/components/terminal/sessions-page";
@@ -111,8 +112,25 @@ function openLogs(): string {
   return result.id;
 }
 
+/** The log sockets, in the order their tabs were opened. */
+function logSockets(): FakeWebSocket[] {
+  return FakeWebSocket.instances.filter((w) => w.url.endsWith("/api/ws/logs"));
+}
+
+/** The ⧉ button of the tab titled `title`. */
+function besideButton(title: string): HTMLElement {
+  return screen.getByRole("button", { name: `Show ${title} beside` });
+}
+
+/** The pane of the tab whose name matches `name`. */
+function paneOf(name: RegExp): HTMLElement {
+  const tab = screen.getByRole("tab", { name });
+  return document.getElementById(tab.getAttribute("aria-controls")!)!;
+}
+
 let restore: () => void;
 beforeEach(() => {
+  HTMLElement.prototype.setPointerCapture ??= () => {};
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
     cb(0);
     return 0;
@@ -371,5 +389,151 @@ describe("SessionsPage", () => {
     await user.click(screen.getByRole("button", { name: "Close logs of web-01" }));
     expect(ws.closedByClient).toBe(true);
     expect(screen.getByText(/No terminals, desktops or log streams open/)).toHaveTextContent(EMPTY_TEXT);
+  });
+
+  describe("split view", () => {
+    it("shows a terminal, a desktop and a journal side by side", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      await settle();
+      await connectDesktop("win-1");
+      await settleDesktop();
+      const logs = openLogs();
+      await act(async () => {});
+      await user.click(besideButton("web-1"));
+      await user.click(besideButton("win-1"));
+
+      const panels = screen.getAllByRole("tabpanel");
+      expect(panels).toHaveLength(3);
+      expect(panels[0]).toHaveAttribute("aria-labelledby", screen.getByRole("tab", { name: /web-1/ }).id);
+      expect(within(panels[0]).getByTestId("terminal").contains(terminals[0].opened[0])).toBe(true);
+      expect(within(panels[1]).getByTestId("desktop").contains(clients[0].display.element)).toBe(true);
+      expect(panels[2]).toHaveAttribute("id", `session-panel-${logs}`);
+      expect(within(panels[2]).getByRole("link", { name: "Open in Logs" })).toBeInTheDocument();
+      expect(screen.getAllByRole("separator", { name: "Resize panes" })).toHaveLength(2);
+      for (const tab of screen.getAllByRole("tab")) expect(tab).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("adds a tab beside the shown one with ⧉, which shows its pressed state", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      await connect("web-2");
+      expect(besideButton("web-1")).toHaveAttribute("aria-pressed", "false");
+      expect(besideButton("web-2")).toHaveAttribute("aria-pressed", "true");
+
+      await user.click(besideButton("web-1"));
+      expect(besideButton("web-1")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(2);
+      expect(screen.getByRole("tab", { name: /web-1/ })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: /web-2/ })).toHaveAttribute("aria-selected", "true");
+      expect(paneOf(/web-1/)).toHaveClass("border-ring");
+      expect(paneOf(/web-2/)).not.toHaveClass("border-ring");
+
+      await user.click(besideButton("web-1"));
+      expect(besideButton("web-1")).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+    });
+
+    it("disables ⧉ when three panes are shown, and on the only one shown", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      await connect("web-2");
+      await connect("web-3");
+      await connect("web-4");
+      expect(besideButton("web-4")).toBeDisabled();
+      expect(besideButton("web-4")).toHaveAttribute("title", "The only pane shown");
+
+      await user.click(besideButton("web-1"));
+      await user.click(besideButton("web-2"));
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(3);
+      expect(besideButton("web-3")).toBeDisabled();
+      expect(besideButton("web-3")).toHaveAttribute("title", "Three panes are shown already");
+      expect(besideButton("web-4")).toBeEnabled();
+    });
+
+    it("shows a tab alone when it is clicked", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      await connect("web-2");
+      await user.click(besideButton("web-1"));
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(2);
+
+      await user.click(screen.getByRole("tab", { name: /web-2/ }));
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+      const tab = screen.getByRole("tab", { name: /web-2/ });
+      expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", tab.id);
+      expect(screen.getByRole("tab", { name: /web-1/ })).toHaveAttribute("aria-selected", "false");
+    });
+
+    it("focuses a pane on a pointer down in it", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      await settle();
+      await connect("web-2");
+      await settle();
+      await user.click(besideButton("web-1"));
+      expect(paneOf(/web-1/)).toHaveClass("border-ring");
+      const before = terminals[1].focused;
+
+      fireEvent.pointerDown(within(paneOf(/web-2/)).getByTestId("terminal"));
+      expect(paneOf(/web-2/)).toHaveClass("border-ring");
+      expect(paneOf(/web-1/)).toHaveClass("border-transparent");
+      expect(store.snapshot().activeId).toBe(paneOf(/web-2/).id.replace("session-panel-", ""));
+      expect(terminals[1].focused).toBeGreaterThan(before);
+    });
+
+    it("tells a shown log tab that someone is active when the terminal is typed in, not a hidden one", async () => {
+      renderPage();
+      openLogs();
+      const shownLogs = openLogs();
+      await act(async () => {});
+      const [hiddenWs, shownWs] = logSockets();
+      act(() => {
+        hiddenWs.open();
+        shownWs.open();
+      });
+      await connect("web-1");
+      await settle();
+      act(() => void store.toggleShown(shownLogs));
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(2);
+
+      fireEvent.keyDown(screen.getByTestId("terminal"), { key: "a" });
+      expect(shownWs.sent).toContainEqual({ type: "active" });
+      expect(hiddenWs.sent).not.toContainEqual({ type: "active" });
+    });
+
+    it("resizes the panes when a divider is dragged", async () => {
+      renderPage();
+      await connect("web-1");
+      await connect("web-2");
+      act(() => void store.toggleShown(store.snapshot().sessions[0].id));
+      const separator = screen.getByRole("separator", { name: "Resize panes" });
+      fireEvent.pointerDown(separator, { pointerId: 1, clientX: 400 });
+      fireEvent.pointerMove(separator, { pointerId: 1, clientX: 480 });
+      fireEvent.pointerUp(separator, { pointerId: 1, clientX: 480 });
+      const [left, right] = store.snapshot().sizes;
+      expect(left).toBeCloseTo(0.6);
+      expect(right).toBeCloseTo(0.4);
+    });
+
+    it("shows only the focused pane and no ⧉ below 1024 px", async () => {
+      mockMatchMedia({ width: 800 });
+      renderPage();
+      await connect("web-1");
+      await connect("web-2");
+      act(() => void store.toggleShown(store.snapshot().sessions[0].id));
+      expect(store.snapshot().shownIds).toHaveLength(2);
+
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+      const tab = screen.getByRole("tab", { name: /web-1/ });
+      expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", tab.id);
+      expect(screen.queryByRole("button", { name: /beside/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("separator")).not.toBeInTheDocument();
+    });
   });
 });

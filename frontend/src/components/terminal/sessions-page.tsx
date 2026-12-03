@@ -1,13 +1,15 @@
 "use client";
 
-import { X } from "lucide-react";
+import { Columns2, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { DesktopPane } from "@/components/desktop/desktop-pane";
 import { LogTabPane } from "@/components/sessions/log-tab-pane";
+import { SplitPanes } from "@/components/sessions/split-panes";
 import { TerminalPane } from "@/components/terminal/terminal-pane";
 import { useTerminals, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { Badge } from "@/components/ui/badge";
+import { useIsWide } from "@/hooks/use-wide";
 import { apiFetch } from "@/lib/api";
 import { logTabTitle, type LogTabStatus } from "@/lib/logs/tab";
 import type { Server } from "@/lib/servers";
@@ -15,10 +17,17 @@ import type { TerminalState } from "@/lib/terminal/session";
 import type { TabSnapshot } from "@/lib/terminal/store";
 
 const TAB_CLASSES = {
-  selected: "-mb-px flex items-center gap-2 border-b-2 border-primary py-2 pr-1 pl-3 text-sm font-semibold",
-  other:
+  focused: "-mb-px flex items-center gap-2 border-b-2 border-primary py-2 pr-1 pl-3 text-sm font-semibold",
+  shown: "-mb-px flex items-center gap-2 border-b-2 border-primary/40 py-2 pr-1 pl-3 text-sm",
+  hidden:
     "-mb-px flex items-center gap-2 border-b-2 border-transparent py-2 pr-1 pl-3 text-sm text-muted-foreground hover:text-foreground",
 };
+
+// A disabled ⧉ still takes the pointer, so its title says why.
+const ICON_BUTTON_CLASSES =
+  "rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40";
+
+const PANE_CLASSES = "flex min-h-0 flex-1 flex-col rounded-lg border p-1";
 
 const STATES: Record<TerminalState, { label: string; dot: string }> = {
   connecting: { label: "Connecting", dot: "bg-amber" },
@@ -60,11 +69,20 @@ function tabFace(s: TabSnapshot, servers: Server[]) {
   };
 }
 
-/** The Sessions page: this browser tab's terminals, desktops and log streams as tabs, opened from a server's page. */
+/** Why a tab's ⧉ can't be pressed, or null when it can. */
+function besideBlocked(shown: boolean, shownCount: number): string | null {
+  if (shown) return shownCount === 1 ? "The only pane shown" : null;
+  return shownCount >= 3 ? "Three panes are shown already" : null;
+}
+
+/**
+ * The Sessions page: this browser tab's terminals, desktops and log streams as tabs, opened from a server's page, with
+ * up to three of them side by side on a wide screen and the focused one alone on a narrow one.
+ */
 export function SessionsPage() {
   const store = useTerminalStore();
-  const { sessions, activeId } = useTerminals();
-  const active = sessions.find((s) => s.id === activeId);
+  const { sessions, activeId, shownIds, sizes } = useTerminals();
+  const wide = useIsWide();
   // The servers, for the names of log tabs and the viewer's sources; read once there are tabs.
   const [servers, setServers] = useState<Server[] | null>(null);
   const hasTabs = sessions.length > 0;
@@ -91,20 +109,51 @@ export function SessionsPage() {
       </p>
     );
   }
+
+  // A narrow screen shows the focused pane alone; the split stays in the store for when it is wide again.
+  const ids = wide ? shownIds : activeId === null ? [] : [activeId];
+  const panes = sessions.filter((s) => ids.includes(s.id));
+  const onResize = (next: number[]) => store.resize(next);
+  const pane = (s: TabSnapshot) => {
+    const focused = s.id === activeId;
+    return (
+      <div
+        key={s.id}
+        role="tabpanel"
+        id={`session-panel-${s.id}`}
+        aria-labelledby={`session-tab-${s.id}`}
+        className={`${PANE_CLASSES} ${focused ? "border-ring" : "border-transparent"}`}
+        onPointerDownCapture={() => store.focus(s.id)}
+        onFocusCapture={() => store.focus(s.id)}
+      >
+        {s.kind === "terminal" ? (
+          <TerminalPane snapshot={s} focused={focused} />
+        ) : s.kind === "desktop" ? (
+          <DesktopPane snapshot={s} focused={focused} />
+        ) : (
+          <LogTabPane snapshot={s} servers={servers ?? []} />
+        )}
+      </div>
+    );
+  };
   return (
     <div className="flex min-h-[calc(100svh-8rem)] flex-col gap-3">
       <div role="tablist" aria-label="Sessions" className="flex gap-1 overflow-x-auto border-b">
         {sessions.map((s) => {
-          const selected = s.id === activeId;
+          const shown = shownIds.includes(s.id);
           const { label, dot, title, detail, badge, close } = tabFace(s, servers ?? []);
+          const blocked = besideBlocked(shown, shownIds.length);
           return (
-            <div key={s.id} className={selected ? TAB_CLASSES.selected : TAB_CLASSES.other}>
+            <div
+              key={s.id}
+              className={s.id === activeId ? TAB_CLASSES.focused : shown ? TAB_CLASSES.shown : TAB_CLASSES.hidden}
+            >
               <button
                 type="button"
                 role="tab"
-                id={`terminal-tab-${s.id}`}
-                aria-selected={selected}
-                aria-controls="terminal-tab-panel"
+                id={`session-tab-${s.id}`}
+                aria-selected={shown}
+                aria-controls={`session-panel-${s.id}`}
                 className="flex items-center gap-2 whitespace-nowrap"
                 onClick={() => store.select(s.id)}
               >
@@ -118,10 +167,23 @@ export function SessionsPage() {
                 )}
                 <span className="sr-only">{label}</span>
               </button>
+              {wide && (
+                <button
+                  type="button"
+                  aria-pressed={shown}
+                  aria-label={`Show ${title || detail} beside`}
+                  title={blocked ?? undefined}
+                  disabled={blocked !== null}
+                  className={ICON_BUTTON_CLASSES}
+                  onClick={() => store.toggleShown(s.id)}
+                >
+                  <Columns2 aria-hidden className="size-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={close}
-                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                className={ICON_BUTTON_CLASSES}
                 onClick={() => store.close(s.id)}
               >
                 <X aria-hidden className="size-3.5" />
@@ -130,22 +192,19 @@ export function SessionsPage() {
           );
         })}
       </div>
-      {active && (
-        <div
-          role="tabpanel"
-          id="terminal-tab-panel"
-          aria-labelledby={`terminal-tab-${active.id}`}
-          className="flex min-h-0 flex-1 flex-col"
-        >
-          {active.kind === "terminal" ? (
-            <TerminalPane key={active.id} snapshot={active} focused={true} />
-          ) : active.kind === "desktop" ? (
-            <DesktopPane key={active.id} snapshot={active} focused={true} />
-          ) : (
-            <LogTabPane key={active.id} snapshot={active} servers={servers ?? []} />
-          )}
-        </div>
-      )}
+      {/* Any use of the panes counts as watching: the shown log tabs tell their workers (at most once a minute). */}
+      <div
+        className="flex min-h-0 flex-1 flex-col"
+        onPointerDownCapture={() => store.active()}
+        onKeyDownCapture={() => store.active()}
+        onWheelCapture={() => store.active()}
+      >
+        {wide ? (
+          <SplitPanes panes={panes.map((s) => ({ id: s.id, node: pane(s) }))} sizes={sizes} onResize={onResize} />
+        ) : (
+          panes.map(pane)
+        )}
+      </div>
     </div>
   );
 }
