@@ -8,6 +8,7 @@ import { LogViewer } from "@/components/logs/log-viewer";
 import { apiFetch } from "@/lib/api";
 import type { Container } from "@/lib/checks";
 import { clock } from "@/lib/logs/download";
+import { LogFeed } from "@/lib/logs/feed";
 import { DEFAULT_SETTINGS, wire, type LogSource, type ViewSettings, type ViewState } from "@/lib/logs/sources";
 import type { WireLine } from "@/lib/logs/socket";
 
@@ -111,7 +112,7 @@ describe("LogViewer", () => {
     expect(within(web).getByText("GET /index.html 200")).toBeInTheDocument();
     expect(within(journal).getByText("nginx started")).toBeInTheDocument();
     expect(within(journal).getByText("worker up")).toBeInTheDocument();
-    expect(web.closest(".grid")).toHaveClass("gap-4", "md:grid-cols-2", "xl:grid-cols-3");
+    expect(web.closest(".grid")).toHaveClass("gap-4", "@3xl:grid-cols-2", "@7xl:grid-cols-3");
     expect(screen.getAllByText("Live", { selector: "[data-slot=badge]" })).toHaveLength(2);
   });
 
@@ -273,6 +274,38 @@ describe("LogViewer", () => {
     act(() => ws.open());
     unmount();
     expect(ws.closedByClient).toBe(true);
+  });
+
+  it("takes the columns of the side-by-side grid from its container", async () => {
+    await view(stateOf([CONTAINER, JOURNAL]));
+    const grid = screen.getByRole("log", { name: "web-01 · Container · web" }).closest(".grid");
+    expect(grid).toHaveClass("@3xl:grid-cols-2", "@7xl:grid-cols-3");
+    expect(grid).not.toHaveClass("md:grid-cols-2");
+    expect(grid!.parentElement!.closest(".\\@container")).not.toBeNull();
+  });
+
+  it("draws the lines of a given feed and opens no socket of its own", async () => {
+    const feed = new LogFeed();
+    feed.setSources([JOURNAL]);
+    feed.connect();
+    await view(stateOf([JOURNAL]), { feed });
+    const ws = follow([JOURNAL], [lines([1, "nginx started"])]);
+    const pane = screen.getByRole("log", { name: "web-01 · Journal · nginx.service" });
+    expect(within(pane).getByText("nginx started")).toBeInTheDocument();
+    expect(subscribes(ws)).toEqual([{ type: "subscribe", sources: [wire(JOURNAL)] }]);
+    feed.dispose();
+  });
+
+  it("closes nothing of a given feed when it goes", async () => {
+    const feed = new LogFeed();
+    feed.setSources([JOURNAL]);
+    feed.connect();
+    const { unmount } = await view(stateOf([JOURNAL]), { feed });
+    const ws = follow([JOURNAL], [lines([1, "nginx started"])]);
+    unmount();
+    expect(ws.closedByClient).toBe(false);
+    expect(feed.store.snapshot().entries.map((e) => e.rows.length)).toEqual([1]);
+    feed.dispose();
   });
 
   it("adds the sources of its dialog through onChange", async () => {
