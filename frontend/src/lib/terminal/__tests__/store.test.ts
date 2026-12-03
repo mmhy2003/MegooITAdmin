@@ -3,7 +3,7 @@ import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-we
 import { stubGuacFactory } from "@/__tests__/helpers/stub-guacamole";
 import type { DesktopInfo } from "@/lib/desktop/session";
 import type { TerminalInfo } from "@/lib/terminal/session";
-import { MAX_TERMINALS, TerminalStore } from "@/lib/terminal/store";
+import { MAX_TERMINALS, TerminalStore, type OpenOptions } from "@/lib/terminal/store";
 import { stubFactory } from "@/lib/terminal/__tests__/stub-terminal";
 
 const LOCATION = { protocol: "http:", host: "localhost:3000" };
@@ -26,8 +26,8 @@ function latest(): FakeWebSocket {
 }
 
 /** Open a terminal on `name` that the socket accepts and opens. */
-async function openOne(name: string): Promise<string> {
-  const result = store.open(info(name));
+async function openOne(name: string, options?: OpenOptions): Promise<string> {
+  const result = store.open(info(name), options);
   const ws = latest();
   ws.open();
   ws.receive({ type: "accepted" });
@@ -38,8 +38,8 @@ async function openOne(name: string): Promise<string> {
 }
 
 /** Open a desktop on `name` that the socket accepts and opens. */
-async function openDesktop(name: string): Promise<string> {
-  const result = store.openDesktop(desktopInfo(name), SIZE);
+async function openDesktop(name: string, options?: OpenOptions): Promise<string> {
+  const result = store.openDesktop(desktopInfo(name), SIZE, options);
   const ws = latest();
   ws.open();
   ws.receive({ type: "accepted" });
@@ -52,6 +52,13 @@ async function openDesktop(name: string): Promise<string> {
 function names(): string[] {
   return store.snapshot().sessions.map((s) => s.info.serverName);
 }
+
+function layout(): { shownIds: string[]; activeId: string | null; sizes: number[] } {
+  const { shownIds, activeId, sizes } = store.snapshot();
+  return { shownIds, activeId, sizes };
+}
+
+const THIRD = 1 / 3;
 
 beforeEach(() => {
   installFakeWebSocket();
@@ -261,5 +268,165 @@ describe("TerminalStore", () => {
     });
     ws.receive({ type: "accepted" });
     await expect(result).resolves.toEqual({ ok: true, id: "t2" });
+  });
+});
+
+describe("TerminalStore layout", () => {
+  it("opens alone: one shown, focused, full width", async () => {
+    expect(layout()).toEqual({ shownIds: [], activeId: null, sizes: [] });
+    await openOne("a");
+    await openOne("b");
+    expect(layout()).toEqual({ shownIds: ["t2"], activeId: "t2", sizes: [1] });
+  });
+
+  it("opens beside: two shown in strip order, equal sizes", async () => {
+    await openOne("a");
+    await openDesktop("b", { beside: true });
+    expect(layout()).toEqual({ shownIds: ["t1", "t2"], activeId: "t2", sizes: [0.5, 0.5] });
+    store.select("t1");
+    await openOne("c", { beside: true });
+    expect(layout()).toEqual({ shownIds: ["t1", "t3"], activeId: "t3", sizes: [0.5, 0.5] });
+  });
+
+  it("beside with three shown replaces the focused pane", async () => {
+    await openOne("a");
+    await openOne("b", { beside: true });
+    await openOne("c", { beside: true });
+    store.focus("t2");
+    await openOne("d", { beside: true });
+    expect(layout()).toEqual({ shownIds: ["t1", "t3", "t4"], activeId: "t4", sizes: [THIRD, THIRD, THIRD] });
+  });
+
+  it("a refused start restores the layout", async () => {
+    await openOne("a");
+    await openOne("b", { beside: true });
+    store.resize([0.3, 0.7]);
+    store.focus("t1");
+    const before = layout();
+    const result = store.open(info("c"), { beside: true });
+    expect(layout()).toEqual({ shownIds: ["t1", "t2", "t3"], activeId: "t3", sizes: [THIRD, THIRD, THIRD] });
+    latest().open();
+    latest().receive({ type: "refused", detail: "second_factor_required" });
+    await result;
+    expect(layout()).toEqual(before);
+    const desktop = store.openDesktop(desktopInfo("d"), SIZE);
+    expect(layout()).toEqual({ shownIds: ["t4"], activeId: "t4", sizes: [1] });
+    latest().open();
+    latest().receive({ type: "refused", detail: "host_key_not_pinned" });
+    await desktop;
+    expect(layout()).toEqual(before);
+  });
+
+  it("select shows one alone", async () => {
+    await openOne("a");
+    await openOne("b", { beside: true });
+    await openOne("c", { beside: true });
+    store.select("t2");
+    expect(layout()).toEqual({ shownIds: ["t2"], activeId: "t2", sizes: [1] });
+    const snapshot = store.snapshot();
+    store.select("t2");
+    expect(store.snapshot()).toBe(snapshot);
+  });
+
+  it("toggleShown adds, focuses, and refuses a fourth", async () => {
+    for (const name of ["a", "b", "c", "d"]) await openOne(name);
+    expect(store.toggleShown("t1")).toBe(true);
+    expect(layout()).toEqual({ shownIds: ["t1", "t4"], activeId: "t1", sizes: [0.5, 0.5] });
+    expect(store.toggleShown("t2")).toBe(true);
+    expect(layout()).toEqual({ shownIds: ["t1", "t2", "t4"], activeId: "t2", sizes: [THIRD, THIRD, THIRD] });
+    const snapshot = store.snapshot();
+    expect(store.toggleShown("t3")).toBe(false);
+    expect(store.toggleShown("nope")).toBe(false);
+    expect(store.snapshot()).toBe(snapshot);
+  });
+
+  it("toggleShown takes out and focus moves to the left", async () => {
+    await openOne("a");
+    await openOne("b", { beside: true });
+    await openOne("c", { beside: true });
+    store.resize([0.2, 0.3, 0.5]);
+    expect(store.toggleShown("t3")).toBe(true);
+    expect(layout()).toEqual({ shownIds: ["t1", "t2"], activeId: "t2", sizes: [0.5, 0.5] });
+    expect(store.toggleShown("t1")).toBe(true);
+    expect(layout()).toEqual({ shownIds: ["t2"], activeId: "t2", sizes: [1] });
+    store.toggleShown("t3");
+    store.focus("t2");
+    store.toggleShown("t1");
+    store.focus("t1");
+    expect(store.toggleShown("t1")).toBe(true);
+    expect(layout()).toEqual({ shownIds: ["t2", "t3"], activeId: "t2", sizes: [0.5, 0.5] });
+    store.focus("t2");
+    expect(store.toggleShown("t2")).toBe(true);
+    expect(layout()).toEqual({ shownIds: ["t3"], activeId: "t3", sizes: [1] });
+  });
+
+  it("toggleShown refuses the only shown", async () => {
+    await openOne("a");
+    const snapshot = store.snapshot();
+    expect(store.toggleShown("t1")).toBe(false);
+    expect(store.snapshot()).toBe(snapshot);
+  });
+
+  it("focus ignores a hidden tab", async () => {
+    await openOne("a");
+    await openOne("b");
+    await openOne("c", { beside: true });
+    store.focus("t1");
+    expect(layout()).toEqual({ shownIds: ["t2", "t3"], activeId: "t3", sizes: [0.5, 0.5] });
+    store.focus("t2");
+    expect(layout().activeId).toBe("t2");
+  });
+
+  it("resize keeps sizes of the right length only", async () => {
+    await openOne("a");
+    await openOne("b", { beside: true });
+    for (const sizes of [[1], [0.5, 0, 0.5], [1, 0], [-1, 2], [0.2, 0.3, 0.5]]) store.resize(sizes);
+    expect(layout().sizes).toEqual([0.5, 0.5]);
+    store.resize([1, 3]);
+    expect(layout().sizes).toEqual([0.25, 0.75]);
+  });
+
+  it("closing a shown pane gives its space to the others", async () => {
+    await openOne("a");
+    await openOne("b", { beside: true });
+    await openOne("c", { beside: true });
+    store.resize([0.2, 0.3, 0.5]);
+    store.focus("t2");
+    store.close("t2");
+    expect(layout()).toEqual({ shownIds: ["t1", "t3"], activeId: "t1", sizes: [0.5, 0.5] });
+  });
+
+  it("closing the last shown shows the neighbour alone", async () => {
+    await openOne("a");
+    await openOne("b");
+    await openOne("c", { beside: true });
+    store.select("t3");
+    store.close("t3");
+    expect(layout()).toEqual({ shownIds: ["t2"], activeId: "t2", sizes: [1] });
+    store.close("t2");
+    expect(layout()).toEqual({ shownIds: ["t1"], activeId: "t1", sizes: [1] });
+    store.close("t1");
+    expect(layout()).toEqual({ shownIds: [], activeId: null, sizes: [] });
+  });
+
+  it("closing a hidden tab keeps the layout", async () => {
+    await openOne("a");
+    await openOne("b");
+    await openOne("c", { beside: true });
+    store.resize([0.4, 0.6]);
+    store.focus("t2");
+    const before = layout();
+    store.close("t1");
+    expect(layout()).toEqual(before);
+  });
+
+  it("reconnect keeps the pane shown", async () => {
+    await openOne("a");
+    await openOne("b", { beside: true });
+    store.resize([0.4, 0.6]);
+    store.focus("t1");
+    FakeWebSocket.instances[0].drop(1006);
+    void store.reconnect("t1");
+    expect(layout()).toEqual({ shownIds: ["t3", "t2"], activeId: "t3", sizes: [0.4, 0.6] });
   });
 });
