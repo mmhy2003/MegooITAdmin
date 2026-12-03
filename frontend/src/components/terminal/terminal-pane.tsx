@@ -81,7 +81,7 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
           </Button>
         )}
         {connected && (
-          <Button variant="outline" size="sm" onClick={() => store.session(id)?.disconnect()}>
+          <Button variant="outline" size="sm" onClick={() => store.terminal(id)?.disconnect()}>
             Disconnect
           </Button>
         )}

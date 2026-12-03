@@ -10,6 +10,7 @@ import { ApiError, apiFetch } from "@/lib/api";
 import type { Server } from "@/lib/servers";
 import { stubFactory } from "@/lib/terminal/__tests__/stub-terminal";
 import type { TerminalAccess } from "@/lib/terminal/policy";
+import type { SessionSnapshot } from "@/lib/terminal/session";
 import type { TerminalStore } from "@/lib/terminal/store";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
@@ -136,7 +137,7 @@ describe("ConnectDialog", () => {
     await act(async () => ws.receive({ type: "accepted" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(push).toHaveBeenCalledWith("/sessions");
-    expect(store.snapshot().sessions[0].info).toEqual({
+    expect((store.snapshot().sessions[0] as SessionSnapshot).info).toEqual({
       serverId: "s-1",
       serverName: "web-1",
       account: "ops",

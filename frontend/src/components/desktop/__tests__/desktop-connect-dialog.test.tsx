@@ -8,6 +8,7 @@ import { stubGuacFactory } from "@/__tests__/helpers/stub-guacamole";
 import { DesktopConnectDialog } from "@/components/desktop/desktop-connect-dialog";
 import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { ApiError, apiFetch } from "@/lib/api";
+import type { DesktopSnapshot } from "@/lib/desktop/session";
 import type { Server } from "@/lib/servers";
 import type { DesktopAccess } from "@/lib/terminal/policy";
 import type { TerminalStore } from "@/lib/terminal/store";
@@ -156,7 +157,7 @@ describe("DesktopConnectDialog", () => {
     await act(async () => ws.receive({ type: "accepted" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(push).toHaveBeenCalledWith("/sessions");
-    expect(store.snapshot().sessions[0].info).toEqual({
+    expect((store.snapshot().sessions[0] as DesktopSnapshot).info).toEqual({
       serverId: "s-1",
       serverName: "win-1",
       protocol: "rdp",

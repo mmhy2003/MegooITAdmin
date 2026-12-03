@@ -117,7 +117,7 @@ describe("TerminalPane", () => {
   it("opens the Files panel beside the terminal, and closes it", async () => {
     renderPane();
     await connect(true);
-    const fit = vi.spyOn(store.session(store.snapshot().activeId as string)!, "fit");
+    const fit = vi.spyOn(store.terminal(store.snapshot().activeId as string)!, "fit");
     const button = within(screen.getByRole("region", { name: "Session" })).getByRole("button", { name: "Files" });
     expect(button).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByRole("region", { name: "Files" })).not.toBeInTheDocument();

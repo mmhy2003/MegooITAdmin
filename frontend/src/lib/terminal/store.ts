@@ -5,6 +5,8 @@ import {
   type DesktopSnapshot,
   type GuacClientFactory,
 } from "@/lib/desktop/session";
+import type { ViewState } from "@/lib/logs/sources";
+import { LogTab, type LogTabSnapshot } from "@/lib/logs/tab";
 import {
   TerminalSession,
   type SessionSnapshot,
@@ -16,12 +18,14 @@ import { createXterm } from "@/lib/terminal/xterm";
 
 /** The most terminals and desktops a browser tab keeps, as the backend's limit of open sessions per person. */
 export const MAX_TERMINALS = 10;
+/** The most log tabs a browser tab keeps; they are counted apart from terminals and desktops. */
+export const MAX_LOG_TABS = 5;
 
 /** The most tabs shown side by side. */
 const MAX_SHOWN = 3;
 
-export type TabSession = TerminalSession | DesktopSession;
-export type TabSnapshot = SessionSnapshot | DesktopSnapshot;
+export type TabSession = TerminalSession | DesktopSession | LogTab;
+export type TabSnapshot = SessionSnapshot | DesktopSnapshot | LogTabSnapshot;
 /**
  * `shownIds` are the tabs shown side by side, in tab-strip order, with one fraction of the width each in `sizes`;
  * `activeId` is the focused one of them, or null when no tab is open.
@@ -48,7 +52,7 @@ export type TerminalStoreOptions = {
 };
 
 /**
- * The open terminals and desktops of this browser tab, as tabs, kept outside React so they outlive page changes.
+ * The open terminals, desktops and log streams of this browser tab, as tabs, kept outside React so they outlive page changes.
  * `snapshot()` is the same object until something changes, as `useSyncExternalStore` needs.
  */
 export class TerminalStore {
@@ -92,6 +96,21 @@ export class TerminalStore {
   /** Open a desktop at `size` as the focused tab, as `open` does a terminal. */
   openDesktop(info: DesktopInfo, size: DesktopSize, options?: OpenOptions): Promise<OpenResult> {
     return this.#open(() => this.#makeDesktop(info), (session) => session.start(size), options);
+  }
+
+  /**
+   * Open a log stream of `view` as the focused tab, placed as `open` places a terminal. It follows its sources from now
+   * until it is closed, shown or not.
+   */
+  openLogs(view: ViewState, options: OpenOptions = {}): OpenResult {
+    if (this.#sessions.filter((s) => s instanceof LogTab).length >= MAX_LOG_TABS) {
+      return { ok: false, detail: "too_many_log_tabs" };
+    }
+    const tab = new LogTab(this.#newId(), view, { onChange: () => this.#changed() });
+    this.#sessions = [...this.#sessions, tab];
+    this.#place(tab.id, options);
+    this.#changed();
+    return { ok: true, id: tab.id };
   }
 
   /** Show a tab alone, focused. */
@@ -153,6 +172,7 @@ export class TerminalStore {
     const index = this.#sessions.findIndex((s) => s.id === id);
     if (index < 0) return { ok: false, detail: "not_found" };
     const old = this.#sessions[index];
+    if (old instanceof LogTab) return { ok: false, detail: "not_found" };
     let session: TabSession;
     let start: () => Promise<StartResult>;
     if (old instanceof DesktopSession) {
@@ -184,9 +204,25 @@ export class TerminalStore {
     return session instanceof TerminalSession ? session : undefined;
   }
 
+  /** The tab's log stream when it is a log tab. */
+  logTab(id: string): LogTab | undefined {
+    const session = this.session(id);
+    return session instanceof LogTab ? session : undefined;
+  }
+
+  /** Give a log tab a new view: its sources are followed, its settings kept. */
+  setLogView(id: string, view: ViewState): void {
+    this.logTab(id)?.setView(view);
+  }
+
+  /** Someone is watching: tell the log socket of every shown log tab, so a hidden one pauses when its time is up. */
+  active(): void {
+    for (const id of this.#shown) this.logTab(id)?.feed.active();
+  }
+
   /** The terminals and desktops that are open. */
   connectedCount(): number {
-    return this.#sessions.filter((s) => s.snapshot().state === "connected").length;
+    return this.#remotes().filter((s) => s.snapshot().state === "connected").length;
   }
 
   /** Final: every session ends and nobody is told. */
@@ -199,18 +235,21 @@ export class TerminalStore {
     this.#sizes = [];
   }
 
-  async #open<S extends TabSession>(
+  /** The terminals and desktops, without log tabs. */
+  #remotes(): (TerminalSession | DesktopSession)[] {
+    return this.#sessions.filter((s): s is TerminalSession | DesktopSession => !(s instanceof LogTab));
+  }
+
+  async #open<S extends TerminalSession | DesktopSession>(
     make: () => S,
     start: (session: S) => Promise<StartResult>,
     options: OpenOptions = {},
   ): Promise<OpenResult> {
-    if (this.#sessions.length >= MAX_TERMINALS) return { ok: false, detail: "too_many_sessions" };
+    if (this.#remotes().length >= MAX_TERMINALS) return { ok: false, detail: "too_many_sessions" };
     const previous: Layout = { shown: this.#shown, active: this.#activeId, sizes: this.#sizes };
     const session = make();
     this.#sessions = [...this.#sessions, session];
-    if (!options.beside || this.#shown.length === 0) this.#show([session.id], session.id);
-    else if (this.#shown.length < MAX_SHOWN) this.#show([...this.#shown, session.id], session.id);
-    else this.#show([...this.#shown.filter((id) => id !== this.#activeId), session.id], session.id);
+    this.#place(session.id, options);
     this.#changed();
     const result = await start(session);
     if (result.ok) return { ok: true, id: session.id };
@@ -224,6 +263,13 @@ export class TerminalStore {
       this.#changed();
     }
     return result;
+  }
+
+  /** Show a new tab focused: alone, or beside the shown ones (in the focused pane's place when three are shown). */
+  #place(id: string, options: OpenOptions): void {
+    if (!options.beside || this.#shown.length === 0) this.#show([id], id);
+    else if (this.#shown.length < MAX_SHOWN) this.#show([...this.#shown, id], id);
+    else this.#show([...this.#shown.filter((s) => s !== this.#activeId), id], id);
   }
 
   /** Show `ids` in tab-strip order with equal widths, `active` focused. */

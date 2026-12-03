@@ -8,7 +8,7 @@ import { DesktopPane } from "@/components/desktop/desktop-pane";
 import { TerminalProvider, useTerminals, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { CLIPBOARD_MAX } from "@/lib/desktop/clipboard";
 import { listDrive } from "@/lib/desktop/drive";
-import type { DesktopInfo } from "@/lib/desktop/session";
+import type { DesktopInfo, DesktopSession } from "@/lib/desktop/session";
 import type { TerminalStore } from "@/lib/terminal/store";
 
 vi.mock("@/lib/desktop/drive", async (orig) => ({
@@ -184,7 +184,7 @@ describe("DesktopPane", () => {
     );
     renderPane();
     await connect();
-    const fit = vi.spyOn(store.session(store.snapshot().activeId as string)!, "fit");
+    const fit = vi.spyOn(store.session(store.snapshot().activeId as string) as DesktopSession, "fit");
     act(() => observers.forEach((callback) => callback()));
     expect(fit).toHaveBeenCalled();
   });

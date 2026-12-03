@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { stubGuacFactory } from "@/__tests__/helpers/stub-guacamole";
-import type { DesktopInfo } from "@/lib/desktop/session";
+import type { DesktopInfo, DesktopSession } from "@/lib/desktop/session";
+import { DEFAULT_SETTINGS, type LogSource, type ViewState } from "@/lib/logs/sources";
 import type { TerminalInfo } from "@/lib/terminal/session";
-import { MAX_TERMINALS, TerminalStore, type OpenOptions } from "@/lib/terminal/store";
+import { MAX_LOG_TABS, MAX_TERMINALS, TerminalStore, type OpenOptions } from "@/lib/terminal/store";
 import { stubFactory } from "@/lib/terminal/__tests__/stub-terminal";
 
 const LOCATION = { protocol: "http:", host: "localhost:3000" };
@@ -50,7 +51,7 @@ async function openDesktop(name: string, options?: OpenOptions): Promise<string>
 }
 
 function names(): string[] {
-  return store.snapshot().sessions.map((s) => s.info.serverName);
+  return store.snapshot().sessions.map((s) => (s.kind === "logs" ? s.id : s.info.serverName));
 }
 
 function layout(): { shownIds: string[]; activeId: string | null; sizes: number[] } {
@@ -81,7 +82,7 @@ describe("TerminalStore", () => {
     expect(id).toBe("t1");
     expect(store.snapshot()).toMatchObject({ activeId: "t1" });
     expect(store.snapshot().sessions).toHaveLength(1);
-    expect(store.session("t1")?.snapshot().state).toBe("connected");
+    expect(store.terminal("t1")?.snapshot().state).toBe("connected");
   });
 
   it("removes the tab again when the start is refused, and the active tab comes back", async () => {
@@ -190,7 +191,7 @@ describe("TerminalStore", () => {
     const seen = calls;
     latest().drop(1006);
     expect(calls).toBe(seen);
-    expect(store.snapshot().sessions[0].state).toBe("ended");
+    expect(store.snapshot().sessions[0]).toMatchObject({ state: "ended" });
   });
 
   it("closes every socket on dispose", async () => {
@@ -251,7 +252,7 @@ describe("TerminalStore", () => {
 
   it("reconnects a desktop in its tab's place, at its last size", async () => {
     await openDesktop("win-1");
-    store.session("t1")?.fit(1600, 900);
+    (store.session("t1") as DesktopSession).fit(1600, 900);
     latest().drop(1006);
     const result = store.reconnect("t1");
     const ws = latest();
@@ -428,5 +429,94 @@ describe("TerminalStore layout", () => {
     FakeWebSocket.instances[0].drop(1006);
     void store.reconnect("t1");
     expect(layout()).toEqual({ shownIds: ["t3", "t2"], activeId: "t3", sizes: [0.4, 0.6] });
+  });
+});
+
+describe("TerminalStore log tabs", () => {
+  const JOURNAL: LogSource = { kind: "journal", server_id: "s-1", unit: "nginx.service", priority: null, this_boot: false };
+  const logView = (): ViewState => ({ sources: [JOURNAL], settings: DEFAULT_SETTINGS });
+  const logSockets = () => FakeWebSocket.instances.filter((ws) => ws.url.endsWith("/api/ws/logs"));
+  const actives = (ws: FakeWebSocket) => ws.sent.filter((m) => (m as { type: string }).type === "active").length;
+
+  function openLogs(options?: OpenOptions): string {
+    const result = store.openLogs(logView(), options);
+    if (!result.ok) throw new Error(result.detail);
+    return result.id;
+  }
+
+  it("openLogs adds a shown log tab", async () => {
+    await openOne("a");
+    const id = openLogs({ beside: true });
+    const tab = store.snapshot().sessions.find((s) => s.id === id);
+    expect(tab).toMatchObject({ kind: "logs", view: logView() });
+    expect(layout()).toEqual({ shownIds: ["t1", id], activeId: id, sizes: [0.5, 0.5] });
+    expect(store.logTab(id)?.feed).toBeDefined();
+    expect(logSockets()).toHaveLength(1);
+  });
+
+  it("a sixth log tab is refused", () => {
+    for (let i = 0; i < MAX_LOG_TABS; i++) openLogs();
+    const before = store.snapshot();
+    expect(store.openLogs(logView())).toEqual({ ok: false, detail: "too_many_log_tabs" });
+    expect(store.snapshot()).toBe(before);
+    expect(logSockets()).toHaveLength(MAX_LOG_TABS);
+  });
+
+  it("log tabs do not count towards ten sessions", async () => {
+    for (let i = 0; i < MAX_LOG_TABS; i++) openLogs();
+    for (let i = 0; i < MAX_TERMINALS; i++) await openOne(`web-${i}`);
+    expect(store.snapshot().sessions).toHaveLength(MAX_TERMINALS + MAX_LOG_TABS);
+    expect(await store.open(info("one-more"))).toEqual({ ok: false, detail: "too_many_sessions" });
+  });
+
+  it("connectedCount leaves log tabs out", async () => {
+    await openOne("a");
+    openLogs();
+    logSockets()[0].open();
+    expect(store.connectedCount()).toBe(1);
+  });
+
+  it("active reaches shown log tabs only", async () => {
+    const shown = openLogs();
+    const hidden = openLogs();
+    store.select(shown);
+    const [first, second] = logSockets();
+    first.open();
+    second.open();
+    store.active();
+    expect(actives(first)).toBe(1);
+    expect(actives(second)).toBe(0);
+    expect(store.logTab(hidden)).toBeDefined();
+  });
+
+  it("setLogView gives the tab its new view", () => {
+    const id = openLogs();
+    const next = { sources: [JOURNAL], settings: { ...DEFAULT_SETTINGS, wrap: !DEFAULT_SETTINGS.wrap } };
+    store.setLogView(id, next);
+    expect(store.snapshot().sessions.find((s) => s.id === id)).toMatchObject({ kind: "logs", view: next });
+  });
+
+  it("reconnect of a log tab is refused", async () => {
+    const id = openLogs();
+    expect(await store.reconnect(id)).toEqual({ ok: false, detail: "not_found" });
+    expect(store.logTab(id)).toBeDefined();
+  });
+
+  it("closing a log tab closes its socket", () => {
+    const id = openLogs();
+    const [ws] = logSockets();
+    ws.open();
+    store.close(id);
+    expect(ws.closedByClient).toBe(true);
+    expect(store.snapshot().sessions).toEqual([]);
+    expect(store.logTab(id)).toBeUndefined();
+  });
+
+  it("dispose closes log sockets", () => {
+    openLogs();
+    const [ws] = logSockets();
+    ws.open();
+    store.dispose();
+    expect(ws.closedByClient).toBe(true);
   });
 });

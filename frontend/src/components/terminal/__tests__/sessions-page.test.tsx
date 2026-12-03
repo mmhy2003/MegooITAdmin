@@ -2,12 +2,24 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockElementSize } from "@/__tests__/helpers/element-size";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { stubGuacFactory, type StubGuacClient } from "@/__tests__/helpers/stub-guacamole";
+import { server } from "@/components/dashboard/__tests__/fixtures";
 import { SessionsPage } from "@/components/terminal/sessions-page";
 import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
+import { apiFetch } from "@/lib/api";
+import { DEFAULT_SETTINGS, wire, type LogSource } from "@/lib/logs/sources";
 import { stubFactory, type StubTerminal } from "@/lib/terminal/__tests__/stub-terminal";
 import type { TerminalStore } from "@/lib/terminal/store";
+
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
+vi.mock("@/lib/auth/navigate");
+
+const A = "6f1c2a8e-4b3d-4e5f-9a0b-1c2d3e4f5a6b";
+const WEB_01 = server("web-01", null, { id: A, can_view_logs: true });
+const JOURNAL: LogSource = { kind: "journal", server_id: A, unit: "nginx.service", priority: null, this_boot: false };
+const EMPTY_TEXT = "No terminals, desktops or log streams open. Open one from a server's page.";
 
 let store: TerminalStore;
 let terminals: StubTerminal[];
@@ -89,21 +101,42 @@ async function settleDesktop() {
   });
 }
 
+/** Open a log tab of nginx on web-01. */
+function openLogs(): string {
+  let result!: ReturnType<TerminalStore["openLogs"]>;
+  act(() => {
+    result = store.openLogs({ sources: [JOURNAL], settings: DEFAULT_SETTINGS });
+  });
+  if (!result.ok) throw new Error(result.detail);
+  return result.id;
+}
+
+let restore: () => void;
 beforeEach(() => {
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    cb(0);
+    return 0;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
   installFakeWebSocket();
+  restore = mockElementSize();
+  vi.mocked(apiFetch).mockReset();
+  vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+    if (path === "/servers") return [WEB_01];
+    throw new Error(`unexpected ${path}`);
+  });
 });
 
 afterEach(() => {
+  restore();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe("SessionsPage", () => {
-  it("says how to open a terminal or a desktop when none is open", () => {
+  it("says how to open a terminal, a desktop or a log stream when none is open", () => {
     renderPage();
-    expect(screen.getByText(/No terminals or desktops open/)).toHaveTextContent(
-      "No terminals or desktops open. Open one from a server's page.",
-    );
+    expect(screen.getByText(/No terminals, desktops or log streams open/)).toHaveTextContent(EMPTY_TEXT);
     expect(screen.getByRole("link", { name: /server's page/ })).toHaveAttribute("href", "/servers");
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   });
@@ -199,7 +232,7 @@ describe("SessionsPage", () => {
     expect(within(overlay).queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
     await user.click(within(overlay).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
-    expect(screen.getByText(/No terminals or desktops open/)).toBeInTheDocument();
+    expect(screen.getByText(/No terminals, desktops or log streams open/)).toBeInTheDocument();
   });
 
   it("keeps a terminal when another tab is shown, and attaches it again", async () => {
@@ -254,7 +287,7 @@ describe("SessionsPage", () => {
     await user.click(screen.getByRole("button", { name: "Close web-1 as ops" }));
     expect(ws.closedByClient).toBe(true);
     expect(terminals[0].disposed).toBe(true);
-    expect(screen.getByText(/No terminals or desktops open/)).toBeInTheDocument();
+    expect(screen.getByText(/No terminals, desktops or log streams open/)).toBeInTheDocument();
   });
 
   it("closes an ended terminal from its overlay", async () => {
@@ -299,5 +332,44 @@ describe("SessionsPage", () => {
     renderPage();
     await connectDesktop("lin-1", "vnc");
     expect(within(screen.getByRole("tab", { name: /lin-1/ })).getByText("VNC")).toBeInTheDocument();
+  });
+
+  it("titles a log tab with its server, its source and LOGS", async () => {
+    renderPage();
+    openLogs();
+    await act(async () => {});
+    const tab = screen.getByRole("tab", { name: /web-01.*Journal · nginx\.service.*LOGS/ });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(within(tab).getByText("LOGS")).toBeInTheDocument();
+    expect(apiFetch).toHaveBeenCalledWith("/servers");
+    expect(screen.getByRole("button", { name: "Close logs of web-01" })).toBeInTheDocument();
+  });
+
+  it("draws a log tab's pane, which follows its lines", async () => {
+    renderPage();
+    openLogs();
+    await act(async () => {});
+    const ws = FakeWebSocket.instances.find((w) => w.url.endsWith("/api/ws/logs"))!;
+    act(() => ws.open());
+    act(() => ws.receive({ type: "subscribed", sources: [{ id: "s0", source: wire(JOURNAL) }], denied: [] }));
+    act(() => {
+      const lines = [{ seq: 1, time: "2026-11-28T09:00:00Z", text: "nginx up" }];
+      ws.receive({ type: "lines", source: "s0", lines, backlog: true });
+    });
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getByText("nginx up")).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: "Open in Logs" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /web-01.*Live/ })).toBeInTheDocument();
+  });
+
+  it("closes a log tab with its close button, closing its socket", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    openLogs();
+    await act(async () => {});
+    const ws = FakeWebSocket.instances.find((w) => w.url.endsWith("/api/ws/logs"))!;
+    await user.click(screen.getByRole("button", { name: "Close logs of web-01" }));
+    expect(ws.closedByClient).toBe(true);
+    expect(screen.getByText(/No terminals, desktops or log streams open/)).toHaveTextContent(EMPTY_TEXT);
   });
 });
