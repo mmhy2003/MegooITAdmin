@@ -159,4 +159,47 @@ describe("ConnectMenu", () => {
     renderMenu({ ...WEB_01, can_connect: false, can_view_logs: false, can_connect_desktop: false });
     expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
   });
+
+  describe("variant plus", () => {
+    function renderPlus(target: Server | null) {
+      render(
+        <TerminalProvider>
+          <Grab />
+          <ConnectMenu server={target} variant="plus" />
+        </TerminalProvider>,
+      );
+      return userEvent.setup();
+    }
+
+    async function openPlus(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(screen.getByRole("button", { name: "Open beside" }));
+      return (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+    }
+
+    it("offers what can be opened on the server, then another server", async () => {
+      const user = renderPlus(WEB_01);
+      expect(await openPlus(user)).toEqual(["Terminal", "Desktop", "Logs", "Another server…"]);
+      expect(screen.getByText("On web-01")).toBeInTheDocument();
+      expect(screen.getByRole("menuitem", { name: "Another server…" })).toHaveAttribute("href", "/servers");
+    });
+
+    it("offers only another server when there is no server", async () => {
+      const user = renderPlus(null);
+      expect(await openPlus(user)).toEqual(["Another server…"]);
+      expect(screen.queryByText(/^On /)).not.toBeInTheDocument();
+    });
+
+    it("opens a log tab from Logs beside the one shown", async () => {
+      const user = renderPlus(WEB_01);
+      act(() => void store.openLogs({ sources: [], settings: DEFAULT_SETTINGS }));
+      await openPlus(user);
+      await user.click(screen.getByRole("menuitem", { name: "Logs" }));
+      await user.click(await screen.findByRole("button", { name: "Add" }));
+
+      const { sessions, shownIds, activeId } = store.snapshot();
+      expect(sessions).toHaveLength(2);
+      expect(shownIds).toEqual([sessions[0].id, sessions[1].id]);
+      expect(activeId).toBe(sessions[1].id);
+    });
+  });
 });

@@ -391,6 +391,53 @@ describe("SessionsPage", () => {
     expect(screen.getByText(/No terminals, desktops or log streams open/)).toHaveTextContent(EMPTY_TEXT);
   });
 
+  describe("the + menu", () => {
+    /** Open the + menu; the names of its entries. */
+    async function openPlus(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(screen.getByRole("button", { name: "Open beside" }));
+      return (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+    }
+
+    it("is titled with the focused pane's server, read again when it opens", async () => {
+      const user = userEvent.setup();
+      const web1 = server("web-1", null, { connection_settings: { username: "megoo", terminal_accounts: ["ops"] } });
+      vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+        if (path === "/servers") return [WEB_01, web1];
+        throw new Error(`unexpected ${path}`);
+      });
+      renderPage();
+      await connect("web-1");
+      await settle();
+      const reads = () => vi.mocked(apiFetch).mock.calls.filter(([path]) => path === "/servers").length;
+      const before = reads();
+
+      expect(await openPlus(user)).toContain("Terminal");
+      expect(screen.getByText("On web-1")).toBeInTheDocument();
+      expect(reads()).toBe(before + 1);
+    });
+
+    it("uses a log tab's server when it is focused", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      openLogs();
+      await act(async () => {});
+
+      expect(await openPlus(user)).toEqual(["Logs", "Another server…"]);
+      expect(screen.getByText("On web-01")).toBeInTheDocument();
+    });
+
+    it("offers only another server when the focused pane's server is not known", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-9");
+      await settle();
+
+      expect(await openPlus(user)).toEqual(["Another server…"]);
+      expect(screen.queryByText(/^On /)).not.toBeInTheDocument();
+    });
+  });
+
   describe("split view", () => {
     it("shows a terminal, a desktop and a journal side by side", async () => {
       const user = userEvent.setup();
@@ -532,7 +579,7 @@ describe("SessionsPage", () => {
       expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
       const tab = screen.getByRole("tab", { name: /web-1/ });
       expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", tab.id);
-      expect(screen.queryByRole("button", { name: /beside/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Show .* beside$/ })).not.toBeInTheDocument();
       expect(screen.queryByRole("separator")).not.toBeInTheDocument();
     });
   });

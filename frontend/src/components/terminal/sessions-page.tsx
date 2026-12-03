@@ -4,6 +4,7 @@ import { Columns2, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { DesktopPane } from "@/components/desktop/desktop-pane";
+import { ConnectMenu } from "@/components/sessions/connect-menu";
 import { LogTabPane } from "@/components/sessions/log-tab-pane";
 import { SplitPanes } from "@/components/sessions/split-panes";
 import { TerminalPane } from "@/components/terminal/terminal-pane";
@@ -69,6 +70,11 @@ function tabFace(s: TabSnapshot, servers: Server[]) {
   };
 }
 
+/** The server a tab is on, by id: a log tab's first source's; null for a log tab with no sources. */
+function tabServerId(s: TabSnapshot): string | null {
+  return s.kind === "logs" ? logTabTitle(s.view, []).serverId : s.info.serverId;
+}
+
 /** Why a tab's ⧉ can't be pressed, or null when it can. */
 function besideBlocked(shown: boolean, shownCount: number): string | null {
   if (shown) return shownCount === 1 ? "The only pane shown" : null;
@@ -83,7 +89,8 @@ export function SessionsPage() {
   const store = useTerminalStore();
   const { sessions, activeId, shownIds, sizes } = useTerminals();
   const wide = useIsWide();
-  // The servers, for the names of log tabs and the viewer's sources; read once there are tabs.
+  // The servers, for the names of log tabs, the viewer's sources and the +; read once there are tabs, and again
+  // whenever the + opens, so it offers what the person may open now.
   const [servers, setServers] = useState<Server[] | null>(null);
   const hasTabs = sessions.length > 0;
   useEffect(() => {
@@ -97,6 +104,10 @@ export function SessionsPage() {
       live = false;
     };
   }, [hasTabs, servers]);
+
+  function reread() {
+    apiFetch<Server[]>("/servers").then(setServers, () => {});
+  }
 
   if (!hasTabs) {
     return (
@@ -114,6 +125,10 @@ export function SessionsPage() {
   const ids = wide ? shownIds : activeId === null ? [] : [activeId];
   const panes = sessions.filter((s) => ids.includes(s.id));
   const onResize = (next: number[]) => store.resize(next);
+  const focusedTab = sessions.find((s) => s.id === activeId);
+  const focusedServerId = focusedTab ? tabServerId(focusedTab) : null;
+  // Gone, or not visible to this person: the + offers only another server.
+  const focusedServer = (servers ?? []).find((s) => s.id === focusedServerId) ?? null;
   const pane = (s: TabSnapshot) => {
     const focused = s.id === activeId;
     return (
@@ -191,6 +206,9 @@ export function SessionsPage() {
             </div>
           );
         })}
+        <div className="flex items-center">
+          <ConnectMenu variant="plus" server={focusedServer} onOpenChange={(open) => open && reread()} />
+        </div>
       </div>
       {/* Any use of the panes counts as watching: the shown log tabs tell their workers (at most once a minute). */}
       <div

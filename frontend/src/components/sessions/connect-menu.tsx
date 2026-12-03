@@ -1,6 +1,7 @@
 "use client";
 
-import { ChevronDown, Monitor, ScrollText, SquareTerminal } from "lucide-react";
+import { ChevronDown, Monitor, Plus, ScrollText, SquareTerminal } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { DesktopConnectDialog } from "@/components/desktop/desktop-connect-dialog";
@@ -9,7 +10,7 @@ import { ConnectDialog } from "@/components/terminal/connect-dialog";
 import { useTerminalStore } from "@/components/terminal/terminal-provider";
 import { Button } from "@/components/ui/button";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { DEFAULT_SETTINGS, type LogSource } from "@/lib/logs/sources";
 import { LOG_TABS_FULL_TEXT } from "@/lib/logs/tab";
@@ -25,10 +26,11 @@ const DESKTOP_NEEDS: Record<Exclude<DesktopOption, "ready">, string> = {
 
 /**
  * What can be opened on a server: a terminal, its desktop and its logs, each through its dialog, then shown on the
- * Sessions page. "plus" opens the new tab beside the shown ones. Nothing to open: no menu at all.
+ * Sessions page. "connect" with nothing to open: no menu at all. "plus" is the tab strip's +: it opens the new tab
+ * beside the shown ones, and always offers another server.
  */
 export function ConnectMenu({ server, variant, onOpenChange, onDialogChange }: {
-  /** None: nothing to open on. */
+  /** None: nothing to open on (the + still offers another server). */
   server: Server | null;
   variant: "connect" | "plus";
   onOpenChange?: (open: boolean) => void;
@@ -41,9 +43,9 @@ export function ConnectMenu({ server, variant, onOpenChange, onDialogChange }: {
   const [full, setFull] = useState(false);
   const beside = variant === "plus";
 
-  if (server === null) return null;
-  const options = connectOptions(server);
-  if (!options.terminal && options.desktop === null && !options.logs) return null;
+  const options = server === null ? null : connectOptions(server);
+  const any = options !== null && (options.terminal || options.desktop !== null || options.logs);
+  if (!beside && !any) return null;
 
   function show(to: Dialog | null) {
     setDialog(to);
@@ -63,19 +65,26 @@ export function ConnectMenu({ server, variant, onOpenChange, onDialogChange }: {
     <>
       <DropdownMenu onOpenChange={onOpenChange}>
         <DropdownMenuTrigger asChild>
-          <Button>
-            Connect
-            <ChevronDown aria-hidden />
-          </Button>
+          {beside ? (
+            <Button variant="ghost" size="icon-sm" aria-label="Open beside">
+              <Plus aria-hidden />
+            </Button>
+          ) : (
+            <Button>
+              Connect
+              <ChevronDown aria-hidden />
+            </Button>
+          )}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {options.terminal && (
+          {beside && server !== null && <DropdownMenuLabel>On {server.name}</DropdownMenuLabel>}
+          {options?.terminal && (
             <DropdownMenuItem onSelect={() => show("terminal")}>
               <SquareTerminal aria-hidden />
               Terminal
             </DropdownMenuItem>
           )}
-          {options.desktop !== null && (
+          {options && options.desktop !== null && (
             <DropdownMenuItem disabled={options.desktop !== "ready"} onSelect={() => show("desktop")}>
               <Monitor aria-hidden />
               <span className="flex flex-col">
@@ -86,19 +95,27 @@ export function ConnectMenu({ server, variant, onOpenChange, onDialogChange }: {
               </span>
             </DropdownMenuItem>
           )}
-          {options.logs && (
+          {options?.logs && (
             <DropdownMenuItem onSelect={() => show("logs")}>
               <ScrollText aria-hidden />
               Logs
             </DropdownMenuItem>
           )}
+          {beside && (
+            <>
+              {any && <DropdownMenuSeparator />}
+              <DropdownMenuItem asChild>
+                <Link href="/servers">Another server…</Link>
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       {full && <p role="alert" className="text-sm text-destructive">{LOG_TABS_FULL_TEXT}</p>}
-      {options.terminal && (
+      {server !== null && options?.terminal && (
         <ConnectDialog server={server} open={dialog === "terminal"} onOpenChange={shown("terminal")} beside={beside} />
       )}
-      {options.desktop === "ready" && (
+      {server !== null && options?.desktop === "ready" && (
         <DesktopConnectDialog
           server={server}
           open={dialog === "desktop"}
@@ -106,7 +123,7 @@ export function ConnectMenu({ server, variant, onOpenChange, onDialogChange }: {
           beside={beside}
         />
       )}
-      {options.logs && (
+      {server !== null && options?.logs && (
         <SourceDialog
           open={dialog === "logs"}
           onOpenChange={shown("logs")}
