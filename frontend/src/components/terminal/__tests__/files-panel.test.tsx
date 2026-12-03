@@ -220,7 +220,7 @@ describe("FilesPanel", () => {
     vi.mocked(listFolder).mockResolvedValue(HOME);
     vi.mocked(startDownload).mockResolvedValue();
     await showPanel();
-    const touch = vi.spyOn(store.session(store.snapshot().activeId as string)!, "touch");
+    const touch = vi.spyOn(store.terminal(store.snapshot().activeId as string)!, "touch");
 
     await userEvent.click(await screen.findByRole("button", { name: "Open big.tar" }));
     await waitFor(() => expect(startDownload).toHaveBeenCalledWith("r-1", "/home/ops/big.tar"));

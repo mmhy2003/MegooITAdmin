@@ -1,6 +1,7 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render as renderUi, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRouter, useSearchParams } from "next/navigation";
+import type { ReactElement, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatTime } from "@/components/profile/profile-page";
 import { ServerPage } from "@/components/servers/server-page";
@@ -252,6 +253,15 @@ function mockApi(
     if (path === "/server-groups") return [];
     if (path === "/server-tags") return [];
     throw new Error(`unexpected ${path}`);
+  });
+}
+
+/** The server page sits in the app's workspace, as the Connect menu opens its tabs there. */
+function render(ui: ReactElement) {
+  return renderUi(ui, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <TerminalProvider createTerminal={stubFactory().factory}>{children}</TerminalProvider>
+    ),
   });
 }
 
@@ -961,19 +971,16 @@ describe("ServerPage", () => {
     const OFF = "Terminals are off for this server. Add a terminal account in Edit to turn them on.";
 
     function renderPage() {
-      return render(
-        <TerminalProvider createTerminal={stubFactory().factory}>
-          <ServerPage serverId="s-1" />
-        </TerminalProvider>,
-      );
+      return render(<ServerPage serverId="s-1" />);
     }
 
-    it("opens the Connect dialog on a pinned server with terminal accounts", async () => {
+    it("opens the Connect dialog from the menu's Terminal on a pinned server with terminal accounts", async () => {
       const user = userEvent.setup();
       mockApi(READY);
       renderPage();
 
       await user.click(await screen.findByRole("button", { name: "Connect" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Terminal" }));
       expect(screen.getByRole("dialog", { name: "Connect to db-01" })).toBeInTheDocument();
       expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/servers/s-1/terminal-access");
       expect(screen.queryByText(OFF)).not.toBeInTheDocument();
@@ -991,6 +998,28 @@ describe("ServerPage", () => {
 
       await screen.findByRole("heading", { name: "db-01", level: 2 });
       expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
+    });
+
+    it("offers Logs alone in the menu without a terminal", async () => {
+      const user = userEvent.setup();
+      mockApi({ ...PINNED, can_view_logs: true });
+      renderPage();
+
+      await user.click(await screen.findByRole("button", { name: "Connect" }));
+      expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Logs"]);
+    });
+
+    it("pauses the refresh while a Connect dialog is open", async () => {
+      const user = userEvent.setup();
+      mockApi(READY);
+      renderPage();
+
+      await user.click(await screen.findByRole("button", { name: "Connect" }));
+      expect(refreshArgs()[1]).toBe(true);
+      await user.click(await screen.findByRole("menuitem", { name: "Terminal" }));
+      expect(refreshArgs()[1]).toBe(false);
+      await user.keyboard("{Escape}");
+      expect(refreshArgs()[1]).toBe(true);
     });
 
     it("tells a manager that terminals are off until an account is added", async () => {
@@ -1149,11 +1178,12 @@ describe("ServerPage", () => {
     const VNC_WARNING = "VNC is not encrypted and the server is not verified.";
 
     function renderPage() {
-      return render(
-        <TerminalProvider createTerminal={stubFactory().factory}>
-          <ServerPage serverId="s-1" />
-        </TerminalProvider>,
-      );
+      return render(<ServerPage serverId="s-1" />);
+    }
+
+    async function openMenu(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(await screen.findByRole("button", { name: "Connect" }));
+      return (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
     }
 
     it("opens the desktop dialog on a Windows server with a pinned certificate and an account", async () => {
@@ -1161,56 +1191,61 @@ describe("ServerPage", () => {
       mockApi(WIN);
       renderPage();
 
-      const connect = await screen.findByRole("button", { name: "Connect desktop" });
-      expect(connect).toBeEnabled();
-      expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
-      await user.click(connect);
+      expect(await openMenu(user)).toEqual(["Desktop"]);
+      await user.click(screen.getByRole("menuitem", { name: "Desktop" }));
       expect(screen.getByRole("dialog", { name: "Connect desktop on win-01" })).toBeInTheDocument();
       expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/servers/s-1/desktop-access");
     });
 
     it.each([
-      ["no desktop account", { ...WIN, desktop_account_count: 0 }],
-      ["a certificate not pinned yet", { ...WIN, host_key_state: "not_pinned" as const }],
-      ["a changed certificate", { ...WIN, host_key_state: "changed" as const }],
-    ])("disables Connect desktop for %s", async (_name, server) => {
+      ["no desktop account", { ...WIN, desktop_account_count: 0 }, "Needs a desktop account"],
+      ["a certificate not pinned yet", { ...WIN, host_key_state: "not_pinned" as const }, "Needs a pinned certificate"],
+      ["a changed certificate", { ...WIN, host_key_state: "changed" as const }, "Needs a pinned certificate"],
+    ])("disables Desktop for %s", async (_name, server, reason) => {
+      const user = userEvent.setup();
       mockApi(server);
       renderPage();
 
-      expect(await screen.findByRole("button", { name: "Connect desktop" })).toBeDisabled();
+      await openMenu(user);
+      const desktop = screen.getByRole("menuitem", { name: /^Desktop/ });
+      expect(desktop).toHaveAttribute("aria-disabled", "true");
+      expect(desktop).toHaveTextContent(reason);
     });
 
-    it("offers no Connect desktop without the grant", async () => {
+    it("offers no Connect without the grant, when nothing else can be opened", async () => {
       mockApi({ ...WIN, can_connect_desktop: false });
       renderPage();
 
       await screen.findByRole("heading", { name: "win-01", level: 2 });
-      expect(screen.queryByRole("button", { name: "Connect desktop" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
     });
 
-    it("shows both Connect buttons and the VNC warning on a Linux server with VNC", async () => {
+    it("offers a terminal and the desktop, and the VNC warning, on a Linux server with VNC", async () => {
+      const user = userEvent.setup();
       mockApi(VNC);
       renderPage();
 
-      expect(await screen.findByRole("button", { name: "Connect desktop" })).toBeEnabled();
-      expect(screen.getByRole("button", { name: "Connect" })).toBeEnabled();
+      expect(await openMenu(user)).toEqual(["Terminal", "Desktop"]);
+      expect(screen.getByRole("menuitem", { name: "Desktop" })).not.toHaveAttribute("aria-disabled");
       expect(screen.getByText(VNC_WARNING)).toBeInTheDocument();
     });
 
     it("enables VNC whatever the SSH host key, with an account", async () => {
+      const user = userEvent.setup();
       mockApi({ ...VNC, host_key_state: "not_pinned" });
       renderPage();
 
-      expect(await screen.findByRole("button", { name: "Connect desktop" })).toBeEnabled();
+      expect(await openMenu(user)).toEqual(["Desktop"]);
+      expect(screen.getByRole("menuitem", { name: "Desktop" })).not.toHaveAttribute("aria-disabled");
     });
 
     it("shows no VNC warning on a Linux server without VNC", async () => {
-      mockApi(PINNED);
+      const user = userEvent.setup();
+      mockApi({ ...PINNED, can_view_logs: true });
       renderPage();
 
-      await screen.findByRole("heading", { name: "db-01", level: 2 });
+      expect(await openMenu(user)).toEqual(["Logs"]);
       expect(screen.queryByText(VNC_WARNING)).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Connect desktop" })).not.toBeInTheDocument();
     });
   });
 

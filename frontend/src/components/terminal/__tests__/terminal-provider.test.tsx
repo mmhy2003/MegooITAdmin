@@ -21,7 +21,7 @@ function Probe() {
   const count = useOpenTerminalCount();
   return (
     <>
-      <p>{sessions.map((s) => `${s.info.serverName}:${s.state}`).join(",") || "none"}</p>
+      <p>{sessions.map((s) => (s.kind === "logs" ? s.id : `${s.info.serverName}:${s.state}`)).join(",") || "none"}</p>
       <p>count {count}</p>
     </>
   );

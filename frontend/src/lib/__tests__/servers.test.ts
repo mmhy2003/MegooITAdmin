@@ -7,6 +7,7 @@ import {
   CHECK_LABELS,
   changesOf,
   cleanTag,
+  connectOptions,
   DEFAULT_INTERVAL,
   DEFAULT_PORT,
   draftOf,
@@ -359,5 +360,57 @@ describe("CHECK_LABELS", () => {
       "sudo_checker",
       "sudo_limited",
     ]);
+  });
+});
+
+describe("connectOptions", () => {
+  const PINNED: Server = {
+    ...SERVER,
+    host_key_state: "pinned",
+    connection_settings: { username: "megoo", terminal_accounts: ["ops"] },
+  };
+  const WINDOWS: Server = {
+    ...SERVER,
+    os: "windows",
+    host_key_state: "pinned",
+    can_connect: false,
+    desktop_protocol: "rdp",
+    desktop_account_count: 1,
+    can_connect_desktop: true,
+  };
+
+  it.each<[string, Server, ReturnType<typeof connectOptions>]>([
+    ["a terminal with Connect SSH, a pinned key and an account", PINNED,
+      { terminal: true, desktop: null, logs: false }],
+    ["no terminal without Connect SSH", { ...PINNED, can_connect: false },
+      { terminal: false, desktop: null, logs: false }],
+    ["no terminal while the key is not pinned", { ...PINNED, host_key_state: "not_pinned" },
+      { terminal: false, desktop: null, logs: false }],
+    ["no terminal while the key changed", { ...PINNED, host_key_state: "changed" },
+      { terminal: false, desktop: null, logs: false }],
+    ["no terminal without a terminal account", { ...PINNED, connection_settings: SERVER.connection_settings },
+      { terminal: false, desktop: null, logs: false }],
+    ["logs on Linux with View logs", { ...SERVER, can_view_logs: true },
+      { terminal: false, desktop: null, logs: true }],
+    ["no logs on Windows, even with View logs", { ...WINDOWS, can_view_logs: true },
+      { terminal: false, desktop: "ready", logs: false }],
+    ["a ready RDP desktop with an account and a pinned certificate", WINDOWS,
+      { terminal: false, desktop: "ready", logs: false }],
+    ["no desktop without Connect desktop", { ...WINDOWS, can_connect_desktop: false },
+      { terminal: false, desktop: null, logs: false }],
+    ["a desktop that needs an account", { ...WINDOWS, desktop_account_count: 0 },
+      { terminal: false, desktop: "no_account", logs: false }],
+    ["an RDP desktop that needs a pinned certificate", { ...WINDOWS, host_key_state: "not_pinned" },
+      { terminal: false, desktop: "not_pinned", logs: false }],
+    ["an account is asked for before the certificate", { ...WINDOWS, desktop_account_count: 0, host_key_state: "none" },
+      { terminal: false, desktop: "no_account", logs: false }],
+    ["a VNC desktop ready without a pinned key",
+      { ...SERVER, desktop_protocol: "vnc", desktop_account_count: 1, can_connect_desktop: true },
+      { terminal: false, desktop: "ready", logs: false }],
+    ["all three on a Linux server",
+      { ...PINNED, can_view_logs: true, desktop_protocol: "vnc", desktop_account_count: 2, can_connect_desktop: true },
+      { terminal: true, desktop: "ready", logs: true }],
+  ])("%s", (_name, server, expected) => {
+    expect(connectOptions(server)).toEqual(expected);
   });
 });

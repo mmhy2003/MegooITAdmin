@@ -1,16 +1,20 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockElementSize } from "@/__tests__/helpers/element-size";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { server } from "@/components/dashboard/__tests__/fixtures";
 import { LogsPage } from "@/components/logs/logs-page";
+import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
 import { DEFAULT_SETTINGS, encodeSource, queryOf, wire, type LogSource, type ViewState } from "@/lib/logs/sources";
+import type { LogTabSnapshot } from "@/lib/logs/tab";
 import { bodyOf, stateOf, type LogView } from "@/lib/logs/views";
 import type { Server } from "@/lib/servers";
+import type { TerminalStore } from "@/lib/terminal/store";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
@@ -34,6 +38,8 @@ const THEIRS: LogView = { ...MINE, id: "v2", name: "Nightly jobs", shared: true,
   can_edit: false };
 
 let replace: ReturnType<typeof vi.fn>;
+let push: ReturnType<typeof vi.fn>;
+let store: TerminalStore;
 let servers: Server[] | Error = [WEB_01];
 let views: LogView[] = [];
 
@@ -43,8 +49,26 @@ function query(search: string) {
   );
 }
 
+function Grab() {
+  const current = useTerminalStore();
+  useEffect(() => {
+    store = current;
+  }, [current]);
+  return null;
+}
+
+/** The page inside the workspace's provider, as the app shell holds it. */
+function tree() {
+  return (
+    <TerminalProvider>
+      <Grab />
+      <LogsPage />
+    </TerminalProvider>
+  );
+}
+
 async function page() {
-  const result = render(<LogsPage />);
+  const result = render(tree());
   await act(async () => {});
   return result;
 }
@@ -60,7 +84,8 @@ beforeEach(() => {
   restore = mockElementSize();
   servers = [WEB_01];
   replace = vi.fn();
-  vi.mocked(useRouter).mockReturnValue({ push: vi.fn(), replace, refresh: vi.fn() } as unknown as ReturnType<
+  push = vi.fn();
+  vi.mocked(useRouter).mockReturnValue({ push, replace, refresh: vi.fn() } as unknown as ReturnType<
     typeof useRouter
   >);
   views = [];
@@ -128,6 +153,38 @@ describe("LogsPage", () => {
     await page();
     await userEvent.click(screen.getByRole("button", { name: "Wrap" }));
     expect(replace).toHaveBeenLastCalledWith("/logs");
+  });
+
+  describe("Open in Sessions", () => {
+    it("opens a log tab with the sources and settings it shows, then goes to Sessions", async () => {
+      query(new URLSearchParams({ src: encodeSource(JOURNAL), wrap: "1" }).toString());
+      await page();
+      await userEvent.click(screen.getByRole("button", { name: "Open in Sessions" }));
+
+      const [opened] = store.snapshot().sessions as LogTabSnapshot[];
+      expect(opened.kind).toBe("logs");
+      expect(opened.view).toEqual({ sources: [JOURNAL], settings: { ...DEFAULT_SETTINGS, wrap: true } });
+      expect(store.snapshot().shownIds).toEqual([opened.id]);
+      expect(push).toHaveBeenCalledWith("/sessions");
+    });
+
+    it("cannot open in Sessions while it shows no source", async () => {
+      await page();
+      expect(screen.getByRole("button", { name: "Open in Sessions" })).toBeDisabled();
+    });
+
+    it("says so when five log tabs are open already, and stays", async () => {
+      query(new URLSearchParams({ src: encodeSource(JOURNAL) }).toString());
+      await page();
+      act(() => {
+        for (let i = 0; i < 5; i++) store.openLogs({ sources: [], settings: DEFAULT_SETTINGS });
+      });
+      await userEvent.click(screen.getByRole("button", { name: "Open in Sessions" }));
+
+      expect(screen.getByRole("alert")).toHaveTextContent("Five log tabs are open already. Close one first.");
+      expect(store.snapshot().sessions).toHaveLength(5);
+      expect(push).not.toHaveBeenCalled();
+    });
   });
 
   describe("saved views", () => {
@@ -204,7 +261,7 @@ describe("LogsPage", () => {
       expect(replace).toHaveBeenLastCalledWith(`/logs?${queryOf(CHANGED, "v9")}`);
 
       query(queryOf(CHANGED, "v9"));
-      rerender(<LogsPage />);
+      rerender(tree());
       await act(async () => {});
       expect(replace).toHaveBeenLastCalledWith(`/logs?${queryOf(CHANGED, "v9")}`);
       expect(screen.getByRole("heading", { name: "Edge" })).toBeInTheDocument();

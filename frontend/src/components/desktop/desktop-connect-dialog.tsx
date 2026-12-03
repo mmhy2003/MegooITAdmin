@@ -31,6 +31,8 @@ type Props = {
   server: Server;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Show the new tab beside the shown ones rather than alone. */
+  beside?: boolean;
 };
 
 /** The size a desktop opens at: the window's content area. */
@@ -39,7 +41,7 @@ function windowSize(): DesktopSize {
 }
 
 /** Opens the desktop of `server` as one of its desktop accounts, with what the group's policy asks for. */
-export function DesktopConnectDialog({ server, open, onOpenChange }: Props) {
+export function DesktopConnectDialog({ server, open, onOpenChange, beside = false }: Props) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -48,13 +50,13 @@ export function DesktopConnectDialog({ server, open, onOpenChange }: Props) {
           <DialogDescription>Opens the desktop of {server.name} as a tab on the Sessions page.</DialogDescription>
         </DialogHeader>
         {/* Keyed by the server, and unmounted when closed, so it always reads the policy afresh. */}
-        {open && <ConnectBody key={server.id} server={server} onDone={() => onOpenChange(false)} />}
+        {open && <ConnectBody key={server.id} server={server} beside={beside} onDone={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
   );
 }
 
-function ConnectBody({ server, onDone }: { server: Server; onDone: () => void }) {
+function ConnectBody({ server, beside, onDone }: { server: Server; beside: boolean; onDone: () => void }) {
   const router = useRouter();
   const store = useTerminalStore();
   const [access, setAccess] = useState<DesktopAccess | null>(null);
@@ -118,6 +120,7 @@ function ConnectBody({ server, onDone }: { server: Server; onDone: () => void })
         reason: trimmed || null,
       },
       windowSize(),
+      { beside },
     );
     if (result.ok) {
       onDone();

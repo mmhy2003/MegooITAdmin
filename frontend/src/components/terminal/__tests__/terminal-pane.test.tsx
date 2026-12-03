@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { TerminalPane } from "@/components/terminal/terminal-pane";
 import { TerminalProvider, useTerminals, useTerminalStore } from "@/components/terminal/terminal-provider";
-import { stubFactory } from "@/lib/terminal/__tests__/stub-terminal";
+import { stubFactory, type StubTerminal } from "@/lib/terminal/__tests__/stub-terminal";
 import { listFolder } from "@/lib/terminal/files";
 import type { TerminalStore } from "@/lib/terminal/store";
 
@@ -15,6 +15,7 @@ vi.mock("@/lib/terminal/files", async (orig) => ({
 }));
 
 let store: TerminalStore;
+let terminals: StubTerminal[];
 
 function Grab() {
   const current = useTerminalStore();
@@ -25,19 +26,26 @@ function Grab() {
 }
 
 /** The pane of the active terminal, as the Sessions page shows it. */
-function ActivePane() {
+function ActivePane({ focused }: { focused: boolean }) {
   const { sessions, activeId } = useTerminals();
   const active = sessions.find((s) => s.id === activeId);
-  return active?.kind === "terminal" ? <TerminalPane key={active.id} snapshot={active} /> : null;
+  return active?.kind === "terminal" ? <TerminalPane key={active.id} snapshot={active} focused={focused} /> : null;
 }
 
-function renderPane() {
-  return render(
-    <TerminalProvider createTerminal={stubFactory().factory}>
+type Layout = { focused?: boolean; shown?: boolean };
+
+/** Render the pane, focused or not, or no pane at all; `layout` re-renders it so. */
+function renderPane(initial: Layout = {}) {
+  const stub = stubFactory();
+  terminals = stub.terminals;
+  const tree = ({ focused = true, shown = true }: Layout) => (
+    <TerminalProvider createTerminal={stub.factory}>
       <Grab />
-      <ActivePane />
-    </TerminalProvider>,
+      {shown && <ActivePane focused={focused} />}
+    </TerminalProvider>
   );
+  const view = render(tree(initial));
+  return { ...view, layout: (next: Layout) => view.rerender(tree(next)) };
 }
 
 /** Open a terminal on web-1 that the socket accepts and opens. */
@@ -68,6 +76,33 @@ afterEach(() => {
 });
 
 describe("TerminalPane", () => {
+  // The terminal is made on its first attach, so these show its pane again once it exists.
+  it("takes the keyboard when its pane is focused", async () => {
+    const { layout } = renderPane();
+    await connect();
+    layout({ shown: false });
+    const before = terminals[0].focused;
+    layout({ focused: true });
+    expect(terminals[0].focused).toBeGreaterThan(before);
+  });
+
+  it("does not take the keyboard when its pane is not focused", async () => {
+    const { layout } = renderPane();
+    await connect();
+    layout({ shown: false });
+    const before = terminals[0].focused;
+    layout({ focused: false });
+    expect(terminals[0].focused).toBe(before);
+  });
+
+  it("takes the keyboard when its pane becomes focused", async () => {
+    const { layout } = renderPane({ focused: false });
+    await connect();
+    const before = terminals[0].focused;
+    layout({ focused: true });
+    expect(terminals[0].focused).toBeGreaterThan(before);
+  });
+
   it("says in the info bar that a connected terminal is recorded", async () => {
     renderPane();
     await connect();
@@ -117,7 +152,7 @@ describe("TerminalPane", () => {
   it("opens the Files panel beside the terminal, and closes it", async () => {
     renderPane();
     await connect(true);
-    const fit = vi.spyOn(store.session(store.snapshot().activeId as string)!, "fit");
+    const fit = vi.spyOn(store.terminal(store.snapshot().activeId as string)!, "fit");
     const button = within(screen.getByRole("region", { name: "Session" })).getByRole("button", { name: "Files" });
     expect(button).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByRole("region", { name: "Files" })).not.toBeInTheDocument();

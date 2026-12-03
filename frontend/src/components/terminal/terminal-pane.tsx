@@ -23,11 +23,11 @@ function useNow(ticking: boolean): number {
 
 /**
  * One terminal of the Sessions page: the info bar, the idle warning, whether an Owner watches, the terminal itself
- * and, once it is not connected, what happened. The terminal is attached while the pane is shown and detached, not disposed, when it goes.
- * When its group allows file transfer, the Files button opens the Files panel beside the terminal (below it on a
- * narrow screen).
+ * and, once it is not connected, what happened. The terminal is attached while the pane is shown and detached, not
+ * disposed, when it goes, and takes the keyboard while its pane is the focused one. When its group allows file
+ * transfer, the Files button opens the Files panel beside the terminal (below it on a narrow screen).
  */
-export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
+export function TerminalPane({ snapshot, focused }: { snapshot: SessionSnapshot; focused: boolean }) {
   const store = useTerminalStore();
   const ref = useRef<HTMLDivElement>(null);
   const { id, info, state } = snapshot;
@@ -40,7 +40,6 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
     const el = ref.current;
     if (session === undefined || el === null) return;
     session.attach(el);
-    session.focus();
     const observer = new ResizeObserver(() => session.fit());
     observer.observe(el);
     return () => {
@@ -48,6 +47,10 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
       session.detach();
     };
   }, [store, id]);
+
+  useEffect(() => {
+    if (focused) store.terminal(id)?.focus();
+  }, [store, id, focused]);
 
   // The terminal's width changes with the panel.
   useEffect(() => {
@@ -81,7 +84,7 @@ export function TerminalPane({ snapshot }: { snapshot: SessionSnapshot }) {
           </Button>
         )}
         {connected && (
-          <Button variant="outline" size="sm" onClick={() => store.session(id)?.disconnect()}>
+          <Button variant="outline" size="sm" onClick={() => store.terminal(id)?.disconnect()}>
             Disconnect
           </Button>
         )}

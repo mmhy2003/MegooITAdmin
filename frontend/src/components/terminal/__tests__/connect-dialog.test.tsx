@@ -7,9 +7,11 @@ import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-we
 import { ConnectDialog } from "@/components/terminal/connect-dialog";
 import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { ApiError, apiFetch } from "@/lib/api";
+import { DEFAULT_SETTINGS } from "@/lib/logs/sources";
 import type { Server } from "@/lib/servers";
 import { stubFactory } from "@/lib/terminal/__tests__/stub-terminal";
 import type { TerminalAccess } from "@/lib/terminal/policy";
+import type { SessionSnapshot } from "@/lib/terminal/session";
 import type { TerminalStore } from "@/lib/terminal/store";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
@@ -63,11 +65,11 @@ function mockApi(access: TerminalAccess | null, code: ApiError | null = null) {
   });
 }
 
-function renderDialog() {
+function renderDialog(beside?: boolean) {
   return render(
     <TerminalProvider createTerminal={stubFactory().factory}>
       <Grab />
-      <ConnectDialog server={SERVER} open onOpenChange={onOpenChange} />
+      <ConnectDialog server={SERVER} open onOpenChange={onOpenChange} beside={beside} />
     </TerminalProvider>,
   );
 }
@@ -136,7 +138,7 @@ describe("ConnectDialog", () => {
     await act(async () => ws.receive({ type: "accepted" }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(push).toHaveBeenCalledWith("/sessions");
-    expect(store.snapshot().sessions[0].info).toEqual({
+    expect((store.snapshot().sessions[0] as SessionSnapshot).info).toEqual({
       serverId: "s-1",
       serverName: "web-1",
       account: "ops",
@@ -271,5 +273,24 @@ describe("ConnectDialog", () => {
 
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(connectButton()).toBeDisabled();
+  });
+  it("opens a terminal beside the shown tab when asked to", async () => {
+    const user = userEvent.setup();
+    mockApi(OPEN);
+    renderDialog(true);
+    act(() => void store.openLogs({ sources: [], settings: DEFAULT_SETTINGS }));
+
+    await user.click(await screen.findByRole("button", { name: "Connect" }));
+    await act(async () => {
+      const ws = lastSocket();
+      ws.open();
+      ws.receive({ type: "accepted" });
+    });
+
+    const { sessions, shownIds, activeId } = store.snapshot();
+    expect(shownIds).toEqual(sessions.map((s) => s.id));
+    expect(shownIds).toHaveLength(2);
+    expect(activeId).toBe(sessions[1].id);
+    expect(push).toHaveBeenCalledWith("/sessions");
   });
 });

@@ -25,10 +25,11 @@ function useNow(ticking: boolean): number {
 /**
  * One desktop of the Sessions page: the toolbar, whether an Owner watches, the remote screen and, once it is not
  * connected, what happened. The screen is attached while the pane is shown and detached, not disposed, when it goes;
- * the desktop follows the size of its element. When the group allows them, the toolbar opens the clipboard box and
- * the Shared drive panel beside the screen, and the clipboard follows the browser's where the browser allows it.
+ * the desktop follows the size of its element and takes the keyboard while its pane is the focused one. When the
+ * group allows them, the toolbar opens the clipboard box and the Shared drive panel beside the screen, and the
+ * clipboard follows the browser's where the browser allows it.
  */
-export function DesktopPane({ snapshot }: { snapshot: DesktopSnapshot }) {
+export function DesktopPane({ snapshot, focused }: { snapshot: DesktopSnapshot; focused: boolean }) {
   const store = useTerminalStore();
   const ref = useRef<HTMLDivElement>(null);
   const { id, info, state } = snapshot;
@@ -72,7 +73,6 @@ export function DesktopPane({ snapshot }: { snapshot: DesktopSnapshot }) {
     const el = ref.current;
     if (!(session instanceof DesktopSession) || el === null) return;
     session.attach(el);
-    session.focus();
     const observer = new ResizeObserver(() => session.fit(el.clientWidth, el.clientHeight));
     observer.observe(el);
     return () => {
@@ -80,6 +80,11 @@ export function DesktopPane({ snapshot }: { snapshot: DesktopSnapshot }) {
       session.detach();
     };
   }, [store, id]);
+
+  useEffect(() => {
+    const session = store.session(id);
+    if (focused && session instanceof DesktopSession) session.focus();
+  }, [store, id, focused]);
 
   function paste(e: ClipboardEvent) {
     if (!clipboard) return;

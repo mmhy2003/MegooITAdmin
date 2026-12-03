@@ -1,13 +1,26 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mockElementSize } from "@/__tests__/helpers/element-size";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
+import { mockMatchMedia } from "@/__tests__/helpers/match-media";
 import { stubGuacFactory, type StubGuacClient } from "@/__tests__/helpers/stub-guacamole";
+import { server } from "@/components/dashboard/__tests__/fixtures";
 import { SessionsPage } from "@/components/terminal/sessions-page";
 import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
+import { apiFetch } from "@/lib/api";
+import { DEFAULT_SETTINGS, wire, type LogSource } from "@/lib/logs/sources";
 import { stubFactory, type StubTerminal } from "@/lib/terminal/__tests__/stub-terminal";
 import type { TerminalStore } from "@/lib/terminal/store";
+
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
+vi.mock("@/lib/auth/navigate");
+
+const A = "6f1c2a8e-4b3d-4e5f-9a0b-1c2d3e4f5a6b";
+const WEB_01 = server("web-01", null, { id: A, can_view_logs: true });
+const JOURNAL: LogSource = { kind: "journal", server_id: A, unit: "nginx.service", priority: null, this_boot: false };
+const EMPTY_TEXT = "No terminals, desktops or log streams open. Open one from a server's page.";
 
 let store: TerminalStore;
 let terminals: StubTerminal[];
@@ -89,21 +102,59 @@ async function settleDesktop() {
   });
 }
 
+/** Open a log tab of nginx on web-01. */
+function openLogs(): string {
+  let result!: ReturnType<TerminalStore["openLogs"]>;
+  act(() => {
+    result = store.openLogs({ sources: [JOURNAL], settings: DEFAULT_SETTINGS });
+  });
+  if (!result.ok) throw new Error(result.detail);
+  return result.id;
+}
+
+/** The log sockets, in the order their tabs were opened. */
+function logSockets(): FakeWebSocket[] {
+  return FakeWebSocket.instances.filter((w) => w.url.endsWith("/api/ws/logs"));
+}
+
+/** The ⧉ button of the tab titled `title`. */
+function besideButton(title: string): HTMLElement {
+  return screen.getByRole("button", { name: `Show ${title} beside` });
+}
+
+/** The pane of the tab whose name matches `name`. */
+function paneOf(name: RegExp): HTMLElement {
+  const tab = screen.getByRole("tab", { name });
+  return document.getElementById(tab.getAttribute("aria-controls")!)!;
+}
+
+let restore: () => void;
 beforeEach(() => {
+  HTMLElement.prototype.setPointerCapture ??= () => {};
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    cb(0);
+    return 0;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
   installFakeWebSocket();
+  restore = mockElementSize();
+  vi.mocked(apiFetch).mockReset();
+  vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+    if (path === "/servers") return [WEB_01];
+    throw new Error(`unexpected ${path}`);
+  });
 });
 
 afterEach(() => {
+  restore();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe("SessionsPage", () => {
-  it("says how to open a terminal or a desktop when none is open", () => {
+  it("says how to open a terminal, a desktop or a log stream when none is open", () => {
     renderPage();
-    expect(screen.getByText(/No terminals or desktops open/)).toHaveTextContent(
-      "No terminals or desktops open. Open one from a server's page.",
-    );
+    expect(screen.getByText(/No terminals, desktops or log streams open/)).toHaveTextContent(EMPTY_TEXT);
     expect(screen.getByRole("link", { name: /server's page/ })).toHaveAttribute("href", "/servers");
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   });
@@ -199,7 +250,7 @@ describe("SessionsPage", () => {
     expect(within(overlay).queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
     await user.click(within(overlay).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
-    expect(screen.getByText(/No terminals or desktops open/)).toBeInTheDocument();
+    expect(screen.getByText(/No terminals, desktops or log streams open/)).toBeInTheDocument();
   });
 
   it("keeps a terminal when another tab is shown, and attaches it again", async () => {
@@ -254,7 +305,7 @@ describe("SessionsPage", () => {
     await user.click(screen.getByRole("button", { name: "Close web-1 as ops" }));
     expect(ws.closedByClient).toBe(true);
     expect(terminals[0].disposed).toBe(true);
-    expect(screen.getByText(/No terminals or desktops open/)).toBeInTheDocument();
+    expect(screen.getByText(/No terminals, desktops or log streams open/)).toBeInTheDocument();
   });
 
   it("closes an ended terminal from its overlay", async () => {
@@ -299,5 +350,237 @@ describe("SessionsPage", () => {
     renderPage();
     await connectDesktop("lin-1", "vnc");
     expect(within(screen.getByRole("tab", { name: /lin-1/ })).getByText("VNC")).toBeInTheDocument();
+  });
+
+  it("titles a log tab with its server, its source and LOGS", async () => {
+    renderPage();
+    openLogs();
+    await act(async () => {});
+    const tab = screen.getByRole("tab", { name: /web-01.*Journal · nginx\.service.*LOGS/ });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(within(tab).getByText("LOGS")).toBeInTheDocument();
+    expect(apiFetch).toHaveBeenCalledWith("/servers");
+    expect(screen.getByRole("button", { name: "Close logs of web-01" })).toBeInTheDocument();
+  });
+
+  it("draws a log tab's pane, which follows its lines", async () => {
+    renderPage();
+    openLogs();
+    await act(async () => {});
+    const ws = FakeWebSocket.instances.find((w) => w.url.endsWith("/api/ws/logs"))!;
+    act(() => ws.open());
+    act(() => ws.receive({ type: "subscribed", sources: [{ id: "s0", source: wire(JOURNAL) }], denied: [] }));
+    act(() => {
+      const lines = [{ seq: 1, time: "2026-11-28T09:00:00Z", text: "nginx up" }];
+      ws.receive({ type: "lines", source: "s0", lines, backlog: true });
+    });
+    const panel = screen.getByRole("tabpanel");
+    expect(within(panel).getByText("nginx up")).toBeInTheDocument();
+    expect(within(panel).getByRole("link", { name: "Open in Logs" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /web-01.*Live/ })).toBeInTheDocument();
+  });
+
+  it("closes a log tab with its close button, closing its socket", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    openLogs();
+    await act(async () => {});
+    const ws = FakeWebSocket.instances.find((w) => w.url.endsWith("/api/ws/logs"))!;
+    await user.click(screen.getByRole("button", { name: "Close logs of web-01" }));
+    expect(ws.closedByClient).toBe(true);
+    expect(screen.getByText(/No terminals, desktops or log streams open/)).toHaveTextContent(EMPTY_TEXT);
+  });
+
+  describe("the + menu", () => {
+    /** Open the + menu; the names of its entries. */
+    async function openPlus(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(screen.getByRole("button", { name: "Open beside" }));
+      return (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+    }
+
+    it("is titled with the focused pane's server, read again when it opens", async () => {
+      const user = userEvent.setup();
+      const web1 = server("web-1", null, { connection_settings: { username: "megoo", terminal_accounts: ["ops"] } });
+      vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+        if (path === "/servers") return [WEB_01, web1];
+        throw new Error(`unexpected ${path}`);
+      });
+      renderPage();
+      await connect("web-1");
+      await settle();
+      const reads = () => vi.mocked(apiFetch).mock.calls.filter(([path]) => path === "/servers").length;
+      const before = reads();
+
+      expect(await openPlus(user)).toContain("Terminal");
+      expect(screen.getByText("On web-1")).toBeInTheDocument();
+      expect(reads()).toBe(before + 1);
+    });
+
+    it("uses a log tab's server when it is focused", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      openLogs();
+      await act(async () => {});
+
+      expect(await openPlus(user)).toEqual(["Logs", "Another server…"]);
+      expect(screen.getByText("On web-01")).toBeInTheDocument();
+    });
+
+    it("offers only another server when the focused pane's server is not known", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-9");
+      await settle();
+
+      expect(await openPlus(user)).toEqual(["Another server…"]);
+      expect(screen.queryByText(/^On /)).not.toBeInTheDocument();
+    });
+  });
+
+  describe("split view", () => {
+    it("shows a terminal, a desktop and a journal side by side", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      await settle();
+      await connectDesktop("win-1");
+      await settleDesktop();
+      const logs = openLogs();
+      await act(async () => {});
+      await user.click(besideButton("web-1"));
+      await user.click(besideButton("win-1"));
+
+      const panels = screen.getAllByRole("tabpanel");
+      expect(panels).toHaveLength(3);
+      expect(panels[0]).toHaveAttribute("aria-labelledby", screen.getByRole("tab", { name: /web-1/ }).id);
+      expect(within(panels[0]).getByTestId("terminal").contains(terminals[0].opened[0])).toBe(true);
+      expect(within(panels[1]).getByTestId("desktop").contains(clients[0].display.element)).toBe(true);
+      expect(panels[2]).toHaveAttribute("id", `session-panel-${logs}`);
+      expect(within(panels[2]).getByRole("link", { name: "Open in Logs" })).toBeInTheDocument();
+      expect(screen.getAllByRole("separator", { name: "Resize panes" })).toHaveLength(2);
+      for (const tab of screen.getAllByRole("tab")) expect(tab).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("adds a tab beside the shown one with ⧉, which shows its pressed state", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      await connect("web-2");
+      expect(besideButton("web-1")).toHaveAttribute("aria-pressed", "false");
+      expect(besideButton("web-2")).toHaveAttribute("aria-pressed", "true");
+
+      await user.click(besideButton("web-1"));
+      expect(besideButton("web-1")).toHaveAttribute("aria-pressed", "true");
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(2);
+      expect(screen.getByRole("tab", { name: /web-1/ })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tab", { name: /web-2/ })).toHaveAttribute("aria-selected", "true");
+      expect(paneOf(/web-1/)).toHaveClass("border-ring");
+      expect(paneOf(/web-2/)).not.toHaveClass("border-ring");
+
+      await user.click(besideButton("web-1"));
+      expect(besideButton("web-1")).toHaveAttribute("aria-pressed", "false");
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+    });
+
+    it("disables ⧉ when three panes are shown, and on the only one shown", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      await connect("web-2");
+      await connect("web-3");
+      await connect("web-4");
+      expect(besideButton("web-4")).toBeDisabled();
+      expect(besideButton("web-4")).toHaveAttribute("title", "The only pane shown");
+
+      await user.click(besideButton("web-1"));
+      await user.click(besideButton("web-2"));
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(3);
+      expect(besideButton("web-3")).toBeDisabled();
+      expect(besideButton("web-3")).toHaveAttribute("title", "Three panes are shown already");
+      expect(besideButton("web-4")).toBeEnabled();
+    });
+
+    it("shows a tab alone when it is clicked", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      await connect("web-2");
+      await user.click(besideButton("web-1"));
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(2);
+
+      await user.click(screen.getByRole("tab", { name: /web-2/ }));
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+      const tab = screen.getByRole("tab", { name: /web-2/ });
+      expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", tab.id);
+      expect(screen.getByRole("tab", { name: /web-1/ })).toHaveAttribute("aria-selected", "false");
+    });
+
+    it("focuses a pane on a pointer down in it", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      await settle();
+      await connect("web-2");
+      await settle();
+      await user.click(besideButton("web-1"));
+      expect(paneOf(/web-1/)).toHaveClass("border-ring");
+      const before = terminals[1].focused;
+
+      fireEvent.pointerDown(within(paneOf(/web-2/)).getByTestId("terminal"));
+      expect(paneOf(/web-2/)).toHaveClass("border-ring");
+      expect(paneOf(/web-1/)).toHaveClass("border-transparent");
+      expect(store.snapshot().activeId).toBe(paneOf(/web-2/).id.replace("session-panel-", ""));
+      expect(terminals[1].focused).toBeGreaterThan(before);
+    });
+
+    it("tells a shown log tab that someone is active when the terminal is typed in, not a hidden one", async () => {
+      renderPage();
+      openLogs();
+      const shownLogs = openLogs();
+      await act(async () => {});
+      const [hiddenWs, shownWs] = logSockets();
+      act(() => {
+        hiddenWs.open();
+        shownWs.open();
+      });
+      await connect("web-1");
+      await settle();
+      act(() => void store.toggleShown(shownLogs));
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(2);
+
+      fireEvent.keyDown(screen.getByTestId("terminal"), { key: "a" });
+      expect(shownWs.sent).toContainEqual({ type: "active" });
+      expect(hiddenWs.sent).not.toContainEqual({ type: "active" });
+    });
+
+    it("resizes the panes when a divider is dragged", async () => {
+      renderPage();
+      await connect("web-1");
+      await connect("web-2");
+      act(() => void store.toggleShown(store.snapshot().sessions[0].id));
+      const separator = screen.getByRole("separator", { name: "Resize panes" });
+      fireEvent.pointerDown(separator, { pointerId: 1, clientX: 400 });
+      fireEvent.pointerMove(separator, { pointerId: 1, clientX: 480 });
+      fireEvent.pointerUp(separator, { pointerId: 1, clientX: 480 });
+      const [left, right] = store.snapshot().sizes;
+      expect(left).toBeCloseTo(0.6);
+      expect(right).toBeCloseTo(0.4);
+    });
+
+    it("shows only the focused pane and no ⧉ below 1024 px", async () => {
+      mockMatchMedia({ width: 800 });
+      renderPage();
+      await connect("web-1");
+      await connect("web-2");
+      act(() => void store.toggleShown(store.snapshot().sessions[0].id));
+      expect(store.snapshot().shownIds).toHaveLength(2);
+
+      expect(screen.getAllByRole("tabpanel")).toHaveLength(1);
+      const tab = screen.getByRole("tab", { name: /web-1/ });
+      expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", tab.id);
+      expect(screen.queryByRole("button", { name: /^Show .* beside$/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("separator")).not.toBeInTheDocument();
+    });
   });
 });
