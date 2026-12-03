@@ -8,7 +8,7 @@ import { DesktopPane } from "@/components/desktop/desktop-pane";
 import { TerminalProvider, useTerminals, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { CLIPBOARD_MAX } from "@/lib/desktop/clipboard";
 import { listDrive } from "@/lib/desktop/drive";
-import type { DesktopInfo, DesktopSession } from "@/lib/desktop/session";
+import { DesktopSession, type DesktopInfo } from "@/lib/desktop/session";
 import type { TerminalStore } from "@/lib/terminal/store";
 
 vi.mock("@/lib/desktop/drive", async (orig) => ({
@@ -38,21 +38,24 @@ function Grab() {
 }
 
 /** The pane of the active desktop, as the Sessions page shows it. */
-function ActivePane() {
+function ActivePane({ focused }: { focused: boolean }) {
   const { sessions, activeId } = useTerminals();
   const active = sessions.find((s) => s.id === activeId);
-  return active?.kind === "desktop" ? <DesktopPane key={active.id} snapshot={active} /> : null;
+  return active?.kind === "desktop" ? <DesktopPane key={active.id} snapshot={active} focused={focused} /> : null;
 }
 
-function renderPane() {
+/** Render the pane, focused or not; `setFocused` re-renders it with the other. */
+function renderPane(focused = true) {
   const stub = stubGuacFactory();
   clients = stub.clients;
-  return render(
+  const tree = (f: boolean) => (
     <TerminalProvider createGuacClient={stub.factory}>
       <Grab />
-      <ActivePane />
-    </TerminalProvider>,
+      <ActivePane focused={f} />
+    </TerminalProvider>
   );
+  const view = render(tree(focused));
+  return { ...view, setFocused: (f: boolean) => view.rerender(tree(f)) };
 }
 
 function lastSocket(): FakeWebSocket {
@@ -121,9 +124,33 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("DesktopPane", () => {
+  it("takes the keyboard when its pane is focused", async () => {
+    const focus = vi.spyOn(DesktopSession.prototype, "focus");
+    renderPane(true);
+    await connect();
+    expect(focus).toHaveBeenCalled();
+  });
+
+  it("does not take the keyboard when its pane is not focused", async () => {
+    const focus = vi.spyOn(DesktopSession.prototype, "focus");
+    renderPane(false);
+    await connect();
+    expect(focus).not.toHaveBeenCalled();
+  });
+
+  it("takes the keyboard when its pane becomes focused", async () => {
+    const focus = vi.spyOn(DesktopSession.prototype, "focus");
+    const { setFocused } = renderPane(false);
+    await connect();
+    focus.mockClear();
+    setFocused(true);
+    expect(focus).toHaveBeenCalled();
+  });
+
   it("says it is connecting, with no toolbar actions", () => {
     renderPane();
     void begin();

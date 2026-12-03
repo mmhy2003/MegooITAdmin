@@ -138,9 +138,9 @@ export function SessionsPage() {
           className="flex min-h-0 flex-1 flex-col"
         >
           {active.kind === "terminal" ? (
-            <TerminalPane key={active.id} snapshot={active} />
+            <TerminalPane key={active.id} snapshot={active} focused={true} />
           ) : active.kind === "desktop" ? (
-            <DesktopPane key={active.id} snapshot={active} />
+            <DesktopPane key={active.id} snapshot={active} focused={true} />
           ) : (
             <LogTabPane key={active.id} snapshot={active} servers={servers ?? []} />
           )}
