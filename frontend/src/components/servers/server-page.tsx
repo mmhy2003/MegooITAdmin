@@ -1,6 +1,6 @@
 "use client";
 
-import { Monitor, Pencil, PlugZap, SquareTerminal, Trash2, TriangleAlertIcon } from "lucide-react";
+import { Pencil, PlugZap, Trash2, TriangleAlertIcon } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -15,7 +15,6 @@ import { LoginsCard } from "@/components/servers/checks/logins-card";
 import { ServicesCard } from "@/components/servers/checks/services-card";
 import { TopProcessesCard } from "@/components/servers/checks/top-processes-card";
 import { UpdatesCard } from "@/components/servers/checks/updates-card";
-import { DesktopConnectDialog } from "@/components/desktop/desktop-connect-dialog";
 import { ConnectionResult } from "@/components/servers/connection-result";
 import { DesktopAccountsCard } from "@/components/servers/desktop-accounts-card";
 import { Field } from "@/components/servers/field";
@@ -27,7 +26,7 @@ import { PlatformAccessCard } from "@/components/servers/platform-access-card";
 import { RemoveServerDialog } from "@/components/servers/remove-server-dialog";
 import { ReviewHostKeyDialog } from "@/components/servers/review-host-key-dialog";
 import { ServerDialog } from "@/components/servers/server-dialog";
-import { ConnectDialog } from "@/components/terminal/connect-dialog";
+import { ConnectMenu } from "@/components/sessions/connect-menu";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -99,7 +98,6 @@ export function ServerPage({ serverId }: { serverId: string }) {
   const [reviewing, setReviewing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [connecting, setConnecting] = useState(false);
-  const [connectingDesktop, setConnectingDesktop] = useState(false);
   const [result, setResult] = useState<ConnectionTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
   // Each foreground read takes a number; an answer is applied only while its read is still the latest.
@@ -172,10 +170,7 @@ export function ServerPage({ serverId }: { serverId: string }) {
     );
   }, [serverId, readFacts]);
 
-  useRefresh(
-    refresh,
-    !editing && !removing && !pinning && !reviewing && !testing && !connecting && !connectingDesktop,
-  );
+  useRefresh(refresh, !editing && !removing && !pinning && !reviewing && !testing && !connecting);
 
   function edit() {
     Promise.all([apiFetch<ServerGroup[]>("/server-groups"), apiFetch<string[]>("/server-tags")]).then(
@@ -229,17 +224,10 @@ export function ServerPage({ serverId }: { serverId: string }) {
   const tabs: readonly Tab[] = server?.can_view_logs ? [...LINUX_TABS, "logs"] : LINUX_TABS;
   const tab: Tab = (linux && tabs.find((name) => name === wanted)) || "overview";
   const accounts = server?.connection_settings.terminal_accounts ?? [];
-  // A terminal opens only with Connect SSH, a pinned key and at least one terminal account.
-  const connectable = server?.can_connect === true && server.host_key_state === "pinned" && accounts.length > 0;
   // A Windows server pins its RDP certificate where a Linux server pins its SSH host key.
   const certificate = server?.os === "windows";
   const Key = certificate ? "Certificate" : "Host key";
   const key = certificate ? "certificate" : "host key";
-  // A desktop opens with an account and, over RDP, a pinned certificate; VNC has nothing to pin.
-  const desktopReady =
-    server !== null &&
-    server.desktop_account_count > 0 &&
-    (server.desktop_protocol === "vnc" || server.host_key_state === "pinned");
   const firing = linux && facts ? facts.alerts.filter((alert) => alert.state === "firing") : [];
 
   if (missing) {
@@ -273,22 +261,7 @@ export function ServerPage({ serverId }: { serverId: string }) {
               <Badge variant="outline">{server.group_name}</Badge>
             </div>
             <div className="flex flex-wrap gap-2">
-              {connectable && (
-                <Button onClick={() => setConnecting(true)}>
-                  <SquareTerminal aria-hidden />
-                  Connect
-                </Button>
-              )}
-              {server.can_connect_desktop && (
-                <Button
-                  variant={connectable ? "outline" : "default"}
-                  disabled={!desktopReady}
-                  onClick={() => setConnectingDesktop(true)}
-                >
-                  <Monitor aria-hidden />
-                  Connect desktop
-                </Button>
-              )}
+              <ConnectMenu server={server} variant="connect" onDialogChange={setConnecting} />
               {server.can_connect && server.host_key_state !== "none" && (
                 <Button
                   variant="outline"
@@ -601,10 +574,6 @@ export function ServerPage({ serverId }: { serverId: string }) {
             onPinned={keyChanged}
             onStale={() => void reload()}
           />
-          {connectable && <ConnectDialog server={server} open={connecting} onOpenChange={setConnecting} />}
-          {server.can_connect_desktop && desktopReady && (
-            <DesktopConnectDialog server={server} open={connectingDesktop} onOpenChange={setConnectingDesktop} />
-          )}
           <ReviewHostKeyDialog
             server={server}
             open={reviewing}

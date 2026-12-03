@@ -8,6 +8,7 @@ import { stubGuacFactory } from "@/__tests__/helpers/stub-guacamole";
 import { DesktopConnectDialog } from "@/components/desktop/desktop-connect-dialog";
 import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { ApiError, apiFetch } from "@/lib/api";
+import { DEFAULT_SETTINGS } from "@/lib/logs/sources";
 import type { DesktopSnapshot } from "@/lib/desktop/session";
 import type { Server } from "@/lib/servers";
 import type { DesktopAccess } from "@/lib/terminal/policy";
@@ -70,11 +71,11 @@ function mockApi(access: DesktopAccess | ApiError | null, code: ApiError | null 
   });
 }
 
-function renderDialog() {
+function renderDialog(beside?: boolean) {
   return render(
     <TerminalProvider createGuacClient={stubGuacFactory().factory}>
       <Grab />
-      <DesktopConnectDialog server={SERVER} open onOpenChange={onOpenChange} />
+      <DesktopConnectDialog server={SERVER} open onOpenChange={onOpenChange} beside={beside} />
     </TerminalProvider>,
   );
 }
@@ -301,5 +302,24 @@ describe("DesktopConnectDialog", () => {
 
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(connectButton()).toBeDisabled();
+  });
+  it("opens a desktop beside the shown tab when asked to", async () => {
+    const user = userEvent.setup();
+    mockApi(OPEN);
+    renderDialog(true);
+    act(() => void store.openLogs({ sources: [], settings: DEFAULT_SETTINGS }));
+
+    await user.click(await screen.findByRole("button", { name: "Connect" }));
+    await act(async () => {
+      const ws = lastSocket();
+      ws.open();
+      ws.receive({ type: "accepted" });
+    });
+
+    const { sessions, shownIds, activeId } = store.snapshot();
+    expect(shownIds).toEqual(sessions.map((s) => s.id));
+    expect(shownIds).toHaveLength(2);
+    expect(activeId).toBe(sessions[1].id);
+    expect(push).toHaveBeenCalledWith("/sessions");
   });
 });

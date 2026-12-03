@@ -135,6 +135,28 @@ export type ServerFilters = { group: string | null; tags: string[] };
 /** The key type of an RDP server's certificate, as the backend reports it. */
 export const CERTIFICATE_TYPE = "x509";
 
+/** Whether a desktop opens now, or what it still needs. */
+export type DesktopOption = "ready" | "no_account" | "not_pinned";
+/** What the person may open on a server: a terminal, its desktop (none: not offered), its logs. */
+export type ConnectOptions = { terminal: boolean; desktop: DesktopOption | null; logs: boolean };
+
+/**
+ * What can be opened on `server`. A terminal needs Connect SSH, a pinned key and a terminal account; a desktop needs an
+ * account and, over RDP, a pinned certificate (VNC has nothing to pin); logs need View logs on a Linux server.
+ */
+export function connectOptions(server: Server): ConnectOptions {
+  const terminal =
+    server.can_connect && server.host_key_state === "pinned" && server.connection_settings.terminal_accounts.length > 0;
+  const desktop: DesktopOption | null = !server.can_connect_desktop
+    ? null
+    : server.desktop_account_count === 0
+      ? "no_account"
+      : server.desktop_protocol === "rdp" && server.host_key_state !== "pinned"
+        ? "not_pinned"
+        : "ready";
+  return { terminal, desktop, logs: server.os === "linux" && server.can_view_logs };
+}
+
 /** Whether the key is a Windows server's RDP certificate rather than an SSH host key. */
 export function isCertificate(type: string | null): boolean {
   return type === CERTIFICATE_TYPE;

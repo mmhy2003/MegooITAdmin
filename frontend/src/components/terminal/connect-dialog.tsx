@@ -22,10 +22,12 @@ type Props = {
   server: Server;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** Show the new tab beside the shown ones rather than alone. */
+  beside?: boolean;
 };
 
 /** Opens a terminal on `server` as one of its accounts, with what the group's policy asks for, then goes to Sessions. */
-export function ConnectDialog({ server, open, onOpenChange }: Props) {
+export function ConnectDialog({ server, open, onOpenChange, beside = false }: Props) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -34,7 +36,7 @@ export function ConnectDialog({ server, open, onOpenChange }: Props) {
           <DialogDescription>Opens a terminal on {server.name} in this browser tab.</DialogDescription>
         </DialogHeader>
         {/* Keyed by the server, and unmounted when closed, so it always reads the policy afresh. */}
-        {open && <ConnectBody key={server.id} server={server} onDone={() => onOpenChange(false)} />}
+        {open && <ConnectBody key={server.id} server={server} beside={beside} onDone={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
   );
@@ -76,7 +78,7 @@ export function CodeField({
   );
 }
 
-function ConnectBody({ server, onDone }: { server: Server; onDone: () => void }) {
+function ConnectBody({ server, beside, onDone }: { server: Server; beside: boolean; onDone: () => void }) {
   const router = useRouter();
   const store = useTerminalStore();
   const [access, setAccess] = useState<TerminalAccess | null>(null);
@@ -121,7 +123,10 @@ function ConnectBody({ server, onDone }: { server: Server; onDone: () => void })
         return;
       }
     }
-    const result = await store.open({ serverId: server.id, serverName: server.name, account, reason: trimmed || null });
+    const result = await store.open(
+      { serverId: server.id, serverName: server.name, account, reason: trimmed || null },
+      { beside },
+    );
     if (result.ok) {
       onDone();
       router.push("/sessions");
