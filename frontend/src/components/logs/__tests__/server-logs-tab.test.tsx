@@ -1,13 +1,17 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockElementSize } from "@/__tests__/helpers/element-size";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { server } from "@/components/dashboard/__tests__/fixtures";
 import ServerLogsTabDefault, { ServerLogsTab } from "@/components/logs/server-logs-tab";
+import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { apiFetch } from "@/lib/api";
 import { DEFAULT_SETTINGS, encodeSource, queryOf, wire, type LogSource } from "@/lib/logs/sources";
+import type { LogTabSnapshot } from "@/lib/logs/tab";
+import type { TerminalStore } from "@/lib/terminal/store";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
@@ -19,6 +23,16 @@ const HERE: LogSource = { kind: "journal", server_id: A, unit: "nginx.service", 
 const ELSEWHERE: LogSource = { kind: "journal", server_id: B, unit: null, priority: null, this_boot: false };
 
 let replace: ReturnType<typeof vi.fn>;
+let push: ReturnType<typeof vi.fn>;
+let store: TerminalStore;
+
+function Grab() {
+  const current = useTerminalStore();
+  useEffect(() => {
+    store = current;
+  }, [current]);
+  return null;
+}
 
 function query(search: string) {
   vi.mocked(useSearchParams).mockReturnValue(
@@ -27,7 +41,12 @@ function query(search: string) {
 }
 
 async function tab() {
-  const result = render(<ServerLogsTab server={WEB_01} />);
+  const result = render(
+    <TerminalProvider>
+      <Grab />
+      <ServerLogsTab server={WEB_01} />
+    </TerminalProvider>,
+  );
   await act(async () => {});
   return result;
 }
@@ -42,7 +61,8 @@ beforeEach(() => {
   installFakeWebSocket();
   restore = mockElementSize();
   replace = vi.fn();
-  vi.mocked(useRouter).mockReturnValue({ push: vi.fn(), replace, refresh: vi.fn() } as unknown as ReturnType<
+  push = vi.fn();
+  vi.mocked(useRouter).mockReturnValue({ push, replace, refresh: vi.fn() } as unknown as ReturnType<
     typeof useRouter
   >);
   query("tab=logs");
@@ -101,5 +121,22 @@ describe("ServerLogsTab", () => {
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).queryByRole("combobox", { name: "Server" })).not.toBeInTheDocument();
     expect(within(dialog).getByText("web-01")).toBeInTheDocument();
+  });
+
+  it("opens a log tab with the sources and settings it shows, then goes to Sessions", async () => {
+    query(new URLSearchParams([["tab", "logs"], ["src", encodeSource(HERE)], ["wrap", "1"]]).toString());
+    await tab();
+    await userEvent.click(screen.getByRole("button", { name: "Open in Sessions" }));
+
+    const [opened] = store.snapshot().sessions as LogTabSnapshot[];
+    expect(opened.kind).toBe("logs");
+    expect(opened.view).toEqual({ sources: [HERE], settings: { ...DEFAULT_SETTINGS, wrap: true } });
+    expect(store.snapshot().shownIds).toEqual([opened.id]);
+    expect(push).toHaveBeenCalledWith("/sessions");
+  });
+
+  it("cannot open in Sessions while it shows no source", async () => {
+    await tab();
+    expect(screen.getByRole("button", { name: "Open in Sessions" })).toBeDisabled();
   });
 });
