@@ -5,6 +5,7 @@ nothing left on the server when it stops."""
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from uuid import uuid4
 
 import pytest
 
@@ -200,6 +201,27 @@ async def test_stop_leaves_no_loop_on_the_server(clean_auth, logs_sessions, fake
 
     assert ended == []
     assert not any(isinstance(message, Ended) for message in messages)
+
+
+async def test_a_caller_cancelled_while_stop_waits_stays_cancelled():
+    server = Server(id=uuid4(), connection_settings={"username": "megoo"})
+    feed = RunningFeed(server, links=Links(), valkey=None, names=frozenset(), containers={})
+
+    async def slow_to_close() -> None:  # a feed whose channel takes a while to close, as during a sign-in
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.5)
+
+    feed._task = asyncio.create_task(slow_to_close())
+    await asyncio.sleep(0)
+    caller = asyncio.create_task(feed.stop())
+    await asyncio.sleep(0.1)
+    caller.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    await asyncio.gather(feed._task, return_exceptions=True)
 
 
 async def test_end_publishes_one_ended_and_leaves_no_loop(clean_auth, logs_sessions, fake_server, valkey):

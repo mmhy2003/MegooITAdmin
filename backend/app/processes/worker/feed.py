@@ -10,7 +10,6 @@ stored: the table lives in this process only."""
 import asyncio
 import logging
 from collections.abc import Callable, Mapping
-from contextlib import suppress
 from datetime import UTC, datetime
 
 from pydantic import BaseModel
@@ -42,7 +41,7 @@ class RunningFeed:
     ):
         self.server_id = server.id
         self.zero_since: float | None = None  # since when the feed's channel has no subscriber
-        self.reason: str | None = None  # why it ended by itself, once it has
+        self.reason: str | None = None  # why it ended, once it has (by itself or through end)
         self._server = server
         self._platform_user = server.connection_settings["username"]
         self._links = links
@@ -87,15 +86,21 @@ class RunningFeed:
         await self._ready.wait()
 
     async def stop(self) -> None:
-        """Cancels the feed and waits for its channel to close; publishes nothing."""
+        """Cancels the feed and waits for its channel to close; publishes nothing. A cancellation of the caller while
+        it waits is the caller's own, so it goes on."""
         if self._task is None:
             return
         self._task.cancel()
-        with suppress(asyncio.CancelledError):
+        try:
             await self._task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise
 
     async def end(self, reason: str) -> None:
         """Stops the feed, then tells the viewers it ended for this reason: nothing of it follows the end."""
+        self.reason = reason
         await self.stop()
         await self._publish(Ended(type="ended", reason=reason))
 

@@ -3,11 +3,13 @@ watched server.
 
 Anything on the core network can publish on Valkey, so each request is checked again in the database: the server
 must exist, be a Linux server and have a pinned, unchanged host key. A feed already running is shared: the new viewer
-gets the table it holds, and the feed takes the group's protected names and the server's containers afresh. Requests
-are handled one at a time, in order, so two requests for one new feed start one channel. Every count_every seconds the
-hub asks Valkey how many subscribers each feed's channel has; a feed without one for close_after seconds stops. Every
-recheck_every seconds a feed whose server is gone ends, and the others take fresh names and containers. The feeds share
-the logs hub's connections (Links), and the logs hub says the worker is alive with the run id both answer with."""
+gets the table it holds, and the feed takes the group's protected names and the server's containers afresh. Each
+request is answered in a task of its own, so a server slow to give its first table delays no other server; a feed is
+looked up and started without a pause in between, so two requests for one new feed start one channel. Every
+count_every seconds the hub asks Valkey how many subscribers each feed's channel has; a feed without one for
+close_after seconds stops. Every recheck_every seconds a feed whose server is gone ends, and the others take fresh
+names and containers. The feeds share the logs hub's connections (Links), and the logs hub says the worker is alive
+with the run id both answer with."""
 
 import asyncio
 import logging
@@ -67,6 +69,7 @@ class ProcessHub:
         self._links = links
         self._timings = timings
         self._details = details
+        self._answering: set[asyncio.Task[Table | Refused]] = set()
 
     async def run(self) -> None:
         """Listens, counts and rechecks until cancelled. A Valkey error ends it."""
@@ -82,10 +85,17 @@ class ProcessHub:
         return answer
 
     async def stop(self) -> None:
-        """Stops every running feed and waits until their channels have closed."""
+        """Cancels the requests still waiting, stops every running feed and waits until their channels have closed."""
+        await self._cancel_answers()
         stopping = list(self.running.values())
         self.running.clear()
         await asyncio.gather(*(feed.stop() for feed in stopping))
+
+    async def _cancel_answers(self) -> None:
+        answering = list(self._answering)
+        for task in answering:
+            task.cancel()
+        await asyncio.gather(*answering, return_exceptions=True)
 
     async def _open(self, request: WatchRequest) -> Table | Refused:
         async with self._sessions() as session:
@@ -108,8 +118,8 @@ class ProcessHub:
                 await feed.ready()
         except TimeoutError:
             return Refused(type="refused", request_id=request.request_id, reason="timeout")
-        if feed.reason is not None:
-            return Refused(type="refused", request_id=request.request_id, reason=feed.reason)
+        if feed.reason is not None or self.running.get(server.id) is not feed:  # it ended, or was stopped
+            return Refused(type="refused", request_id=request.request_id, reason=feed.reason or "failed")
         return feed.table().model_copy(update={"request_id": request.request_id, "run_id": self.run_id})
 
     def _ended(self, feed: RunningFeed) -> None:
@@ -131,14 +141,22 @@ class ProcessHub:
                     continue
                 match request:
                     case WatchRequest():
-                        await self.handle(request)
+                        task = asyncio.create_task(self.handle(request))
+                        self._answering.add(task)
+                        task.add_done_callback(self._answered)
                     case DetailsRequest():
                         if self._details is None:
                             logger.info("Skipped a details request: this worker reads no details")
                         else:
                             self._details.submit(request)
         finally:
+            await self._cancel_answers()
             await pubsub.aclose()
+
+    def _answered(self, task: asyncio.Task[Table | Refused]) -> None:
+        self._answering.discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.error("A watch request failed", exc_info=task.exception())
 
     async def _count(self) -> None:
         while True:

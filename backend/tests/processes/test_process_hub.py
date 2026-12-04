@@ -1,6 +1,7 @@
 """The process hub against the fake server and a real Valkey: it checks each watch request again in the database,
 shares one feed between its viewers, refuses what it must, stops a feed without viewers, ends a feed whose server is
-gone, and shares the server's connection with the logs hub."""
+gone, answers each request on its own so a slow feed delays no other server, and shares the server's connection with
+the logs hub."""
 
 import asyncio
 from collections.abc import AsyncIterator
@@ -28,6 +29,8 @@ from app.processes.protocol import (
     feed_channel,
     viewer_channel,
 )
+import app.processes.worker.hub as hub_module
+from app.processes.worker.feed import RunningFeed
 from app.processes.worker.hub import ProcessHub, Timings
 from collector_helpers import eventually, pinned_server
 from conftest import owner_session
@@ -185,6 +188,56 @@ async def test_a_feed_that_ends_before_its_table_is_refused_with_the_reason(
 
             assert answer == Refused(type="refused", request_id=answer.request_id, reason="not_available")
             await eventually(lambda: not hub.running, timeout=3)
+
+
+def slow_ready(monkeypatch, slow: set[UUID], seconds: float | None) -> None:
+    """Makes the feeds of these servers wait this long before they are ready (None: never)."""
+
+    class SlowFeed(RunningFeed):
+        async def ready(self) -> None:
+            if self.server_id in slow:
+                await (asyncio.sleep(seconds) if seconds is not None else asyncio.Event().wait())
+            await super().ready()
+
+    monkeypatch.setattr(hub_module, "RunningFeed", SlowFeed)
+
+
+async def test_a_hanging_feed_does_not_delay_another_servers_table(
+    clean_auth, logs_sessions, fake_server, valkey, monkeypatch
+):
+    hanging = await pinned_server(fake_server, "phub-hanging")
+    healthy = await pinned_server(fake_server, "phub-healthy")
+    slow_ready(monkeypatch, {hanging.id}, None)
+
+    async with hub_running(logs_sessions, valkey) as hub, Viewer(valkey) as first, Viewer(valkey) as second:
+        waiting = asyncio.create_task(first.watch(hanging.id))
+        await eventually(lambda: hanging.id in hub.running, timeout=5)
+        try:
+            async with asyncio.timeout(5):  # well under the 10 s the hanging request waits
+                answer = await second.watch(healthy.id)
+            assert isinstance(answer, Table)
+        finally:
+            waiting.cancel()
+            with suppress(asyncio.CancelledError):
+                await waiting
+
+
+async def test_a_feed_ended_while_its_first_request_waits_is_refused(
+    clean_auth, logs_sessions, fake_server, valkey, monkeypatch
+):
+    server = await pinned_server(fake_server, "phub-ended-waiting")
+    slow_ready(monkeypatch, {server.id}, FAST.recheck_every * 3)
+
+    async with hub_running(logs_sessions, valkey) as hub, Viewer(valkey) as viewer:
+        watching = asyncio.create_task(viewer.watch(server.id))
+        await eventually(lambda: server.id in hub.running, timeout=5)
+        async with owner_session() as session:
+            await session.execute(delete(Server).where(Server.id == server.id))
+            await session.commit()
+
+        answer = await watching
+
+        assert answer == Refused(type="refused", request_id=answer.request_id, reason="not_found")
 
 
 async def test_a_removed_server_ends_its_feed_not_found(clean_auth, logs_sessions, fake_server, valkey):
