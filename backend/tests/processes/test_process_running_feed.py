@@ -14,6 +14,7 @@ from app.logs.worker.links import Links
 from app.processes import parse
 from app.processes.protocol import ON_FEED, Changes, Ended, feed_channel
 from app.processes.worker.feed import RunningFeed
+from app.ssh import client
 from collector_helpers import eventually, pinned_server
 
 
@@ -201,8 +202,39 @@ async def test_stop_leaves_no_loop_on_the_server(clean_auth, logs_sessions, fake
     assert not any(isinstance(message, Ended) for message in messages)
 
 
+async def test_end_publishes_one_ended_and_leaves_no_loop(clean_auth, logs_sessions, fake_server, valkey):
+    server = await pinned_server(fake_server, "feed-end")
+
+    async with watching(valkey, server) as messages:
+        async with running(server, valkey) as (feed, ended):
+            await feed.end("not_found")
+            await eventually(lambda: messages)
+        await eventually(lambda: fake_server.loops() == 0)
+
+    assert messages == [Ended(type="ended", reason="not_found")]
+    assert ended == []
+
+
 async def test_ctl_is_2_on_the_fake_server(clean_auth, logs_sessions, fake_server, valkey):
     server = await pinned_server(fake_server, "feed-ctl")
 
     async with running(server, valkey) as (feed, _):
         assert feed.table().ctl == 2
+
+
+async def test_a_failed_megoo_ctl_check_gives_no_ctl_and_the_table_still(
+    clean_auth, logs_sessions, fake_server, valkey, monkeypatch
+):
+    server = await pinned_server(fake_server, "feed-noctl")
+
+    async def failing(conn):
+        raise client.AccountCheckFailed()
+
+    monkeypatch.setattr(client, "setup_of", failing)
+
+    async with running(server, valkey) as (feed, ended):
+        table = feed.table()
+
+    assert table.ctl is None
+    assert row_of(feed, 1)["protected"] == "pid_1"
+    assert ended == []

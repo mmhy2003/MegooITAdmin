@@ -119,7 +119,10 @@ class RunningFeed:
     async def _follow(self) -> str:
         """Reads samples until the feed ends, and tells why it ended."""
         async with self._links.use(self._server) as conn:
-            self._ctl = (await client.setup_of(conn)).version
+            try:
+                self._ctl = (await client.setup_of(conn)).version
+            except client.AccountCheckFailed:  # the table needs no megoo-ctl: only the details and actions do
+                self._ctl = None
             samples = parse.Samples()
             broken = 0
             async with client.script_output(conn, parse.FEED_SCRIPT, self._interval) as chunks:
