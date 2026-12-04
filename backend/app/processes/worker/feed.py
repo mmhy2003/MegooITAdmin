@@ -42,6 +42,7 @@ class RunningFeed:
     ):
         self.server_id = server.id
         self.zero_since: float | None = None  # since when the feed's channel has no subscriber
+        self.reason: str | None = None  # why it ended by itself, once it has
         self._server = server
         self._platform_user = server.connection_settings["username"]
         self._links = links
@@ -110,6 +111,7 @@ class RunningFeed:
             ended = Ended(type="ended", reason="failed")
         finally:
             self._ready.set()
+        self.reason = ended.reason  # before the first await: ready()'s waiters read it
         try:
             await self._publish(ended)
         except Exception:  # Valkey failed: nothing more reaches the viewers
