@@ -271,6 +271,20 @@ on the same connection:
 - A server without `systemctl` or `timeout` lists nothing, and the person types the name.
 - A listing needs nothing installed and writes no file.
 
+While someone has a server's Processes tab open, the worker also reads its process table, on the same connection:
+
+| Read | When | What it runs |
+|---|---|---|
+| Process feed | every 2 seconds, while at least one person watches | `sh -s 2`, with a read-only script on stdin: it reads `/proc/<pid>/stat` and `/proc/<pid>/cgroup`, runs `ps -e -ww -o pid=,user:32=,rss=,nlwp=,ni=,args=` and prints one sample. It needs no privilege and writes nothing. |
+| Open ports | on request, when the person opens a process's details | `sudo -n /usr/local/sbin/megoo-ctl ports` |
+| Open files | on request, with the open ports | `sudo -n /usr/local/sbin/megoo-ctl files <pid>` |
+
+- One feed serves everyone who watches the server. It stops 5 seconds after the last viewer leaves, so the script
+  ends with its channel.
+- The feed never reads a process's environment. The details calls need `megoo-ctl` version 2. On version 1 the table
+  still works, without open ports and open files.
+- A server without `ps` has no feed: it ends at once with "not_available".
+
 ## Run it again
 
 Run the script again, with the same `--from` and `--key`:

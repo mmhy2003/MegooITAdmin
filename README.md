@@ -303,5 +303,10 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
 - Log lines are never stored. The audit log records each opened stream (`logs.stream_opened`: the person, the
   server and the sources) and its end (`logs.stream_closed`), and every allowlist change
   (`log_allowlist.pattern_added`, `log_allowlist.pattern_removed`).
+- Process tables are never stored. The audit log records each opened Processes tab (`processes.view_opened`: the
+  person and the server) and its end (`processes.view_closed`), each signal sent (`processes.signal_sent`) and
+  priority changed (`processes.priority_changed`) with the PID, the name and the user, and every change to a group's
+  protected names (`protected_processes.name_added`, `protected_processes.name_removed`). Command lines are never
+  written to the audit log.
 - Run one `logs` service: a second one would open every source twice. See
   [What the logs worker runs](docs/server-setup.md#what-the-logs-worker-runs).

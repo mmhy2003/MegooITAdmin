@@ -292,6 +292,10 @@ def test_the_backend_has_the_log_streams_idle_minutes():
     assert _model()["services"]["backend"]["environment"]["LOG_STREAM_IDLE_MINUTES"] == "30"
 
 
+def test_the_backend_has_the_process_view_idle_minutes():
+    assert _environ_of("backend")["PROCESS_VIEW_IDLE_MINUTES"] == "30"
+
+
 def test_valkey_keeps_an_append_only_file_in_valkey_data():
     valkey = _model()["services"]["valkey"]
     assert valkey["command"] == ["valkey-server", "--appendonly", "yes"]
@@ -956,6 +960,45 @@ def test_the_dialog_lists_the_services_and_a_matching_file_through_caddy(owner):
     assert files["status"] == "ok", files
     assert path in files["files"], files
     assert all(file.startswith("/var/log/") for file in files["files"]), files
+
+
+def _processes_socket_url() -> str:
+    return _env("STACK_URL").replace("http", "ws", 1) + "/api/ws/processes"
+
+
+def test_a_live_labelled_process_table_through_caddy(owner):
+    public = _compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key")
+    assert public.returncode == 0, public.stderr
+    authorized = _compose_with_fake_server("exec", "-T", "fake-server", "authorize-key", input=public.stdout)
+    assert authorized.returncode == 0, authorized.stderr
+    group = owner.post("/api/server-groups", json={"name": "processes-stack"}).json()["id"]
+    server = {"name": "fake-server-processes", "address": "fake-server", "group_id": group, "os": "linux", "port": 22}
+    server_id = owner.post("/api/servers", json=server).json()["id"]
+    fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+    assert fetched["ok"], fetched
+    assert owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]}).status_code == 200
+
+    # With cgroup: host every process of the fake server sits in its container's scope, docker-<id>.scope. Its own
+    # docker lists made-up containers only, so the label is the first 12 characters of the id.
+    container = _compose_with_fake_server("ps", "-q", "fake-server")
+    assert container.returncode == 0, container.stderr
+    label = {"kind": "container", "name": container.stdout.strip()[:12]}
+
+    origin = Origin(_env("STACK_URL"))
+    cookie = {"Cookie": f"megoo_session={owner.cookies.get('megoo_session')}"}
+    with connect(_processes_socket_url(), origin=origin, additional_headers=cookie, open_timeout=10) as socket:
+        socket.send(json.dumps({"type": "watch", "server_id": server_id}))
+        watching = json.loads(socket.recv(timeout=30))
+        assert watching["type"] == "watching", watching
+        assert watching["server_id"] == server_id
+        first = next(row for row in watching["processes"] if row["pid"] == 1)
+        assert (first["name"], first["protected"]) == ("sshd", "pid_1"), first
+        assert all(row["label"] == label for row in watching["processes"]), [
+            (row["pid"], row["name"], row["cgroup"], row["label"]) for row in watching["processes"]
+        ]
+
+        changes = json.loads(socket.recv(timeout=10))
+        assert changes["type"] == "changes", changes
 
 
 def _terminal_socket_url() -> str:
