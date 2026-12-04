@@ -55,6 +55,8 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "session_recording_chunks": frozenset({"SELECT", "INSERT", "DELETE"}),
     # The Owner and a group's Admins add, change and remove a server's desktop accounts.
     "server_desktop_accounts": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
+    # The Owner and a group's Admins add and remove protected process names; a name is never changed in place.
+    "protected_process_names": frozenset({"SELECT", "INSERT", "DELETE"}),
 }
 # The sender claims an event FOR UPDATE and sets its dispatched_at, and changes nothing else of it.
 API_COLUMN_GRANTS = {("alert_events", "dispatched_at", "UPDATE")}
@@ -83,6 +85,8 @@ LOGS_GRANTS: dict[str, frozenset[str]] = {
     "servers": frozenset({"SELECT"}),
     "containers": frozenset({"SELECT"}),
     "log_file_allowlist": frozenset({"SELECT"}),
+    # The process feed marks the rows of a group's protected names.
+    "protected_process_names": frozenset({"SELECT"}),
     "audit_log": frozenset({"INSERT"}),
     "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
 }

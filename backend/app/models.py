@@ -10,5 +10,6 @@ import app.inventory.models  # noqa: F401
 import app.logs.models  # noqa: F401
 import app.metrics.models  # noqa: F401
 import app.notify.models  # noqa: F401
+import app.processes.models  # noqa: F401
 import app.remote.models  # noqa: F401
 import app.users.models  # noqa: F401

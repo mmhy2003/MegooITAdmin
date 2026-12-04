@@ -121,6 +121,18 @@ def test_the_log_allowlist_routes_need_a_visible_group_or_an_admin():
     assert requirements.get(("DELETE", f"{collection}/{{pattern_id}}")) == "admin"
 
 
+def test_the_protected_process_routes_need_a_visible_group_or_an_admin():
+    requirements = {
+        (method, context.path): access_requirement(context)
+        for context in api_routes(create_app())
+        for method in context.original_route.methods
+    }
+    collection = "/api/server-groups/{group_id}/protected-processes"
+    assert requirements.get(("GET", collection)) == "group"
+    assert requirements.get(("POST", collection)) == "admin"
+    assert requirements.get(("DELETE", f"{collection}/{{name_id}}")) == "admin"
+
+
 def test_the_log_listing_routes_need_view_logs():
     requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
     for path in ("/api/servers/{server_id}/log-units", "/api/servers/{server_id}/log-files"):
