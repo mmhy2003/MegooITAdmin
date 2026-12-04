@@ -42,7 +42,7 @@ class RunningFeed:
         self.server_id = server.id
         self.zero_since: float | None = None  # since when the feed's channel has no subscriber
         self.reason: str | None = None  # why it ended, once it has (by itself or through end)
-        self._server = server
+        self.server = server  # the details of its processes are read on its connection too
         self._platform_user = server.connection_settings["username"]
         self._links = links
         self._valkey = valkey
@@ -125,7 +125,7 @@ class RunningFeed:
 
     async def _follow(self) -> str:
         """Reads samples until the feed ends, and tells why it ended."""
-        async with self._links.use(self._server) as conn:
+        async with self._links.use(self.server) as conn:
             try:
                 self._ctl = (await client.setup_of(conn)).version
             except client.AccountCheckFailed:  # the table needs no megoo-ctl: only the details and actions do

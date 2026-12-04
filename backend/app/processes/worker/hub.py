@@ -9,7 +9,7 @@ looked up and started without a pause in between, so two requests for one new fe
 count_every seconds the hub asks Valkey how many subscribers each feed's channel has; a feed without one for
 close_after seconds stops. Every recheck_every seconds a feed whose server is gone ends, and the others take fresh
 names and containers. The feeds share the logs hub's connections (Links), and the logs hub says the worker is alive
-with the run id both answer with."""
+with the run id both answer with. A details request goes to Details, which answers it in a task of its own."""
 
 import asyncio
 import logging
@@ -38,6 +38,7 @@ from app.processes.protocol import (
     feed_channel,
     viewer_channel,
 )
+from app.processes.worker.details import Details
 from app.processes.worker.feed import RunningFeed
 
 logger = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ class ProcessHub:
         links: Links,
         run_id: str,
         timings: Timings = Timings(),
-        details=None,
+        details: Details | None = None,
     ):
         self.run_id = run_id
         self.running: dict[UUID, RunningFeed] = {}
@@ -68,7 +69,7 @@ class ProcessHub:
         self._valkey = valkey
         self._links = links
         self._timings = timings
-        self._details = details
+        self._details = details or Details(self.running.get, valkey, links)
         self._answering: set[asyncio.Task[Table | Refused]] = set()
 
     async def run(self) -> None:
@@ -85,8 +86,10 @@ class ProcessHub:
         return answer
 
     async def stop(self) -> None:
-        """Cancels the requests still waiting, stops every running feed and waits until their channels have closed."""
+        """Cancels the requests and details still waiting, stops every running feed and waits until their channels have
+        closed."""
         await self._cancel_answers()
+        await self._details.stop()
         stopping = list(self.running.values())
         self.running.clear()
         await asyncio.gather(*(feed.stop() for feed in stopping))
@@ -145,10 +148,7 @@ class ProcessHub:
                         self._answering.add(task)
                         task.add_done_callback(self._answered)
                     case DetailsRequest():
-                        if self._details is None:
-                            logger.info("Skipped a details request: this worker reads no details")
-                        else:
-                            self._details.submit(request)
+                        self._details.submit(request)
         finally:
             await self._cancel_answers()
             await pubsub.aclose()
