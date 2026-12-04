@@ -49,6 +49,8 @@ export type Server = {
   host_key_offered: HostKeyOffer | null;
   can_connect: boolean;
   can_view_logs: boolean;
+  can_view_processes: boolean;
+  can_manage_processes: boolean;
   metrics_interval_seconds: number;
   monitoring: Monitoring | null;
   /** RDP for a Windows server, VNC for a Linux one with a VNC port, otherwise none. */

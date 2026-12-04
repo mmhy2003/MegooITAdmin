@@ -36,6 +36,7 @@ function server(id: string, name: string): Server {
     created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", can_manage: true,
     host_key_state: "pinned", host_key_fingerprint: null, host_key_type: null, host_key_pinned_at: null,
     host_key_changed_at: null, host_key_offered: null, can_connect: true, can_view_logs: true,
+    can_view_processes: false, can_manage_processes: false,
     metrics_interval_seconds: 5, monitoring: null, desktop_protocol: null, desktop_account_count: 0,
     can_connect_desktop: false, certificate: null,
   };
