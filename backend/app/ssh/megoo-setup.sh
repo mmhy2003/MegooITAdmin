@@ -13,7 +13,7 @@ LC_ALL=C
 export PATH LC_ALL
 umask 022
 
-CTL_VERSION=1
+CTL_VERSION=2
 CTL=/usr/local/sbin/megoo-ctl
 NL='
 '
@@ -110,6 +110,17 @@ pid() {
   case "$1" in ''|*[!0-9]*|0*) refuse "not a process id: $1" ;; esac
   [ ${#1} -le 10 ] && [ "$1" -gt 1 ] || refuse "process $1 may not be touched"
 }
+start() {
+  case "$1" in ''|*[!0-9]*) refuse "not a start time: $1" ;; esac
+  [ ${#1} -le 20 ] || refuse "not a start time: $1"
+}
+# startof <pid> <start>: exits 3 unless the process still runs and started at that time, so a PID the kernel has given
+# to another process is never touched. The start time is field 22 of /proc/<pid>/stat, counted after the name, which
+# may hold spaces and parentheses: field 20 once everything through the last ") " is cut.
+startof() {
+  now=$(sed 's/^.*) //' "/proc/$1/stat" 2> /dev/null | cut -d' ' -f20)
+  [ -n "$now" ] && [ "$now" = "$2" ] || { echo "megoo-ctl: process $1 is gone or changed" >&2; exit 3; }
+}
 
 verb=${1-}
 [ $# -eq 0 ] || shift
@@ -157,20 +168,29 @@ case "$verb" in
         exec docker "$sub" "$1" ;;
       *) refuse "docker ${sub:-without a command} is not allowed" ;;
     esac ;;
-  kill)
-    [ $# -ge 2 ] || refuse "kill needs a signal and a process id"
+  ports)
+    [ $# -eq 0 ] || refuse "ports takes no arguments"
+    exec ss -H -tlnp ;;
+  files)
+    [ $# -eq 1 ] || refuse "files takes one process id"
+    case "$1" in ''|*[!0-9]*|0*) refuse "not a process id: $1" ;; esac
+    [ ${#1} -le 10 ] || refuse "not a process id: $1"
+    [ -d "/proc/$1/fd" ] || exit 3
+    ls -A "/proc/$1/fd" | wc -l ;;
+  signal)
+    [ $# -eq 3 ] || refuse "signal takes a signal, a process id and its start time"
     case "$1" in TERM|KILL|HUP|STOP|CONT) ;; *) refuse "signal $1 is not allowed" ;; esac
-    signal=$1
-    shift
-    for p in "$@"; do pid "$p"; done
-    kill -s "$signal" "$@" ;;
-  renice)
-    [ $# -ge 2 ] || refuse "renice needs a priority and a process id"
+    pid "$2"
+    start "$3"
+    startof "$2" "$3"
+    kill -s "$1" "$2" ;;
+  priority)
+    [ $# -eq 3 ] || refuse "priority takes a priority, a process id and its start time"
     case "$1" in -[0-9]|-1[0-9]|-20|[0-9]|1[0-9]) ;; *) refuse "priority $1 is not allowed" ;; esac
-    priority=$1
-    shift
-    for p in "$@"; do pid "$p"; done
-    exec renice -n "$priority" -p "$@" ;;
+    pid "$2"
+    start "$3"
+    startof "$2" "$3"
+    exec renice -n "$1" -p "$2" ;;
   systemctl)
     [ $# -eq 2 ] || refuse "systemctl takes a verb and one unit"
     case "$1" in start|stop|restart|reload|enable|disable) ;; *) refuse "systemctl $1 is not allowed" ;; esac

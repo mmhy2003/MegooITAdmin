@@ -1,6 +1,6 @@
 # The fake server of the tests and the dev stacks: real OpenSSH, key sign-in only. It is never a real server.
 FROM debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends openssh-server sudo procps openssl && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends openssh-server sudo procps iproute2 openssl && rm -rf /var/lib/apt/lists/*
 # megoo, the account the platform uses, and the broken megoo-nologs, megoo-nosudo and megoo-wide are made by
 # authorize-key through megoo-setup.sh. megoo-docker (in docker) and megoo-root (uid 0) are made here, as the script
 # would refuse them, so the account check can be tested. '*' is no password, but not a locked account, so key sign-in

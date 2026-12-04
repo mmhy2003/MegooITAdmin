@@ -53,21 +53,29 @@ The script never:
 
 ## What megoo-ctl allows
 
-`megoo-ctl` version 1 chooses the options of every command itself. A caller chooses a call and a target, never free
+`megoo-ctl` version 2 chooses the options of every command itself. A caller chooses a call and a target, never free
 options. Anything else is refused with exit 2 before any tool runs. MegooITAdmin calls it as
 `sudo -n /usr/local/sbin/megoo-ctl <call>`.
 
 | Call | Runs | Accepts |
 |---|---|---|
-| `version` | prints `megoo-ctl 1` | nothing else |
+| `version` | prints `megoo-ctl 2` | nothing else |
 | `docker ps` | `docker ps --all --no-trunc --format '{{json .}}'` | nothing else |
 | `docker logs <container> [--follow] [--tail <n>] [--since <time>]` | `docker logs --timestamps …` | a number for `--tail`, a timestamp or a duration for `--since` |
 | `docker start\|stop\|restart <container>` | the same | one container |
-| `kill <TERM\|KILL\|HUP\|STOP\|CONT> <pid>…` | `kill -s <signal> <pid>…` | numeric PIDs above 1 |
-| `renice <priority> <pid>…` | `renice -n <priority> -p <pid>…` | -20 to 19, numeric PIDs above 1 |
+| `ports` | `ss -H -tlnp` | nothing else |
+| `files <pid>` | counts the entries of `/proc/<pid>/fd`; exit 3 when the process is gone | one numeric PID |
+| `signal <TERM\|KILL\|HUP\|STOP\|CONT> <pid> <start>` | `kill -s <signal> <pid>` | one numeric PID above 1 and its start time; exit 3 when the process is gone or its start time differs |
+| `priority <priority> <pid> <start>` | `renice -n <priority> -p <pid>` | -20 to 19, one numeric PID above 1 and its start time; exit 3 as for `signal` |
 | `systemctl start\|stop\|restart\|reload\|enable\|disable <unit>` | `systemctl --no-pager --no-ask-password <verb> -- <unit>` | one unit of letters, digits and `:_.@-`, ending in `.service`, `.socket` or `.timer` |
 
 A container is a name or an id: it starts with a letter or a digit and holds only letters, digits and `_.-`.
+A start time is field 22 of `/proc/<pid>/stat`, in clock ticks since boot. `signal` and `priority` read it again as
+root just before they act, so a PID the kernel has given to another process is never touched.
+
+Version 2 replaced version 1's `kill` and `renice`, which took several PIDs and checked no start time. A server set
+up earlier keeps version 1 until the setup script runs on it again: run it again to use process actions and to see
+open ports and open files. Until then Test connection reports `megoo-ctl` as missing or out of date.
 
 ## Terminal accounts
 
@@ -217,7 +225,7 @@ and every command is bounded with `timeout`.
 
 | Check | Every | What it runs |
 |---|---|---|
-| Containers | 30 s | `sudo -n /usr/local/sbin/megoo-ctl docker ps`, the only sudo call. `megoo-ctl` stays at version 1, so no server needs the setup script again. |
+| Containers | 30 s | `sudo -n /usr/local/sbin/megoo-ctl docker ps`, the only sudo call. It works the same on `megoo-ctl` version 1 and version 2. |
 | Top processes | 30 s | Reads `/proc/<pid>/stat` twice, one second apart, and runs `ps -e -o pid=,user:32=,rss=,comm=` (names only, never command lines). |
 | Services | 60 s | `systemctl list-units --type=service --all --plain --no-legend --no-pager` |
 | Failed logins | 5 min | `journalctl -q --no-pager -o cat --since=-24h -t sshd -t sshd-session`, counted with awk on the server: only counts and source addresses leave it, never user names. |
@@ -245,7 +253,7 @@ installed and no file is written.
 
 - The journal needs `megoo` in `systemd-journal` and systemd 236 or later, for `--output-fields`.
 - A file needs `megoo` in `adm`, or a file it may read. A file it cannot read ends with "not_readable".
-- Containers use `megoo-ctl docker logs`. `megoo-ctl` stays at version 1, so no server needs the setup script again.
+- Containers use `megoo-ctl docker logs`, which works the same on `megoo-ctl` version 1 and version 2.
 - A server runs at most 8 sources, over one connection that closes with its last source. Each source is a channel,
   so leave `MaxSessions` in `sshd_config` at its default (10). With `MaxSessions 1` a second source ends with
   "ssh_error".

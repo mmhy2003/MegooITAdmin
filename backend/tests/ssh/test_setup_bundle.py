@@ -8,8 +8,8 @@ def test_the_bundled_script_is_the_file_next_to_the_module():
     assert script_text() == SCRIPT.read_text()
 
 
-def test_the_script_installs_megoo_ctl_version_1():
-    assert ctl_version() == 1
+def test_the_script_installs_megoo_ctl_version_2():
+    assert ctl_version() == 2
 
 
 def test_the_script_is_valid_sh():
