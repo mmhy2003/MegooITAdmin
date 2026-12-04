@@ -139,6 +139,13 @@ def test_the_log_listing_routes_need_view_logs():
         assert requirements.get(path) == "view_logs", path
 
 
+def test_the_process_action_routes_need_manage_processes():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    for action in ("signal", "priority"):
+        path = f"/api/servers/{{server_id}}/processes/{{pid}}/{action}"
+        assert requirements.get(path) == "manage_processes", path
+
+
 def test_the_desktop_account_routes_need_an_admin():
     requirements = {
         (method, context.path): access_requirement(context)
