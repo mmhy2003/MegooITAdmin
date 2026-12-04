@@ -298,7 +298,8 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
 - A source sends at most `LOG_STREAM_MAX_LINES_PER_SECOND` lines a second (2000 by default). The lines above it are
   dropped, and the viewer is told how many were skipped.
 - Sources end after `LOG_STREAM_IDLE_MINUTES` (30 by default) without activity in the log view. Reading lines does
-  not count as activity.
+  not count as activity. A Processes tab's process feed stops the same way after `PROCESS_VIEW_IDLE_MINUTES` (30 by
+  default).
 - Log lines are never stored. The audit log records each opened stream (`logs.stream_opened`: the person, the
   server and the sources) and its end (`logs.stream_closed`), and every allowlist change
   (`log_allowlist.pattern_added`, `log_allowlist.pattern_removed`).

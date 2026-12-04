@@ -97,6 +97,32 @@ async def test_can_view_logs_follows_view_logs_and_the_os(api, clock):
     }
 
 
+async def test_the_process_flags_follow_the_switches_and_the_os(api, clock):
+    staging = await make_group("staging")
+    production = await make_group("production")
+    await make_server(staging.id, "web-01")
+    await make_server(staging.id, "win-02", os="windows", port=3389)
+    await make_server(production.id, "app-03")
+    async with (
+        signed_in(api, clock, ADMIN) as (ada, client),
+        signed_in(api, clock, AUDITOR, "auditor") as (_, auditor),
+    ):
+        await add_grant(ada.id, staging.id, "admin")
+        await add_grant(ada.id, production.id, "operator")
+        seen = {
+            label: {
+                server["name"]: (server["can_view_processes"], server["can_manage_processes"])
+                for server in (await other.get("/api/servers")).json()
+            }
+            for label, other in (("ada", client), ("auditor", auditor))
+        }
+
+    assert seen == {
+        "ada": {"app-03": (True, False), "web-01": (True, True), "win-02": (False, False)},
+        "auditor": {"app-03": (False, False), "web-01": (False, False), "win-02": (False, False)},
+    }
+
+
 async def test_filters_by_group(api, clock):
     staging, production = await two_groups()
     async with signed_in(api, clock, OWNER, "owner") as (_, owner):

@@ -181,6 +181,10 @@ class ServerOut(BaseModel):
     can_connect: bool
     # Whether the person may follow its logs: a Linux server and View logs in its group.
     can_view_logs: bool
+    # Whether the person may watch its processes: a Linux server and View processes in its group.
+    can_view_processes: bool
+    # Whether the person may act on its processes: a Linux server and Manage processes in its group.
+    can_manage_processes: bool
     # The desktop the server offers: RDP on Windows, VNC on Linux with a VNC port, else None.
     desktop_protocol: Literal["rdp", "vnc"] | None
     desktop_account_count: int
