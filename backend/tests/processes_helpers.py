@@ -48,6 +48,66 @@ def kill(fake_server, pid: int) -> None:
     fake_server.exec("kill", "-KILL", str(pid))
 
 
+def freed(fake_server, pid: int) -> bool:
+    """Waits up to 5 s until no process holds this PID, not even a zombie."""
+    deadline = time.monotonic() + 5
+    while fake_server.exec("test", "-e", f"/proc/{pid}").returncode == 0 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return fake_server.exec("test", "-e", f"/proc/{pid}").returncode != 0
+
+
+def start_with_pid(fake_server, pid: int, *command: str) -> None:
+    """Starts the command as root with exactly this PID (tools/fake-server/start-with-pid)."""
+    started = fake_server.exec("start-with-pid", str(pid), *command)
+    assert started.returncode == 0, started.stderr
+    assert int(started.stdout.strip()) == pid
+
+
+def replaced(fake_server) -> tuple[int, int, int]:
+    """A real replacement (PRD 16.1): process A (`sleep`) starts and ends, then B (`perl`, sleeping) gets its PID.
+    Returns the PID, A's start time and B's. The caller kills B."""
+    pid = start_process(fake_server)
+    start_a = start_of(fake_server, pid)
+    kill(fake_server, pid)
+    assert freed(fake_server, pid), f"PID {pid} is still taken"
+    start_with_pid(fake_server, pid, "perl", "-e", "sleep 300")
+    return pid, start_a, start_of(fake_server, pid)
+
+
+def platform_session(fake_server) -> tuple[int, list[int]]:
+    """A platform session's live container log: a shell of megoo's runs `sudo -n megoo-ctl docker logs web --follow`
+    and waits for it. Returns the shell's PID and the PIDs of the root processes under it (sudo, and the docker stub's
+    tail -F), once tail runs. The stub follows only while its fixture exists, and tail outlives the fixture."""
+    with fake_server.fixture("docker_logs", ""):
+        shell = start_process(fake_server, "sh -c 'sudo -n /usr/local/sbin/megoo-ctl docker logs web --follow; :'",
+                              user="megoo")
+        return shell, _root_below(fake_server, shell)
+
+
+def _root_below(fake_server, shell: int) -> list[int]:
+    """The PIDs of the processes under the shell, all root, once the docker stub's tail runs among them."""
+    deadline = time.monotonic() + 5
+    while True:
+        table = fake_server.exec("ps", "-e", "-o", "pid=,ppid=,user:32=,comm=").stdout.split("\n")
+        procs = [line.split() for line in table if line.strip()]
+        below, todo = [], [shell]
+        while todo:
+            parent = todo.pop()
+            children = [p for p in procs if int(p[1]) == parent]
+            below += children
+            todo += [int(p[0]) for p in children]
+        if any(p[3] == "tail" for p in below):
+            assert {p[2] for p in below} == {"root"}, below
+            return [int(p[0]) for p in below]
+        assert time.monotonic() < deadline, f"no tail under {shell}: {below}"
+        time.sleep(0.1)
+
+
+def end_session(fake_server, shell: int, root: list[int]) -> None:
+    for pid in [*root, shell]:
+        kill(fake_server, pid)
+
+
 @asynccontextmanager
 async def acting(fake_server, name: str, api, clock, *, email: str = ADA, role: str = "admin"):
     """A pinned server of its own group, a person with `role` in that group, and their browser."""

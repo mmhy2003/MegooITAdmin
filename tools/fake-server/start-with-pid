@@ -1,0 +1,34 @@
+#!/usr/bin/perl
+# start-with-pid <pid> <command> [<argument>...]: starts the command as a process with exactly this PID, in a session
+# of its own with no input or output, and prints the PID. The tests use it to give a new process the PID an ended one
+# held (PRD 16.1). It calls clone3 with set_tid, which needs CAP_SYS_ADMIN: only the fake server of the backend tests
+# has it (docker-compose.test.yml). Exit 1 with the kernel's reason when the call is refused, 2 on a bad call.
+use strict;
+use warnings;
+use POSIX ();
+
+my ($pid, @command) = @ARGV;
+unless (defined $pid && $pid =~ /\A[0-9]+\z/ && @command) {
+    print STDERR "usage: start-with-pid <pid> <command> [<argument>...]\n";
+    exit 2;
+}
+my $SYS_clone3 = 435;  # the same number on x86_64 and aarch64
+my $SIGCHLD = 17;
+my $tid = pack("l", $pid);
+# struct clone_args, size version 2 (88 bytes): flags, pidfd, child_tid, parent_tid, exit_signal, stack, stack_size,
+# tls, set_tid (a pointer to the PID), set_tid_size, cgroup. A zero stack: the child goes on on a copy of ours.
+my $args = pack("Q11", 0, 0, 0, 0, $SIGCHLD, 0, 0, 0, unpack("Q", pack("p", $tid)), 1, 0);
+my $child = syscall($SYS_clone3, $args, length $args);
+if ($child < 0) {
+    print STDERR "start-with-pid: clone3: $!\n";
+    exit 1;
+}
+if ($child == 0) {
+    POSIX::setsid();
+    open STDIN, "<", "/dev/null";
+    open STDOUT, ">", "/dev/null";
+    open STDERR, ">", "/dev/null";
+    exec { $command[0] } @command;
+    POSIX::_exit(127);
+}
+print "$child\n";

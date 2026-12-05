@@ -14,8 +14,10 @@ RUN groupadd docker \
  && useradd -m -s /bin/bash ops \
  && usermod -p '*' megoo-docker && usermod -p '*' megoo-root && usermod -p '*' ops
 COPY sshd_config /etc/ssh/sshd_config.d/fake-server.conf
-COPY entrypoint.sh authorize-key swap-host-key /usr/local/bin/
-RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/authorize-key /usr/local/bin/swap-host-key
+# start-with-pid needs CAP_SYS_ADMIN, which only the test compose file (docker-compose.test.yml) grants.
+COPY entrypoint.sh authorize-key swap-host-key start-with-pid /usr/local/bin/
+RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/authorize-key /usr/local/bin/swap-host-key \
+      /usr/local/bin/start-with-pid
 EXPOSE 22
 # megoo-setup.sh comes from the setup build context (backend/app/ssh). fake-tool stands in for docker, systemctl,
 # journalctl, apt-get and dnf: it logs each call to /var/log/fake-tools.log and prints its fixture from

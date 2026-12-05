@@ -20,7 +20,7 @@ from app.inventory.models import Server
 from app.logs.worker.links import Links
 from app.processes import parse
 from app.processes.labels import label_of
-from app.processes.protection import protection_of
+from app.processes.protection import ancestor_accounts, protection_of
 from app.processes.protocol import Changes, Ended, Table, encode, feed_channel
 from app.ssh import client
 
@@ -149,11 +149,13 @@ class RunningFeed:
 
     async def _take(self, sample: parse.Sample) -> None:
         names, containers, platform_user = self._names, self._containers, self._platform_user
+        accounts = ancestor_accounts({raw.pid: (raw.ppid, raw.user) for raw in sample.procs})
 
         def protect(raw: parse.Raw) -> str | None:
             kernel = parse.kernel_of(raw.pid, raw.ppid)
             return protection_of(
-                pid=raw.pid, name=raw.name, user=raw.user, kernel=kernel, platform_user=platform_user, names=names
+                pid=raw.pid, name=raw.name, user=raw.user, kernel=kernel, platform_user=platform_user, names=names,
+                ancestors=accounts.get(raw.pid, frozenset()),
             )
 
         previous = self._previous

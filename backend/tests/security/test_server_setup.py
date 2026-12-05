@@ -4,6 +4,7 @@ calls in its table."""
 import time
 
 import pytest
+from processes_helpers import alive, kill, replaced
 
 SYSTEMCTL = "systemctl [--no-pager] [--no-ask-password]"
 
@@ -166,6 +167,18 @@ def test_a_wrong_start_time_exits_3_and_leaves_the_process_alone(fake_server):
         assert ps(fake_server, pid, "ni") == "0"
     finally:
         fake_server.exec("kill", "-KILL", pid)
+
+
+def test_a_pid_given_to_another_process_exits_3_and_leaves_it_alone(fake_server):
+    pid, start_a, _ = replaced(fake_server)
+    try:
+        result = fake_server.ctl("signal", "KILL", str(pid), str(start_a))
+
+        assert result.returncode == 3, result.stdout + result.stderr
+        assert result.stderr == f"megoo-ctl: process {pid} is gone or changed\n"
+        assert alive(fake_server, pid)
+    finally:
+        kill(fake_server, pid)
 
 
 def test_a_gone_process_exits_3(fake_server):

@@ -79,7 +79,7 @@ describe("PROTECTION_TEXT", () => {
       pid_1: "PID 1 is the system's first process.",
       kernel: "A kernel thread.",
       sshd: "sshd keeps you able to sign in.",
-      platform: "A process of MegooITAdmin's own account.",
+      platform: "Runs as MegooITAdmin's own account, or inside one of its sessions.",
       group: "A protected name of this group.",
     });
   });

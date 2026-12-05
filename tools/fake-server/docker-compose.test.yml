@@ -10,6 +10,11 @@ services:
     # The host's cgroup namespace: its processes then show their container's cgroup path
     # (/system.slice/docker-<id>.scope) instead of "/", as on a real server, for the process feed's labels.
     cgroup: host
+    # start-with-pid gives a new process the PID an ended one held (clone3 with set_tid), for the PID-reuse tests
+    # (PRD 16.1). That call needs CAP_SYS_ADMIN, and Docker's seccomp profile allows clone3 only with it. The fake
+    # server stands in for a whole machine, whose root holds every capability; megoo is not root and gains nothing.
+    cap_add:
+      - SYS_ADMIN
     ports:
       - "127.0.0.1:${SSH_PORT}:22"
     healthcheck:

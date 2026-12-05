@@ -1,9 +1,9 @@
 """An action on one process of a server: a signal (End, Kill, HUP, STOP, CONT) or a new priority.
 
 The person names the process by its PID and start time, as their table showed it. The backend signs in to the server,
-reads megoo-ctl's version and the process as the server's account (target.sh), and refuses a gone process, a PID
-that now belongs to another process and a protected one (app.processes.protection). megoo-ctl 2 then checks the start
-time again as root before it signals or renices. Each action is one audit event, a refusal included; the event holds
+reads megoo-ctl's version, and the process and its ancestors' accounts as the server's account (target.sh), and
+refuses a gone process, a PID that now belongs to another process and a protected one (app.processes.protection).
+megoo-ctl 2 then checks the start time again as root before it signals or renices. Each action is one audit event, a refusal included; the event holds
 the process's PID, start time, name and account, never its command line."""
 
 from dataclasses import dataclass
@@ -28,7 +28,7 @@ from app.ssh.client import CTL
 
 TARGET_SCRIPT = Path(__file__).with_name("target.sh").read_bytes()
 TARGET_TIMEOUT = 10.0  # seconds target.sh may take
-TARGET_OUTPUT = 8192  # bytes of target.sh's output: one stat line and an account name
+TARGET_OUTPUT = 8192  # bytes of target.sh's output: one stat line, an account and up to 64 ancestors' accounts
 CTL_TIMEOUT = 10.0  # seconds megoo-ctl may take
 CTL_OUTPUT = 4096  # bytes of megoo-ctl's output, which nobody reads
 CTL_VERSION = 2  # the first megoo-ctl that checks the start time
@@ -105,6 +105,7 @@ async def act(
                     kernel=parse.kernel_of(pid, target.ppid),
                     platform_user=server.connection_settings["username"],
                     names=names,
+                    ancestors=target.ancestors,
                 )
                 if protection is not None:
                     raise Refused("protected", protection)
