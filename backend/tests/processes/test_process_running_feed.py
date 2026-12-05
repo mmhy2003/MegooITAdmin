@@ -17,6 +17,7 @@ from app.processes.protocol import ON_FEED, Changes, Ended, feed_channel
 from app.processes.worker.feed import RunningFeed
 from app.ssh import client
 from collector_helpers import eventually, pinned_server
+from processes_helpers import end_session, platform_session
 
 
 @pytest.fixture
@@ -99,6 +100,24 @@ async def test_megoos_own_processes_are_locked_as_platform(clean_auth, logs_sess
 
     assert loop  # the loop, and the subshell of its pipeline while a sample runs
     assert {(row["user"], row["protected"]) for row in loop} == {("megoo", "platform")}
+
+
+async def test_a_platform_sessions_root_processes_are_locked_as_platform(
+    clean_auth, logs_sessions, fake_server, valkey
+):
+    server = await pinned_server(fake_server, "feed-session")
+    shell, root = platform_session(fake_server)
+    pid = sleeper(fake_server)
+    try:
+        async with running(server, valkey) as (feed, _):
+            locks = {each: row_of(feed, each)["protected"] for each in root}
+            other = row_of(feed, pid)["protected"]
+    finally:
+        end_session(fake_server, shell, root)
+        fake_server.exec("kill", "-KILL", str(pid))
+
+    assert locks == dict.fromkeys(root, "platform")
+    assert other is None
 
 
 async def test_changes_are_published_on_the_feed_channel_every_2_seconds(
