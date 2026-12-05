@@ -1001,6 +1001,61 @@ def test_a_live_labelled_process_table_through_caddy(owner):
         assert changes["type"] == "changes", changes
 
 
+def test_the_owner_ends_a_runaway_process_through_caddy(owner):
+    public = _compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key")
+    assert public.returncode == 0, public.stderr
+    authorized = _compose_with_fake_server("exec", "-T", "fake-server", "authorize-key", input=public.stdout)
+    assert authorized.returncode == 0, authorized.stderr
+    group = owner.post("/api/server-groups", json={"name": "process-actions-stack"}).json()["id"]
+    server = {"name": "fake-server-actions", "address": "fake-server", "group_id": group, "os": "linux", "port": 22}
+    server_id = owner.post("/api/servers", json=server).json()["id"]
+    fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+    assert fetched["ok"], fetched
+    assert owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]}).status_code == 200
+
+    # A runaway process: a busy loop of its own session, as root.
+    loop = "setsid sh -c 'while :; do :; done' > /dev/null 2>&1 < /dev/null & echo $!"
+    started = _compose_with_fake_server("exec", "-T", "fake-server", "sh", "-c", loop)
+    assert started.returncode == 0, started.stderr
+    pid = int(started.stdout.strip())
+    try:
+        origin = Origin(_env("STACK_URL"))
+        cookie = {"Cookie": f"megoo_session={owner.cookies.get('megoo_session')}"}
+        with connect(_processes_socket_url(), origin=origin, additional_headers=cookie, open_timeout=10) as socket:
+            socket.send(json.dumps({"type": "watch", "server_id": server_id}))
+            watching = json.loads(socket.recv(timeout=30))
+            assert watching["type"] == "watching", watching
+            # The start time as the browser has it, from the row.
+            row = next(row for row in watching["processes"] if row["pid"] == pid)
+            first = next(row for row in watching["processes"] if row["pid"] == 1)
+
+            refused = owner.post(f"/api/servers/{server_id}/processes/1/signal",
+                                 json={"start": first["start"], "signal": "TERM", "reason": "Not PID 1"}, timeout=30)
+            assert (refused.status_code, refused.json()) == (409, {"detail": "protected"})
+
+            ended = owner.post(f"/api/servers/{server_id}/processes/{pid}/signal",
+                               json={"start": row["start"], "signal": "TERM", "reason": "Runaway loop"}, timeout=30)
+            assert ended.status_code == 200, ended.text
+            assert (ended.json()["name"], ended.json()["pid"]) == ("sh", pid)
+
+            deadline = time.monotonic() + 15
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    pytest.fail(f"PID {pid} not gone from the table within 15 s")
+                message = json.loads(socket.recv(timeout=left))
+                if message["type"] == "changes" and {"pid": pid, "start": row["start"]} in message["gone"]:
+                    break
+
+        stat = _compose_with_fake_server("exec", "-T", "fake-server", "ps", "-o", "stat=", "-p", str(pid))
+        assert stat.stdout.strip() == "" or stat.stdout.strip().startswith("Z"), stat.stdout
+        audit = _audit_of_server(server_id)
+        assert ("processes.signal_sent", "success") in audit, audit
+        assert ("processes.signal_sent", "failure") in audit, audit
+    finally:
+        _compose_with_fake_server("exec", "-T", "fake-server", "kill", "-KILL", str(pid))
+
+
 def _terminal_socket_url() -> str:
     return _env("STACK_URL").replace("http", "ws", 1) + "/api/ws/terminal"
 
