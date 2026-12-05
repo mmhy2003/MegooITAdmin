@@ -77,6 +77,8 @@ export function ProcessesTab({ server, onDialogChange }: ProcessesTabProps) {
   const snapshot = useSyncExternalStore(subscribe, read, read);
 
   const [selected, setSelected] = useState<string | null>(null);
+  // The store keeps the selected process's last row when it ends, on any megoo-ctl.
+  useEffect(() => store.select(selected), [store, selected]);
   const live = useMemo(
     () => (selected === null ? undefined : snapshot.rows.find((r) => keyOf(r) === selected)),
     [snapshot.rows, selected],

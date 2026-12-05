@@ -151,6 +151,33 @@ describe("ProcessStore", () => {
     expect(snap.ended).toEqual({ "1:100": { ...row(1), cpu: 9 } });
   });
 
+  it("copies the selected process to ended when it goes, though no details were asked for", () => {
+    const { store, flush } = setup();
+    store.handle(watching([row(1), row(2)], { ctl: 1 }));
+    store.select("1:100");
+    store.handle(changes([], [{ pid: 1, start: 100 }, { pid: 2, start: 200 }]));
+    flush();
+    expect(store.snapshot().ended).toEqual({ "1:100": row(1) });
+  });
+
+  it("keeps only the selected process's details and ended row when the selection changes", () => {
+    const { store, flush } = setup();
+    store.handle(watching([row(1), row(2), row(3)]));
+    store.select("1:100");
+    store.askDetails(1, 100);
+    store.handle(changes([], [{ pid: 1, start: 100 }]));
+    store.select("2:200");
+    store.askDetails(2, 200);
+    flush();
+    expect(store.snapshot().ended).toEqual({});
+    expect(store.snapshot().details).toEqual({ "2:200": { state: "loading" } });
+
+    store.select(null);
+    flush();
+    expect(store.snapshot().details).toEqual({});
+    expect(store.snapshot().ended).toEqual({});
+  });
+
   it("moves details from loading to ok or failed", () => {
     const { store, flush } = setup();
     store.handle(watching([row(1), row(2)]));

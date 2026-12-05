@@ -233,6 +233,25 @@ describe("ProcessDetails", () => {
     expect(within(aside).queryByRole("button", { name: "Refresh" })).toBeNull();
   });
 
+  it("keeps a selected process that ends on megoo-ctl 1, where no details are read", async () => {
+    const user = userEvent.setup();
+    const ws = showing(watching({ ctl: 1 }));
+    await user.click(rowOf("nginx-worker"));
+    expect(detailsSent(ws)).toEqual([]);
+    act(() =>
+      ws.receive({
+        type: "changes",
+        time: "2026-12-05T10:00:02Z",
+        changed: [],
+        gone: [{ pid: 813, start: 81300 }],
+        truncated: false,
+      }),
+    );
+    const aside = panel();
+    expect(within(aside).getByText("This process has ended.")).toBeInTheDocument();
+    expect(within(aside).getByRole("heading", { name: "nginx-worker" })).toBeInTheDocument();
+  });
+
   it("shows why the details could not be read", async () => {
     const user = userEvent.setup();
     const ws = showing();

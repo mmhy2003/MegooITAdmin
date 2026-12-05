@@ -18,7 +18,7 @@ export type ProcessSnapshot = {
   paused: boolean;
   stopped: string | null;
   refused: string | null;
-  /** The last row of each process that ended after its details were asked for, by `pid:start`. */
+  /** The last row of the selected process, or of one whose details were asked for, once it ended; by `pid:start`. */
   ended: Record<string, ProcessRow>;
   /** By `pid:start`. */
   details: Record<string, DetailsState>;
@@ -48,6 +48,7 @@ export class ProcessStore {
     ended: {},
     details: {},
   };
+  #selected: string | null = null;
   #paused = false;
   #listeners = new Set<() => void>();
   #pending = false;
@@ -115,6 +116,16 @@ export class ProcessStore {
     this.#schedule();
   }
 
+  /**
+   * The process the details panel shows, by `pid:start`: its last row is kept in `ended` when it goes, details asked
+   * or not. The details and ended rows of any other process are dropped, so they do not pile up over a long watch.
+   */
+  select(key: string | null): void {
+    this.#selected = key;
+    const keep = <T>(all: Record<string, T>) => (key !== null && key in all ? { [key]: all[key] } : {});
+    this.#set({ details: keep(this.#fields.details), ended: keep(this.#fields.ended) });
+  }
+
   askDetails(pid: number, start: number): void {
     this.#setDetails(keyOf({ pid, start }), { state: "loading" });
   }
@@ -147,7 +158,7 @@ export class ProcessStore {
       const last = this.#rows.get(key);
       if (last === undefined) continue;
       this.#rows.delete(key);
-      if (key in this.#fields.details) ended = { ...(ended ?? this.#fields.ended), [key]: last };
+      if (key === this.#selected || key in this.#fields.details) ended = { ...(ended ?? this.#fields.ended), [key]: last };
     }
     this.#set({ time: message.time, truncated: message.truncated, ...(ended === null ? {} : { ended }) });
   }
