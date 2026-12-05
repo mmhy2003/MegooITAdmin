@@ -1,0 +1,168 @@
+"use client";
+
+import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ProcessTable } from "@/components/servers/processes/process-table";
+import { ProcessToolbar } from "@/components/servers/processes/process-toolbar";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { messageFor } from "@/lib/auth/messages";
+import { ProcessSocket } from "@/lib/processes/socket";
+import { ProcessStore, type ProcessSnapshot } from "@/lib/processes/store";
+import { queryOf, viewFrom, visibleRows, type SortKey, type ViewState } from "@/lib/processes/view";
+import type { Server } from "@/lib/servers";
+
+/** Typing waits this long after the last key before the search goes into the address. */
+const DEBOUNCE_MS = 200;
+
+/** The columns whose first click sorts highest first; the others sort A to Z first. */
+const HIGHEST_FIRST: ReadonlySet<SortKey> = new Set(["cpu", "rss", "threads"]);
+
+function statusOf(snapshot: ProcessSnapshot): string {
+  if (snapshot.paused) return "Paused";
+  switch (snapshot.socket) {
+    case "connecting":
+      return "Connecting…";
+    case "reconnecting":
+      return "Reconnecting…";
+    case "closed":
+      return "Stopped";
+    case "live":
+      return snapshot.stopped !== null || snapshot.refused !== null ? "Stopped" : "Live";
+  }
+}
+
+export type ProcessesTabProps = {
+  server: Server;
+  /** Hears each dialog of the tab open and close, so the server page pauses its refresh meanwhile. */
+  onDialogChange: (open: boolean) => void;
+};
+
+/**
+ * A Linux server's Processes tab: its process table, live while the tab is open. Sort, search, flat or tree and the
+ * kernel-threads switch live in the address, next to `tab=processes`. Any pointer, key or wheel use tells the backend
+ * someone is still watching.
+ */
+export function ProcessesTab({ server }: ProcessesTabProps) {
+  const router = useRouter();
+  const search = useSearchParams().toString();
+  const view = useMemo(() => viewFrom(new URLSearchParams(search)), [search]);
+
+  // The store outlives a remount (React's strict mode mounts twice); each mount opens a socket of its own into it,
+  // since a socket connects when made and cannot reopen once closed.
+  const [store] = useState(() => new ProcessStore());
+  const socket = useRef<ProcessSocket | null>(null);
+  useEffect(() => {
+    const live = new ProcessSocket({
+      serverId: server.id,
+      onMessage: (m) => store.handle(m),
+      onStatus: (s) => store.socketStatus(s),
+    });
+    socket.current = live;
+    return () => {
+      live.close();
+      socket.current = null;
+    };
+  }, [store, server.id]);
+  const subscribe = useCallback((listener: () => void) => store.subscribe(listener), [store]);
+  const read = useCallback(() => store.snapshot(), [store]);
+  const snapshot = useSyncExternalStore(subscribe, read, read);
+
+  const [selected, setSelected] = useState<string | null>(null);
+
+  // The search filters as it is typed, and goes into the address once typing stops. A search that comes from the
+  // address and is not the last one this tab handed on (another link, Back) replaces what the field holds.
+  const [text, setText] = useState(view.q);
+  const [given, setGiven] = useState(view.q);
+  const [sent, setSent] = useState<string | null>(null);
+  if (given !== view.q) {
+    setGiven(view.q);
+    if (view.q !== sent) setText(view.q);
+  }
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latest = useRef(view);
+  useEffect(() => {
+    latest.current = view;
+  }, [view]);
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  function replace(next: ViewState) {
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = null;
+    setSent(next.q);
+    const query = queryOf(next);
+    router.replace(`/servers/${server.id}?tab=processes` + (query ? `&${query}` : ""));
+  }
+
+  function type(value: string) {
+    setText(value);
+    if (timer.current !== null) clearTimeout(timer.current);
+    timer.current = setTimeout(() => replace({ ...latest.current, q: value }), DEBOUNCE_MS);
+  }
+
+  function sortBy(key: SortKey) {
+    const dir = view.sort === key ? (view.dir === "asc" ? "desc" : "asc") : HIGHEST_FIRST.has(key) ? "desc" : "asc";
+    replace({ ...view, q: text, sort: key, dir });
+  }
+
+  function pause(paused: boolean) {
+    if (paused) store.pause();
+    else store.resume();
+  }
+
+  const shown = useMemo(() => ({ ...view, q: text }), [view, text]);
+  const rows = useMemo(() => visibleRows(snapshot.rows, shown), [snapshot.rows, shown]);
+  const active = () => socket.current?.active();
+  const { stopped, refused } = snapshot;
+
+  return (
+    <div className="flex flex-col gap-3" onPointerDown={active} onKeyDown={active} onWheel={active}>
+      <ProcessToolbar
+        view={view}
+        text={text}
+        onText={type}
+        onView={(next) => replace({ ...next, q: text })}
+        paused={snapshot.paused}
+        onPause={pause}
+        status={statusOf(snapshot)}
+      />
+      {snapshot.truncated && (
+        <p className="text-sm text-muted-foreground">Only the first 5,000 processes are listed.</p>
+      )}
+      {snapshot.hidden && (
+        <p className="text-sm text-muted-foreground">
+          Only megoo&apos;s processes are listed: /proc hides other accounts on this server.
+        </p>
+      )}
+      {stopped === "idle" ? (
+        <Alert>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-3 text-foreground">
+            <p>Stopped after 30 minutes without use.</p>
+            <Button size="sm" onClick={() => socket.current?.watch()}>
+              Resume
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : (
+        stopped !== null && <Alert variant="destructive">{messageFor(stopped)}</Alert>
+      )}
+      {refused !== null && <Alert variant="destructive">{messageFor(refused)}</Alert>}
+      <ProcessTable
+        rows={rows}
+        view={view}
+        onSort={sortBy}
+        memoryTotal={snapshot.memoryTotal}
+        selected={selected}
+        onSelect={setSelected}
+        empty={snapshot.time === null ? "Reading the process table…" : "No process matches."}
+      />
+    </div>
+  );
+}
+
+export default ProcessesTab;

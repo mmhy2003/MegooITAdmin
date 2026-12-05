@@ -1,12 +1,12 @@
 import { vi } from "vitest";
 
 /**
- * jsdom lays nothing out, so every size is 0. Give scroll containers (`data-log-scroll`) `width` by `height`, and
- * every other element the height of one row. A scroll container's scrollHeight is the height its first child (the
- * list's sizer) is styled with. Returns a function that puts the real properties back.
+ * jsdom lays nothing out, so every size is 0. Give scroll containers (`data-log-scroll`, `data-virtual-scroll`) `width`
+ * by `height`, and every other element the height of one row. A scroll container's scrollHeight is the height its first
+ * child (the list's sizer) is styled with. Returns a function that puts the real properties back.
  */
 export function mockElementSize(width = 800, height = 400, row = 20): () => void {
-  const isScroll = (el: HTMLElement) => el.hasAttribute("data-log-scroll");
+  const isScroll = (el: HTMLElement) => el.hasAttribute("data-log-scroll") || el.hasAttribute("data-virtual-scroll");
   const heightOf = (el: HTMLElement) => (isScroll(el) ? height : row);
   const spies = [
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {

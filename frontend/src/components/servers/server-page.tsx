@@ -47,9 +47,12 @@ type Choices = { groups: ServerGroup[]; tags: string[] };
 /** A Linux server's checks, containers and alerts, as read together. */
 type Facts = { checks: ChecksResponse; containers: Container[]; alerts: ServerAlert[] };
 
-type Tab = "overview" | "performance" | "containers" | "logs" | "alerts";
+type Tab = "overview" | "processes" | "performance" | "containers" | "logs" | "alerts";
 
-/** The tabs every Linux server has besides Overview; Logs is added for people who hold View logs on it. */
+/**
+ * The tabs every Linux server has besides Overview; Processes is added for people who hold View processes on it, and
+ * Logs for those who hold View logs.
+ */
 const LINUX_TABS: readonly Tab[] = ["performance", "containers", "alerts"];
 
 // The charts and Recharts load only when the Performance tab opens, never with Overview.
@@ -60,6 +63,12 @@ const PerformanceTab = dynamic(() => import("@/components/servers/performance/pe
 
 // The log viewer loads only when the Logs tab opens.
 const LogsTab = dynamic(() => import("@/components/logs/server-logs-tab"), {
+  ssr: false,
+  loading: () => <Skeleton className="h-64" />,
+});
+
+// The process table and its socket load only when the Processes tab opens.
+const ProcessesTab = dynamic(() => import("@/components/servers/processes/processes-tab"), {
   ssr: false,
   loading: () => <Skeleton className="h-64" />,
 });
@@ -78,8 +87,8 @@ const STATE_BADGES: Record<Exclude<HostKeyState, "none">, { label: string; varia
   };
 
 /**
- * One server's page: its name and badges, the Overview tab and, for a Linux server, Performance, Containers, Logs (with
- * View logs) and Alerts, with a banner above the tabs while alerts fire.
+ * One server's page: its name and badges, the Overview tab and, for a Linux server, Processes (with View processes),
+ * Performance, Containers, Logs (with View logs) and Alerts, with a banner above the tabs while alerts fire.
  */
 export function ServerPage({ serverId }: { serverId: string }) {
   const router = useRouter();
@@ -221,7 +230,11 @@ export function ServerPage({ serverId }: { serverId: string }) {
 
   const linux = server?.os === "linux";
   // A Windows server has only Overview, whatever the address asks for.
-  const tabs: readonly Tab[] = server?.can_view_logs ? [...LINUX_TABS, "logs"] : LINUX_TABS;
+  const tabs: readonly Tab[] = [
+    ...LINUX_TABS,
+    ...(server?.can_view_logs ? (["logs"] as const) : []),
+    ...(server?.can_view_processes ? (["processes"] as const) : []),
+  ];
   const tab: Tab = (linux && tabs.find((name) => name === wanted)) || "overview";
   const accounts = server?.connection_settings.terminal_accounts ?? [];
   // A Windows server pins its RDP certificate where a Linux server pins its SSH host key.
@@ -365,6 +378,19 @@ export function ServerPage({ serverId }: { serverId: string }) {
             </button>
             {linux && (
               <>
+                {server.can_view_processes && (
+                  <button
+                    type="button"
+                    role="tab"
+                    id="server-tab-processes"
+                    aria-selected={tab === "processes"}
+                    aria-controls="server-tab-panel"
+                    className={tab === "processes" ? TAB_CLASSES.selected : TAB_CLASSES.other}
+                    onClick={() => showTab("processes")}
+                  >
+                    Processes
+                  </button>
+                )}
                 <button
                   type="button"
                   role="tab"
@@ -426,7 +452,9 @@ export function ServerPage({ serverId }: { serverId: string }) {
             aria-labelledby={`server-tab-${tab}`}
             className="space-y-6"
           >
-            {tab === "performance" ? (
+            {tab === "processes" ? (
+              <ProcessesTab server={server} onDialogChange={setConnecting} />
+            ) : tab === "performance" ? (
               <PerformanceTab server={server} range={range} onRange={showRange} />
             ) : tab === "containers" ? (
               facts && (
