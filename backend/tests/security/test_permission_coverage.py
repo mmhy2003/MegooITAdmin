@@ -158,10 +158,11 @@ def test_the_process_action_routes_need_manage_processes():
         assert requirements.get(path) == "manage_processes", path
 
 
-def test_the_unit_action_route_needs_manage_services():
+def test_the_workload_action_routes_need_manage_services():
     requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
-    path = "/api/servers/{server_id}/units/{unit}/actions"
-    assert requirements.get(path) == "manage_services", path
+    for path in ("/api/servers/{server_id}/units/{unit}/actions",
+                 "/api/servers/{server_id}/containers/{container_id}/actions"):
+        assert requirements.get(path) == "manage_services", path
 
 
 def test_the_desktop_account_routes_need_an_admin():

@@ -1,10 +1,11 @@
-"""An action on a unit or a container of a server: start, stop, restart, reload, enable or disable a systemd unit.
+"""An action on a unit or a container of a server: start, stop, restart, reload, enable or disable a systemd unit;
+start, stop or restart a container.
 
 The backend signs in to the server, reads megoo-ctl's version, then one sample of the process table as the server's
 account (app.processes.members), and refuses the action when the sample cannot be read whole or a member of the unit
-is protected: the action would end or restart it. megoo-ctl then runs `systemctl <verb> <unit>` as root. Each action
-is one audit event, a refusal included; the event holds the unit, the verb and a protected member's name, PID and
-rule, never a command line."""
+or the container is protected: the action would end or restart it. megoo-ctl then runs `systemctl <verb> <unit>` or
+`docker <verb> <id>` as root. Each action is one audit event, a refusal included; the event holds the unit, or the
+container's id and stored name, the verb and a protected member's name, PID and rule, never a command line."""
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -13,17 +14,19 @@ from uuid import UUID
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
 
 from app.audit import Event, Result, Target, record, record_alone, source_of
 from app.auth.models import User
 from app.auth.service import actor_of
 from app.core.db import DbSession
+from app.checks.models import Container
 from app.inventory.connection import ConnectionRefused, open_connection
 from app.inventory.models import Server, ServerGroup
 from app.processes import audit, members, parse
 from app.processes.members import Protected
 from app.processes.protected import names_of
-from app.processes.schemas import UnitActionIn, WorkloadActionOut
+from app.processes.schemas import ContainerActionIn, UnitActionIn, WorkloadActionOut
 from app.ssh import client
 from app.ssh.client import CTL
 
@@ -83,6 +86,28 @@ async def act_on_unit(
     return await _act(db, request, user, server, group, workload, body.verb, body.reason)
 
 
+async def act_on_container(
+    db: DbSession, request: Request, user: User, server_id: UUID, container_id: str, body: ContainerActionIn
+) -> WorkloadActionOut:
+    """Sends the verb to the container of the server, which the route's guard saw. Its name is the stored one, when the
+    collector has seen the container; the answer then shows the id's first 12 characters, as docker does."""
+    server = await db.get(Server, server_id)
+    group = await db.get(ServerGroup, server.server_group_id)
+    name = await db.scalar(
+        select(Container.name).where(Container.server_id == server_id, Container.container_id == container_id)
+    )
+    workload = _Workload(
+        event=audit.CONTAINERS_ACTION_SENT,
+        name=name or container_id[:12],
+        detail={"container_id": container_id, "name": name},
+        members=lambda sample: members.of_container(sample, container_id),
+        call=["docker", body.verb, container_id],
+        need_reason=body.verb in CONTAINER_NEED_REASON,
+        not_found=None,
+    )
+    return await _act(db, request, user, server, group, workload, body.verb, body.reason)
+
+
 async def _act(
     db: DbSession,
     request: Request,
@@ -135,7 +160,7 @@ async def _act(
             raise ActionRefused(refused.detail) from refused
         except client.SshFailure as failure:
             raise ActionRefused(failure.reason) from failure
-        if sent.exit_status == workload.not_found:
+        if workload.not_found is not None and sent.exit_status == workload.not_found:
             raise ActionRefused("unit_not_found")
         if sent.exit_status != 0:
             raise ActionRefused("failed", exit_status=sent.exit_status)
