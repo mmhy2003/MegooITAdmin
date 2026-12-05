@@ -69,9 +69,19 @@ def _is_unit(value: str | None) -> bool:
     return True
 
 
+def _since(boot: datetime, value: str | None) -> datetime | None:
+    """boot + the monotonic microseconds; None for 0, not a number, or a time out of range."""
+    micros = _number(value)
+    if not micros:
+        return None
+    try:
+        return boot + timedelta(microseconds=micros)
+    except OverflowError:
+        return None
+
+
 def _loaded(fields: dict[str, str], boot: datetime) -> Unit:
     memory = _number(fields.get("MemoryCurrent"))
-    since = _number(fields.get("StateChangeTimestampMonotonic"))
     main_pid = _number(fields.get("MainPID"))
     return Unit(
         unit=fields["Id"],
@@ -80,7 +90,7 @@ def _loaded(fields: dict[str, str], boot: datetime) -> Unit:
         sub=clean(fields.get("SubState", "")) or "",
         enabled=clean(fields.get("UnitFileState", "")) or "",
         memory_bytes=memory if memory != NOT_SET else None,
-        since=boot + timedelta(microseconds=since) if since else None,
+        since=_since(boot, fields.get("StateChangeTimestampMonotonic")),
         main_pid=main_pid or None,
     )
 
@@ -107,7 +117,10 @@ def parse_units(output: list[bytes]) -> UnitsListing:
     seconds = _number(btime)
     if first != "#B" or seconds is None or "#F" not in text or text[-1:] != ["#E"]:
         raise ValueError("not a unit listing")
-    boot = datetime.fromtimestamp(seconds, UTC)
+    try:
+        boot = datetime.fromtimestamp(seconds, UTC)
+    except (OverflowError, OSError) as error:
+        raise ValueError("a boot time out of range") from error
     files_at = text.index("#F")
     units: dict[str, Unit] = {}
     for fields in _blocks(text[1:files_at]):

@@ -120,6 +120,20 @@ def test_memory_of_systemd_s_no_value_or_not_a_number_is_none() -> None:
     assert units["b.service"].memory_bytes is None
 
 
+def test_a_state_change_too_far_from_boot_has_no_time() -> None:
+    show = block("far.service").replace(
+        b"StateChangeTimestampMonotonic=1000000", f"StateChangeTimestampMonotonic={10**18}".encode()
+    )
+
+    assert by_name(read_units(done(framed(show, b""))))["far.service"].since is None
+
+
+def test_a_boot_time_out_of_range_fails() -> None:
+    output = framed().replace(f"#B\t{BTIME}".encode(), f"#B\t{10**20}".encode())
+
+    assert read_units(done(output)) == "failed"
+
+
 def test_more_than_the_limit_gives_the_first_thousand_and_truncated() -> None:
     files = b"".join(f"unit-{i:04}.service enabled enabled\n".encode() for i in range(1001))
     listing = read_units(done(framed(b"", files)))
