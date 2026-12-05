@@ -19,7 +19,7 @@ def grant(group_id, role="admin", **switches) -> dict:
 
 
 def fields_of(request_grant: dict) -> dict:
-    """A request's grant as RoleGrant.fields() gives it: the role and the seven switches."""
+    """A request's grant as RoleGrant.fields() gives it: the role and the eight switches."""
     return {k: v for k, v in request_grant.items() if k != "group_id"}
 
 

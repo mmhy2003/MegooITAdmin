@@ -7,6 +7,7 @@ import pytest
 from app.access.permissions import (
     ALL_PERMISSIONS,
     ALLOWED,
+    GRANT_FIELDS,
     USUAL,
     Access,
     GroupGrant,
@@ -33,7 +34,7 @@ def test_an_owner_is_allowed_everything_everywhere():
             assert owner.allows(permission, group_id) is True
 
 
-def test_an_auditor_sees_every_group_and_is_allowed_none_of_the_seven():
+def test_an_auditor_sees_every_group_and_is_allowed_none_of_the_eight():
     auditor = access(PlatformRole.AUDITOR)
 
     assert auditor.is_owner is False
@@ -135,3 +136,15 @@ def test_an_operator_and_an_auditor_manage_nothing():
     for group_id in (STAGING, PRODUCTION):
         assert operator.manages(group_id) is False
         assert auditor.manages(group_id) is False
+
+
+def test_manage_services_is_an_admin_switch_an_operator_may_be_given():
+    assert Permission.MANAGE_SERVICES == "manage_services"
+    assert Permission.MANAGE_SERVICES in USUAL[GroupRole.ADMIN]
+    assert Permission.MANAGE_SERVICES not in USUAL[GroupRole.OPERATOR]
+    assert Permission.MANAGE_SERVICES in ALLOWED[GroupRole.OPERATOR]
+
+
+def test_grant_fields_list_manage_services_right_after_manage_processes():
+    position = GRANT_FIELDS.index("manage_processes")
+    assert GRANT_FIELDS[position + 1] == "manage_services"

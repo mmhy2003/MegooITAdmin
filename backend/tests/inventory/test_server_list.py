@@ -97,7 +97,7 @@ async def test_can_view_logs_follows_view_logs_and_the_os(api, clock):
     }
 
 
-async def test_the_process_flags_follow_the_switches_and_the_os(api, clock):
+async def test_the_process_and_service_flags_follow_the_switches_and_the_os(api, clock):
     staging = await make_group("staging")
     production = await make_group("production")
     await make_server(staging.id, "web-01")
@@ -111,15 +111,15 @@ async def test_the_process_flags_follow_the_switches_and_the_os(api, clock):
         await add_grant(ada.id, production.id, "operator")
         seen = {
             label: {
-                server["name"]: (server["can_view_processes"], server["can_manage_processes"])
+                server["name"]: (server["can_view_processes"], server["can_manage_processes"], server["can_manage_services"])
                 for server in (await other.get("/api/servers")).json()
             }
             for label, other in (("ada", client), ("auditor", auditor))
         }
 
     assert seen == {
-        "ada": {"app-03": (True, False), "web-01": (True, True), "win-02": (False, False)},
-        "auditor": {"app-03": (False, False), "web-01": (False, False), "win-02": (False, False)},
+        "ada": {"app-03": (True, False, False), "web-01": (True, True, True), "win-02": (False, False, False)},
+        "auditor": {"app-03": (False, False, False), "web-01": (False, False, False), "win-02": (False, False, False)},
     }
 
 

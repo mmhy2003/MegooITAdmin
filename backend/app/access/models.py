@@ -1,4 +1,4 @@
-"""The roles and each person's role per server group, with its seven grant switches."""
+"""The roles and each person's role per server group, with its eight grant switches."""
 
 import uuid
 from datetime import datetime
@@ -43,7 +43,7 @@ def _switch() -> Mapped[bool]:
 
 
 class RoleGrant(Base):
-    """A person's role in one server group, and which of the seven grants it holds there."""
+    """A person's role in one server group, and which of the eight grants it holds there."""
 
     __tablename__ = "role_grants"
     __table_args__ = (
@@ -69,11 +69,12 @@ class RoleGrant(Base):
     view_logs: Mapped[bool] = _switch()
     view_processes: Mapped[bool] = _switch()
     manage_processes: Mapped[bool] = _switch()
+    manage_services: Mapped[bool] = _switch()
     run_playbooks: Mapped[bool] = _switch()
     manage_playbooks: Mapped[bool] = _switch()
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     def fields(self) -> dict[str, str | bool]:
-        """The role and the seven switches, as audit events compare them."""
+        """The role and the eight switches, as audit events compare them."""
         return {"role": self.role, **{p.value: getattr(self, p.value) for p in Permission}}
