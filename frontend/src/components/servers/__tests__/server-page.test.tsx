@@ -18,15 +18,23 @@ vi.mock("@/lib/auth/navigate");
 vi.mock("@/hooks/use-refresh", () => ({ useRefresh: vi.fn() }));
 vi.mock("@/components/servers/performance/live-strip", () => ({ LiveStrip: () => <div>live strip</div> }));
 vi.mock("next/dynamic", () => ({
-  // The Performance tab gets a range; the Processes tab gets onDialogChange; the Logs tab gets only the server.
-  default: () =>
+  // The Performance tab gets a range; the Processes and Services tabs get onDialogChange, and are told apart by the
+  // module they load; the Logs tab gets only the server.
+  default: (load: () => unknown) =>
     function DynamicTab(p: {
       server: Server;
       range?: string;
       onRange?: (range: string) => void;
       onDialogChange?: (open: boolean) => void;
     }) {
-      if (p.onDialogChange !== undefined) return <div>processes tab {p.server.name}</div>;
+      if (p.onDialogChange !== undefined) {
+        const name = String(load).includes("services-tab") ? "services" : "processes";
+        return (
+          <div>
+            {name} tab {p.server.name}
+          </div>
+        );
+      }
       if (p.range === undefined || p.onRange === undefined) return <div>logs tab {p.server.name}</div>;
       const onRange = p.onRange;
       return (
@@ -753,6 +761,7 @@ describe("ServerPage", () => {
       "Overview",
       "Processes",
       "Performance",
+      "Services",
       "Containers (4)",
       "Logs",
       "Alerts",
@@ -782,6 +791,57 @@ describe("ServerPage", () => {
     expect(screen.queryByRole("tab", { name: "Processes" })).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByText(/processes tab/)).not.toBeInTheDocument();
+  });
+
+  it("offers the Services tab between Performance and Containers to someone who holds View processes", async () => {
+    mockApi({ ...PINNED, can_view_processes: true });
+    render(<ServerPage serverId="s-1" />);
+    const user = userEvent.setup();
+
+    await screen.findByRole("tab", { name: "Containers (4)" });
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Overview",
+      "Processes",
+      "Performance",
+      "Services",
+      "Containers (4)",
+      "Alerts",
+    ]);
+    expect(screen.queryByText(/services tab/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Services" }));
+    expect(replace).toHaveBeenLastCalledWith("/servers/s-1?tab=services", { scroll: false });
+  });
+
+  it("shows the Services tab on ?tab=services", async () => {
+    setTab("services");
+    mockApi({ ...PINNED, can_view_processes: true });
+    render(<ServerPage serverId="s-1" />);
+
+    const tab = await screen.findByRole("tab", { name: "Services" });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel")).toHaveTextContent("services tab db-01");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "server-tab-services");
+  });
+
+  it("shows Overview for ?tab=services, with no Services tab, without View processes", async () => {
+    setTab("services");
+    mockApi(PINNED);
+    render(<ServerPage serverId="s-1" />);
+
+    await screen.findByRole("tab", { name: "Containers (4)" });
+    expect(screen.queryByRole("tab", { name: "Services" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByText(/services tab/)).not.toBeInTheDocument();
+  });
+
+  it("shows a Windows server's Overview for ?tab=services, with no Services tab", async () => {
+    setTab("services");
+    mockApi({ ...DB, os: "windows", port: 3389, host_key_state: "none", can_view_processes: true });
+    render(<ServerPage serverId="s-1" />);
+
+    await screen.findByRole("heading", { name: "db-01", level: 2 });
+    expect(screen.queryByRole("tab", { name: "Services" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/services tab/)).not.toBeInTheDocument();
   });
 
   it("shows a Windows server's Overview for ?tab=processes, with no Processes tab", async () => {

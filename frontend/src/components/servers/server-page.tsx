@@ -47,11 +47,11 @@ type Choices = { groups: ServerGroup[]; tags: string[] };
 /** A Linux server's checks, containers and alerts, as read together. */
 type Facts = { checks: ChecksResponse; containers: Container[]; alerts: ServerAlert[] };
 
-type Tab = "overview" | "processes" | "performance" | "containers" | "logs" | "alerts";
+type Tab = "overview" | "processes" | "performance" | "services" | "containers" | "logs" | "alerts";
 
 /**
- * The tabs every Linux server has besides Overview; Processes is added for people who hold View processes on it, and
- * Logs for those who hold View logs.
+ * The tabs every Linux server has besides Overview; Processes and Services are added for people who hold View processes
+ * on it, and Logs for those who hold View logs.
  */
 const LINUX_TABS: readonly Tab[] = ["performance", "containers", "alerts"];
 
@@ -73,6 +73,12 @@ const ProcessesTab = dynamic(() => import("@/components/servers/processes/proces
   loading: () => <Skeleton className="h-64" />,
 });
 
+// The unit table loads only when the Services tab opens.
+const ServicesTab = dynamic(() => import("@/components/servers/services/services-tab"), {
+  ssr: false,
+  loading: () => <Skeleton className="h-64" />,
+});
+
 const TAB_CLASSES = {
   selected: "-mb-px border-b-2 border-primary px-3 py-2 text-sm font-semibold",
   other: "-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground",
@@ -88,7 +94,8 @@ const STATE_BADGES: Record<Exclude<HostKeyState, "none">, { label: string; varia
 
 /**
  * One server's page: its name and badges, the Overview tab and, for a Linux server, Processes (with View processes),
- * Performance, Containers, Logs (with View logs) and Alerts, with a banner above the tabs while alerts fire.
+ * Performance, Services (with View processes), Containers, Logs (with View logs) and Alerts, with a banner above the
+ * tabs while alerts fire.
  */
 export function ServerPage({ serverId }: { serverId: string }) {
   const router = useRouter();
@@ -233,7 +240,7 @@ export function ServerPage({ serverId }: { serverId: string }) {
   const tabs: readonly Tab[] = [
     ...LINUX_TABS,
     ...(server?.can_view_logs ? (["logs"] as const) : []),
-    ...(server?.can_view_processes ? (["processes"] as const) : []),
+    ...(server?.can_view_processes ? (["processes", "services"] as const) : []),
   ];
   const tab: Tab = (linux && tabs.find((name) => name === wanted)) || "overview";
   const accounts = server?.connection_settings.terminal_accounts ?? [];
@@ -402,6 +409,19 @@ export function ServerPage({ serverId }: { serverId: string }) {
                 >
                   Performance
                 </button>
+                {server.can_view_processes && (
+                  <button
+                    type="button"
+                    role="tab"
+                    id="server-tab-services"
+                    aria-selected={tab === "services"}
+                    aria-controls="server-tab-panel"
+                    className={tab === "services" ? TAB_CLASSES.selected : TAB_CLASSES.other}
+                    onClick={() => showTab("services")}
+                  >
+                    Services
+                  </button>
+                )}
                 <button
                   type="button"
                   role="tab"
@@ -456,6 +476,8 @@ export function ServerPage({ serverId }: { serverId: string }) {
               <ProcessesTab server={server} onDialogChange={setConnecting} />
             ) : tab === "performance" ? (
               <PerformanceTab server={server} range={range} onRange={showRange} />
+            ) : tab === "services" ? (
+              <ServicesTab server={server} onDialogChange={setConnecting} />
             ) : tab === "containers" ? (
               facts && (
                 <ContainersTab
