@@ -18,9 +18,15 @@ vi.mock("@/lib/auth/navigate");
 vi.mock("@/hooks/use-refresh", () => ({ useRefresh: vi.fn() }));
 vi.mock("@/components/servers/performance/live-strip", () => ({ LiveStrip: () => <div>live strip</div> }));
 vi.mock("next/dynamic", () => ({
-  // The Performance tab gets a range; the Logs tab gets only the server.
+  // The Performance tab gets a range; the Processes tab gets onDialogChange; the Logs tab gets only the server.
   default: () =>
-    function DynamicTab(p: { server: Server; range?: string; onRange?: (range: string) => void }) {
+    function DynamicTab(p: {
+      server: Server;
+      range?: string;
+      onRange?: (range: string) => void;
+      onDialogChange?: (open: boolean) => void;
+    }) {
+      if (p.onDialogChange !== undefined) return <div>processes tab {p.server.name}</div>;
       if (p.range === undefined || p.onRange === undefined) return <div>logs tab {p.server.name}</div>;
       const onRange = p.onRange;
       return (
@@ -60,6 +66,8 @@ const DB: Server = {
   host_key_offered: null,
   can_connect: true,
   can_view_logs: false,
+  can_view_processes: false,
+  can_manage_processes: false,
   metrics_interval_seconds: 5,
   monitoring: null,
   desktop_protocol: null,
@@ -732,6 +740,57 @@ describe("ServerPage", () => {
     render(<ServerPage serverId="s-1" />);
     await screen.findByRole("tab", { name: "Containers (4)" });
     expect(screen.queryByRole("link", { name: "Logs" })).not.toBeInTheDocument();
+  });
+
+  it("offers the Processes tab right after Overview to someone who holds View processes on the server", async () => {
+    mockApi({ ...PINNED, can_view_logs: true, can_view_processes: true });
+    render(<ServerPage serverId="s-1" />);
+    const user = userEvent.setup();
+
+    await screen.findByRole("tab", { name: "Containers (4)" });
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual([
+      "Overview",
+      "Processes",
+      "Performance",
+      "Containers (4)",
+      "Logs",
+      "Alerts",
+    ]);
+    expect(screen.queryByText(/processes tab/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Processes" }));
+    expect(replace).toHaveBeenLastCalledWith("/servers/s-1?tab=processes", { scroll: false });
+  });
+
+  it("shows the Processes tab on ?tab=processes", async () => {
+    setTab("processes");
+    mockApi({ ...PINNED, can_view_processes: true });
+    render(<ServerPage serverId="s-1" />);
+
+    const tab = await screen.findByRole("tab", { name: "Processes" });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel")).toHaveTextContent("processes tab db-01");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "server-tab-processes");
+  });
+
+  it("shows Overview for ?tab=processes, with no Processes tab, without View processes", async () => {
+    setTab("processes");
+    mockApi(PINNED);
+    render(<ServerPage serverId="s-1" />);
+
+    await screen.findByRole("tab", { name: "Containers (4)" });
+    expect(screen.queryByRole("tab", { name: "Processes" })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByText(/processes tab/)).not.toBeInTheDocument();
+  });
+
+  it("shows a Windows server's Overview for ?tab=processes, with no Processes tab", async () => {
+    setTab("processes");
+    mockApi({ ...DB, os: "windows", port: 3389, host_key_state: "none", can_view_processes: true });
+    render(<ServerPage serverId="s-1" />);
+
+    await screen.findByRole("heading", { name: "db-01", level: 2 });
+    expect(screen.queryByRole("tab", { name: "Processes" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/processes tab/)).not.toBeInTheDocument();
   });
 
   it("shows a Windows server's Overview for ?tab=performance, with no Performance tab", async () => {

@@ -1,10 +1,11 @@
-"""python -m app.logs.worker: serve says the hub is alive, stops every source when told to, and ends with a Valkey
-error, so the process exits 1. The healthcheck follows the heartbeat's age."""
+"""python -m app.logs.worker: serve says the hub is alive, runs the process hub beside it, stops every source when told
+to, and ends with a Valkey error, so the process exits 1. The healthcheck follows the heartbeat's age."""
 
 import asyncio
 import os
 import time
 from contextlib import suppress
+from uuid import uuid4
 
 import pytest
 from valkey.asyncio import from_url
@@ -14,7 +15,10 @@ import app.logs.worker.__main__ as main_module
 from app.logs.protocol import WORKER, Alive
 from app.logs.sources import source_key
 from app.logs.worker.health import healthy
-from collector_helpers import eventually
+from app.processes.protocol import REQUESTS as PROCESS_REQUESTS
+from app.processes.protocol import TO_VIEWER, Table, WatchRequest, viewer_channel
+from app.processes.protocol import encode as encode_process
+from collector_helpers import eventually, pinned_server
 from logs_helpers import log_file
 from test_log_hub import Viewer, file_server, listened, valkey  # noqa: F401 (valkey is a fixture)
 from test_log_running import source_of
@@ -68,6 +72,37 @@ async def test_serve_stops_every_source_on_stop(clean_auth, worker_sessions, fak
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+
+async def test_serve_runs_the_process_hub_too(clean_auth, worker_sessions, fake_server, valkey):
+    server = await pinned_server(fake_server, "main-processes")
+    socket_id = uuid4().hex
+    pubsub = valkey.pubsub()
+    await pubsub.subscribe(viewer_channel(socket_id))
+    stop = asyncio.Event()
+    task = asyncio.create_task(main_module.serve(stop))
+    try:
+        await eventually(lambda: subscribed(valkey, PROCESS_REQUESTS), timeout=5)
+        request = WatchRequest(type="watch", socket_id=socket_id, request_id=uuid4().hex, server_id=server.id)
+        await valkey.publish(PROCESS_REQUESTS, encode_process(request))
+        async with asyncio.timeout(15):
+            while (message := await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)) is None:
+                pass
+        answer = TO_VIEWER.validate_json(message["data"])
+        assert isinstance(answer, Table)
+        assert answer.request_id == request.request_id
+        assert any(row["pid"] == 1 for row in answer.processes)
+        await stopped(task, stop)
+        await eventually(lambda: asyncio.to_thread(lambda: fake_server.loops() == 0), timeout=5)
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        await pubsub.aclose()
+
+
+async def subscribed(valkey, channel: str) -> bool:
+    return dict(await valkey.pubsub_numsub(channel)).get(channel.encode(), 0) > 0
 
 
 async def test_a_valkey_failure_ends_serve_with_the_error(clean_auth, worker_sessions, monkeypatch):

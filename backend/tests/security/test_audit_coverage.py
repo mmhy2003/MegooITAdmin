@@ -49,6 +49,17 @@ def test_the_desktop_account_and_drive_routes_declare_their_events():
     assert declared[("PUT", "/api/remote-sessions/{session_id}/drive/content")] == {"drive.uploaded"}
 
 
+def test_the_protected_process_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    names = "/api/server-groups/{group_id}/protected-processes"
+    assert declared[("POST", names)] == {"protected_processes.name_added"}
+    assert declared[("DELETE", f"{names}/{{name_id}}")] == {"protected_processes.name_removed"}
+
+
 def sample_app() -> FastAPI:
     app = FastAPI()
 

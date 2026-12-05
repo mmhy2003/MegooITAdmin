@@ -53,6 +53,18 @@ REFUSED = [
     ["renice", "99", "1234"],
     ["renice", "-21", "1234"],
     ["renice", "5", "1"],
+    ["kill", "TERM", "1234"],
+    ["renice", "5", "1234"],
+    ["signal", "INT", "1234", "1"],
+    ["signal", "TERM", "1", "5"],
+    ["signal", "TERM", "12"],
+    ["signal", "TERM", "12", "x"],
+    ["signal", "TERM", "12", "1", "2"],
+    ["priority", "99", "1234", "1"],
+    ["priority", "5", "1", "1"],
+    ["files", "1;id"],
+    ["files"],
+    ["ports", "x"],
     ["version", "extra"],
     ["sh"],
     [],
@@ -68,7 +80,7 @@ def test_sudo_refuses_anything_but_megoo_ctl(fake_server):
 
     version = fake_server.ctl("version")
     assert version.returncode == 0, version.stderr
-    assert version.stdout == "megoo-ctl 1\n"
+    assert version.stdout == "megoo-ctl 2\n"
 
 
 def test_megoo_is_in_the_log_groups_and_not_in_docker(fake_server):
@@ -98,27 +110,87 @@ def test_a_refused_call_reaches_no_tool(fake_server, args):
     assert fake_server.tool_log() == []
 
 
-def test_kill_and_renice_act_on_a_real_process(fake_server):
+def start_sleeper(fake_server) -> str:
+    """Starts a process of megoo's that outlives the exec, and returns its PID."""
     started = fake_server.exec("sh", "-c", "setsid sleep 300 > /dev/null 2>&1 < /dev/null & echo $!")
     assert started.returncode == 0, started.stderr
-    pid = started.stdout.strip()
+    return started.stdout.strip()
 
-    def ps(field: str) -> str:
-        return fake_server.exec("ps", "-o", f"{field}=", "-p", pid).stdout.strip()
 
+def start_of(fake_server, pid: str) -> str:
+    """Field 22 of /proc/<pid>/stat: the start time in clock ticks since boot."""
+    result = fake_server.exec("awk", '{sub(/^.*\\) /,""); print $20}', f"/proc/{pid}/stat")
+    assert result.returncode == 0, result.stderr
+    return result.stdout.strip()
+
+
+def ps(fake_server, pid: str, field: str) -> str:
+    return fake_server.exec("ps", "-o", f"{field}=", "-p", pid).stdout.strip()
+
+
+def test_signal_and_priority_act_on_a_real_process(fake_server):
+    pid = start_sleeper(fake_server)
     try:
-        assert fake_server.ctl("renice", "5", pid).returncode == 0
-        assert ps("ni") == "5"
+        start = start_of(fake_server, pid)
 
-        assert fake_server.ctl("kill", "STOP", pid).returncode == 0
-        assert ps("stat").startswith("T")
-        assert fake_server.ctl("kill", "CONT", pid).returncode == 0
-        assert not ps("stat").startswith("T")
+        assert fake_server.ctl("priority", "5", pid, start).returncode == 0
+        assert ps(fake_server, pid, "ni") == "5"
 
-        assert fake_server.ctl("kill", "TERM", pid).returncode == 0
+        assert fake_server.ctl("signal", "STOP", pid, start).returncode == 0
+        assert ps(fake_server, pid, "stat").startswith("T")
+        assert fake_server.ctl("signal", "CONT", pid, start).returncode == 0
+        assert not ps(fake_server, pid, "stat").startswith("T")
+
+        assert fake_server.ctl("signal", "TERM", pid, start).returncode == 0
         deadline = time.monotonic() + 5
-        while (stat := ps("stat")) and not stat.startswith("Z") and time.monotonic() < deadline:
+        while (stat := ps(fake_server, pid, "stat")) and not stat.startswith("Z") and time.monotonic() < deadline:
             time.sleep(0.1)
         assert stat == "" or stat.startswith("Z"), stat
     finally:
         fake_server.exec("kill", "-KILL", pid)
+
+
+def test_a_wrong_start_time_exits_3_and_leaves_the_process_alone(fake_server):
+    pid = start_sleeper(fake_server)
+    try:
+        wrong = str(int(start_of(fake_server, pid)) + 1)
+
+        stopped = fake_server.ctl("signal", "STOP", pid, wrong)
+        reniced = fake_server.ctl("priority", "5", pid, wrong)
+
+        assert stopped.returncode == 3, stopped.stdout + stopped.stderr
+        assert stopped.stderr == f"megoo-ctl: process {pid} is gone or changed\n"
+        assert reniced.returncode == 3, reniced.stdout + reniced.stderr
+        assert reniced.stderr == f"megoo-ctl: process {pid} is gone or changed\n"
+        assert ps(fake_server, pid, "stat").startswith("S")
+        assert ps(fake_server, pid, "ni") == "0"
+    finally:
+        fake_server.exec("kill", "-KILL", pid)
+
+
+def test_a_gone_process_exits_3(fake_server):
+    # The shell prints its own PID and start time, then exits, and docker exec's parent collects it.
+    gone = fake_server.exec("sh", "-c", 'echo $$; awk \'{sub(/^.*\\) /,""); print $20}\' /proc/$$/stat')
+    assert gone.returncode == 0, gone.stderr
+    pid, start = gone.stdout.split()
+
+    for args in (["signal", "TERM", pid, start], ["priority", "5", pid, start], ["files", pid]):
+        result = fake_server.ctl(*args)
+        assert result.returncode == 3, (args, result.stdout + result.stderr)
+
+
+def test_files_counts_the_open_files_of_any_process(fake_server):
+    result = fake_server.ctl("files", "1")
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip().isdigit()
+    assert int(result.stdout) > 0
+
+
+def test_ports_lists_the_listening_sockets_with_their_owner(fake_server):
+    result = fake_server.ctl("ports")
+
+    assert result.returncode == 0, result.stderr
+    lines = [line for line in result.stdout.splitlines() if ":22 " in line]
+    assert lines, result.stdout
+    assert any('users:(("sshd",pid=1,' in line for line in lines), result.stdout

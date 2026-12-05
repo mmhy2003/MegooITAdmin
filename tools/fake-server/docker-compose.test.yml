@@ -7,6 +7,9 @@ services:
       context: ../fake-server
       additional_contexts:
         setup: ../../backend/app/ssh
+    # The host's cgroup namespace: its processes then show their container's cgroup path
+    # (/system.slice/docker-<id>.scope) instead of "/", as on a real server, for the process feed's labels.
+    cgroup: host
     ports:
       - "127.0.0.1:${SSH_PORT}:22"
     healthcheck:

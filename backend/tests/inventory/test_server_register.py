@@ -35,6 +35,8 @@ SERVER_KEYS = {
     "can_manage",
     "can_connect",
     "can_view_logs",
+    "can_view_processes",
+    "can_manage_processes",
     "can_connect_desktop",
     "desktop_protocol",
     "desktop_account_count",
@@ -301,6 +303,8 @@ async def test_the_tasks_sentence(api, clock):
                     "can_manage": can_manage,
                     "can_connect": can_manage,
                     "can_view_logs": can_manage,
+                    "can_view_processes": can_manage,
+                    "can_manage_processes": can_manage,
                 }
 
         missing = await owner.get(f"/api/servers/{uuid4()}")

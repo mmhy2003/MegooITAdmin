@@ -138,6 +138,9 @@ def _out(
         can_manage=access.manages(server.server_group_id),
         can_connect=server.os == "linux" and access.allows(Permission.CONNECT_SSH, server.server_group_id),
         can_view_logs=server.os == "linux" and access.allows(Permission.VIEW_LOGS, server.server_group_id),
+        can_view_processes=server.os == "linux" and access.allows(Permission.VIEW_PROCESSES, server.server_group_id),
+        can_manage_processes=server.os == "linux"
+        and access.allows(Permission.MANAGE_PROCESSES, server.server_group_id),
         desktop_protocol=protocol,
         desktop_account_count=account_count,
         can_connect_desktop=protocol is not None and access.allows(Permission.CONNECT_RDP, server.server_group_id),

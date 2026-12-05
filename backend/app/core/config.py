@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     log_stream_max_lines_per_second: int = Field(default=2000, ge=1)
     # A log stream whose viewer did nothing in the log view for this long ends (the backend's socket).
     log_stream_idle_minutes: int = Field(default=30, ge=1)
+    # A process view whose viewer did nothing for this long stops (the backend's socket).
+    process_view_idle_minutes: int = Field(default=30, ge=1)
     # The most terminal data a session records, in MiB; the session ends when it passes it.
     recording_max_mb: int = Field(default=256, ge=1)
     # The largest upload or download of the Files panel, in MiB.

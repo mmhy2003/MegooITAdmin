@@ -1,10 +1,11 @@
 "use client";
 
-import { FileText, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { FileText, Lock, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AllowlistDialog } from "@/components/settings/allowlist-dialog";
 import { DeleteGroupDialog } from "@/components/settings/delete-group-dialog";
 import { GroupDialog } from "@/components/settings/group-dialog";
+import { ProtectedNamesDialog } from "@/components/settings/protected-names-dialog";
 import { SessionPolicyDialog } from "@/components/settings/session-policy-dialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -41,6 +42,7 @@ export function GroupsPage() {
   const [editing, setEditing] = useState<ServerGroup | null | undefined>(undefined);
   const [deleting, setDeleting] = useState<ServerGroup | null>(null);
   const [patterns, setPatterns] = useState<ServerGroup | null>(null);
+  const [protectedNames, setProtectedNames] = useState<ServerGroup | null>(null);
   const [policy, setPolicy] = useState<ServerGroup | null>(null);
 
   const reload = useCallback(
@@ -138,6 +140,14 @@ export function GroupsPage() {
                         <Button
                           variant="ghost"
                           size="icon"
+                          aria-label={`Protected processes of ${group.name}`}
+                          onClick={() => setProtectedNames(group)}
+                        >
+                          <Lock aria-hidden />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
                           aria-label={`Edit ${group.name}`}
                           onClick={() => setEditing(group)}
                         >
@@ -170,6 +180,11 @@ export function GroupsPage() {
         group={patterns}
         open={patterns !== null}
         onOpenChange={(open) => !open && setPatterns(null)}
+      />
+      <ProtectedNamesDialog
+        group={protectedNames}
+        open={protectedNames !== null}
+        onOpenChange={(open) => !open && setProtectedNames(null)}
       />
       <SessionPolicyDialog
         group={policy}

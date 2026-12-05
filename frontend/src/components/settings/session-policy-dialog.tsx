@@ -125,9 +125,19 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
       </DialogHeader>
       <form onSubmit={submit} noValidate className="grid gap-4">
         {error && <Alert variant="destructive">{error}</Alert>}
-        <div className="flex items-center gap-2">
-          <Switch id="policy-reason" checked={requireReason} onCheckedChange={setRequireReason} />
-          <Label htmlFor="policy-reason">Require a reason</Label>
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <Switch
+              id="policy-reason"
+              aria-describedby="policy-reason-hint"
+              checked={requireReason}
+              onCheckedChange={setRequireReason}
+            />
+            <Label htmlFor="policy-reason">Require a reason</Label>
+          </div>
+          <p id="policy-reason-hint" className="text-sm text-muted-foreground">
+            Also asked before End, Kill and STOP of a process.
+          </p>
         </div>
         <div className="space-y-1">
           <div className="flex items-center gap-2">

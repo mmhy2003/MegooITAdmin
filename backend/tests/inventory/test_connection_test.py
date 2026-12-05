@@ -92,7 +92,7 @@ async def test_the_wrong_accounts_fail(api, clock, fake_server, username, reason
 
 
 async def test_an_older_megoo_ctl_fails_the_checker(api, clock, fake_server, monkeypatch):
-    monkeypatch.setattr("app.inventory.connection.ctl_version", lambda: 2)
+    monkeypatch.setattr("app.inventory.connection.ctl_version", lambda: 3)
     response = await connection_test_as(api, clock, fake_server, "megoo")
 
     assert response.status_code == 200, response.text

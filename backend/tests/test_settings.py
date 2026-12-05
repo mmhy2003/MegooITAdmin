@@ -137,6 +137,17 @@ def test_the_cap_must_be_positive(monkeypatch):
         Settings(database_url=URL)
 
 
+def test_the_process_view_idle_setting_has_its_default(monkeypatch):
+    monkeypatch.delenv("PROCESS_VIEW_IDLE_MINUTES", raising=False)
+    assert Settings(database_url=URL).process_view_idle_minutes == 30
+
+
+def test_the_process_view_idle_setting_must_be_positive(monkeypatch):
+    monkeypatch.setenv("PROCESS_VIEW_IDLE_MINUTES", "0")
+    with pytest.raises(ValidationError):
+        Settings(database_url=URL)
+
+
 def test_the_recording_settings_have_their_defaults(monkeypatch):
     monkeypatch.delenv("RECORDING_MAX_MB", raising=False)
     monkeypatch.delenv("RECORDING_SWEEPER", raising=False)

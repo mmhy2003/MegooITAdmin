@@ -53,6 +53,8 @@ function server(id: string, name: string, g: ServerGroup, extra: Partial<Server>
     host_key_offered: null,
     can_connect: true,
     can_view_logs: false,
+    can_view_processes: false,
+    can_manage_processes: false,
     metrics_interval_seconds: 5,
     monitoring: null,
     desktop_protocol: null,
