@@ -9,7 +9,8 @@ looked up and started without a pause in between, so two requests for one new fe
 count_every seconds the hub asks Valkey how many subscribers each feed's channel has; a feed without one for
 close_after seconds stops. Every recheck_every seconds a feed whose server is gone ends, and the others take fresh
 names and containers. The feeds share the logs hub's connections (Links), and the logs hub says the worker is alive
-with the run id both answer with. A details request goes to Details, which answers it in a task of its own."""
+with the run id both answer with. A details request goes to Details, and a listing or log-line request to the Lister,
+each of which answers it in a task of its own."""
 
 import asyncio
 import logging
@@ -31,8 +32,10 @@ from app.processes.protocol import (
     REQUEST,
     REQUESTS,
     DetailsRequest,
+    ListingRequest,
     Refused,
     Table,
+    UnitLinesRequest,
     WatchRequest,
     encode,
     feed_channel,
@@ -40,6 +43,7 @@ from app.processes.protocol import (
 )
 from app.processes.worker.details import Details
 from app.processes.worker.feed import RunningFeed
+from app.processes.worker.lister import Lister, refusal_of
 
 logger = logging.getLogger(__name__)
 READY_TIMEOUT = 10.0  # seconds a watch request waits for a new feed's first table
@@ -62,6 +66,7 @@ class ProcessHub:
         run_id: str,
         timings: Timings = Timings(),
         details: Details | None = None,
+        lister: Lister | None = None,
     ):
         self.run_id = run_id
         self.running: dict[UUID, RunningFeed] = {}
@@ -70,6 +75,7 @@ class ProcessHub:
         self._links = links
         self._timings = timings
         self._details = details or Details(self.running.get, valkey, links)
+        self._lister = lister or Lister(sessions, valkey, links)
         self._answering: set[asyncio.Task[Table | Refused]] = set()
 
     async def run(self) -> None:
@@ -86,10 +92,11 @@ class ProcessHub:
         return answer
 
     async def stop(self) -> None:
-        """Cancels the requests and details still waiting, stops every running feed and waits until their channels have
-        closed."""
+        """Cancels the requests, details and listings still waiting, stops every running feed and waits until their
+        channels have closed."""
         await self._cancel_answers()
         await self._details.stop()
+        await self._lister.stop()
         stopping = list(self.running.values())
         self.running.clear()
         await asyncio.gather(*(feed.stop() for feed in stopping))
@@ -103,7 +110,7 @@ class ProcessHub:
     async def _open(self, request: WatchRequest) -> Table | Refused:
         async with self._sessions() as session:
             server = await session.get(Server, request.server_id)
-            reason = _refusal(server)
+            reason = refusal_of(server)
             if reason is not None:
                 return Refused(type="refused", request_id=request.request_id, reason=reason)
             assert server is not None
@@ -149,6 +156,8 @@ class ProcessHub:
                         task.add_done_callback(self._answered)
                     case DetailsRequest():
                         self._details.submit(request)
+                    case ListingRequest() | UnitLinesRequest():
+                        self._lister.submit(request)
         finally:
             await self._cancel_answers()
             await pubsub.aclose()
@@ -200,19 +209,6 @@ class ProcessHub:
             elif self.running.get(feed.server_id) is feed:
                 del self.running[feed.server_id]
                 await feed.end("not_found")
-
-
-def _refusal(server: Server | None) -> str | None:
-    """Why the server's feed may not run, or None when it may."""
-    if server is None:
-        return "not_found"
-    if server.os != "linux":
-        return "not_an_ssh_server"
-    if server.host_key is None:
-        return "host_key_not_pinned"
-    if server.host_key_changed_at is not None:
-        return "host_key_changed"
-    return None
 
 
 async def _containers_of(session: AsyncSession, server_ids: Iterable[UUID]) -> dict[UUID, dict[str, str]]:
