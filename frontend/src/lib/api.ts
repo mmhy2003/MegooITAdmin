@@ -5,6 +5,8 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly detail: string,
+    /** The refusal's whole JSON body, such as the protected `member` of a 409, or `{}` when it was not an object. */
+    readonly body: Record<string, unknown> = {},
   ) {
     super(`${status} ${detail}`);
     this.name = "ApiError";
@@ -51,5 +53,6 @@ export async function apiFetch<T>(
   if (response.status === 401 && detail === "not_signed_in" && !SIGN_IN_PAGES.includes(pathname)) {
     goTo("/login?next=" + encodeURIComponent(pathname + search));
   }
-  throw new ApiError(response.status, detail);
+  const fields = json !== null && typeof json === "object" && !Array.isArray(json) ? json : {};
+  throw new ApiError(response.status, detail, fields as Record<string, unknown>);
 }

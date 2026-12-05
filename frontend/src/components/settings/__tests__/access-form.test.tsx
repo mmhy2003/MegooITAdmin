@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { AccessForm } from "@/components/settings/access-form";
-import { type AccessValue, PERMISSION_LABELS, PERMISSIONS, type ServerGroup } from "@/lib/access";
+import { type AccessValue, PERMISSION_LABELS, PERMISSIONS, type ServerGroup, switchesFor } from "@/lib/access";
 import { DEFAULT_POLICY } from "@/lib/terminal/policy";
 
 const GROUPS: ServerGroup[] = [
@@ -43,7 +43,7 @@ async function chooseRole(group: string, role: "No access" | "Admin" | "Operator
 }
 
 describe("AccessForm", () => {
-  it("choosing Admin ticks all seven switches", async () => {
+  it("choosing Admin ticks all eight switches", async () => {
     const onChange = vi.fn();
     render(<Controlled onChange={onChange} />);
 
@@ -70,8 +70,26 @@ describe("AccessForm", () => {
     }
     expect(box("manage_processes", "production")).not.toBeChecked();
     expect(box("manage_processes", "production")).toBeEnabled();
+    expect(box("manage_services", "production")).not.toBeChecked();
+    expect(box("manage_services", "production")).toBeEnabled();
     expect(box("manage_playbooks", "production")).not.toBeChecked();
     expect(box("manage_playbooks", "production")).toBeDisabled();
+  });
+
+  it("shows Manage services and containers, which an Operator may tick by hand", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<Controlled onChange={onChange} />);
+    await chooseRole("staging", "Operator");
+
+    const services = screen.getByRole("checkbox", { name: "Manage services and containers in staging" });
+    await user.click(services);
+
+    expect(services).toBeChecked();
+    expect(onChange).toHaveBeenLastCalledWith({
+      platform_role: null,
+      grants: [{ group_id: "g-staging", role: "operator", ...switchesFor("operator"), manage_services: true }],
+    });
   });
 
   it("No access clears and disables the row", async () => {

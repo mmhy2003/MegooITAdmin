@@ -26,6 +26,17 @@ describe("PERMISSION_LABELS", () => {
     expect(PERMISSION_LABELS.connect_rdp).toBe("Connect desktop");
     expect(PERMISSION_LABELS.connect_ssh).toBe("Connect SSH");
   });
+
+  it("calls the eighth switch Manage services and containers", () => {
+    expect(PERMISSION_LABELS.manage_services).toBe("Manage services and containers");
+  });
+});
+
+describe("PERMISSIONS", () => {
+  it("has eight switches, Manage services and containers after Manage processes", () => {
+    expect(PERMISSIONS).toHaveLength(8);
+    expect(PERMISSIONS.indexOf("manage_services")).toBe(PERMISSIONS.indexOf("manage_processes") + 1);
+  });
 });
 
 describe("switchesFor", () => {
@@ -33,13 +44,14 @@ describe("switchesFor", () => {
     expect(switchesFor("admin")).toEqual(Object.fromEntries(PERMISSIONS.map((p) => [p, true])));
   });
 
-  it("ticks all but managing processes and playbooks for an Operator", () => {
+  it("ticks all but managing processes, services and playbooks for an Operator", () => {
     expect(switchesFor("operator")).toEqual({
       connect_ssh: true,
       connect_rdp: true,
       view_logs: true,
       view_processes: true,
       manage_processes: false,
+      manage_services: false,
       run_playbooks: true,
       manage_playbooks: false,
     });
@@ -50,6 +62,7 @@ describe("canHold", () => {
   it("lets an Operator hold everything but managing playbooks", () => {
     expect(canHold("operator", "manage_playbooks")).toBe(false);
     expect(canHold("operator", "manage_processes")).toBe(true);
+    expect(canHold("operator", "manage_services")).toBe(true);
     for (const p of PERMISSIONS) expect(canHold("admin", p)).toBe(true);
   });
 });
