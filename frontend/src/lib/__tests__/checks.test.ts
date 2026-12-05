@@ -15,6 +15,7 @@ import {
   STATE_TEXTS,
   TONE_CLASSES,
 } from "@/lib/checks";
+import type { LiveRow } from "@/lib/containers/live";
 
 const NOW = new Date("2026-11-26T12:00:00Z");
 const DAY = 86_400_000;
@@ -89,6 +90,27 @@ describe("groupContainers", () => {
 
   it("returns no group for no containers", () => {
     expect(groupContainers([])).toEqual([]);
+  });
+
+  it("groups live rows too, keeping their type, with no project last", () => {
+    const row = (name: string, project: string | null): LiveRow => ({
+      container_id: `id-${name}`,
+      name,
+      image: "nginx:1.27",
+      compose_project: project,
+      compose_service: null,
+      state: "running",
+      status: "Up 2 hours",
+      cpu: 12.5,
+      memory_bytes: 1_024,
+    });
+    const groups = groupContainers([row("b-adhoc", null), row("shop-web-1", "shop"), row("a-adhoc", null)]);
+    expect(groups.map((group) => group.project)).toEqual(["shop", null]);
+    const rows: LiveRow[] = groups[1].containers;
+    expect(rows.map((item) => [item.name, item.cpu])).toEqual([
+      ["a-adhoc", 12.5],
+      ["b-adhoc", 12.5],
+    ]);
   });
 });
 
