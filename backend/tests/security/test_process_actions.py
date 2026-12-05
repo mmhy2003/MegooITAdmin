@@ -5,7 +5,7 @@ the audit log."""
 import pytest
 from auth_helpers import add_grant, audit_rows, events, make_group, signed_in
 from collector_helpers import pinned_server
-from test_process_actions_api import acting, alive, kill, ps, route, start_of, start_process
+from processes_helpers import acting, alive, kill, ps, route, start_of, start_process
 
 from app.core.db import SessionLocal
 from app.processes.models import ProtectedProcessName
