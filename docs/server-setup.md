@@ -285,6 +285,20 @@ While someone has a server's Processes tab open, the worker also reads its proce
   still works, without open ports and open files.
 - A server without `ps` has no feed: it ends at once with "not_available".
 
+### Before an action
+
+Before an action on a process (End, Kill, HUP, STOP, CONT or Change priority), the backend reads the process as the
+server's account. It runs `sh -s <pid>` with a read-only script on stdin. The script prints `/proc/<pid>/stat` and
+the process's account, then the account of each ancestor: its parent, that parent's parent, and so on. It reads at
+most 64 of them and stops at PID 1. It needs no privilege, writes nothing and never reads a command line or an
+environment.
+
+The action is refused when the process is gone, when its start time differs from the one the person's table showed,
+or when it is protected. A process is protected when it is PID 1, a kernel thread or `sshd`, or when it or any of its
+ancestors runs as the server's account. That last rule covers what a platform session runs through
+`sudo megoo-ctl`, such as a live container log. The group's protected names are protected too. Only then does the
+backend call `megoo-ctl signal` or `priority`, which checks the start time again as root.
+
 ## Run it again
 
 Run the script again, with the same `--from` and `--key`:

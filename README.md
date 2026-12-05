@@ -308,5 +308,7 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   priority changed (`processes.priority_changed`) with the PID, the name and the user, and every change to a group's
   protected names (`protected_processes.name_added`, `protected_processes.name_removed`). Command lines are never
   written to the audit log.
+- Protected processes refuse every action: PID 1, kernel threads, `sshd`, the platform account's own processes and
+  what its sessions run as root, such as a live container log, and the names a group adds.
 - Run one `logs` service: a second one would open every source twice. See
   [What the logs worker runs](docs/server-setup.md#what-the-logs-worker-runs).

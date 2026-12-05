@@ -58,7 +58,8 @@ Run these before any merge:
 - **Stack** (`backend/`): `megoocolab-runner services run stack -- uv run pytest -m stack`. It starts the whole
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
-  auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, socket-coverage and remote-access suites. The secret-leak and approval-bypass
+  auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
+  socket-coverage and remote-access suites. The secret-leak and approval-bypass
   suites join it with Phases 3 and 4. The remote-access suite covers the terminal (`WS /api/ws/terminal`), the
   Owner's watch socket (`WS /api/ws/terminal/watch`) and the recordings: encrypted pieces in
   `session_recording_chunks`, replayed only by Owners and Auditors. It also covers the Files panel's routes
