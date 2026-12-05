@@ -1,11 +1,12 @@
-"""The safety of a process action on the fake server: a PID that now names another process is refused (PRD 16.1), a
-protected process is refused before megoo-ctl runs, Manage processes guards both routes, and no command line reaches
-the audit log."""
+"""The safety of a process action on the fake server: a process replaced under the same PID is refused (PRD 16.1), a
+protected process, what a platform session runs as root among them, is refused before megoo-ctl runs, Manage
+processes guards both routes, and no command line reaches the audit log."""
 
 import pytest
 from auth_helpers import add_grant, audit_rows, events, make_group, signed_in
 from collector_helpers import pinned_server
-from processes_helpers import acting, alive, kill, ps, route, start_of, start_process
+from processes_helpers import (acting, alive, end_session, kill, platform_session, ps, replaced, route, start_of,
+                               start_process)
 
 from app.core.db import SessionLocal
 from app.processes.models import ProtectedProcessName
@@ -29,27 +30,41 @@ def ctl_calls(monkeypatch):
     return calls
 
 
-async def test_a_pid_with_another_processes_start_time_is_refused(api, clock, fake_server, ctl_calls):
-    # An unprivileged container cannot make a PID repeat, so B's start time stands for the process that held A's PID.
+async def test_a_process_replaced_under_the_same_pid_is_refused(api, clock, fake_server, ctl_calls):
     async with acting(fake_server, "act-reuse", api, clock) as (server, _, http):
-        a, b = start_process(fake_server), start_process(fake_server)
+        pid, start_a, _ = replaced(fake_server)
         try:
-            start_a, start_b = start_of(fake_server, a), start_of(fake_server, b)
-            assert start_a != start_b
-
-            response = await http.post(route(server.id, a, "signal"), json={"start": start_b, "signal": "KILL"})
+            response = await http.post(route(server.id, pid, "signal"), json={"start": start_a, "signal": "KILL"})
 
             assert (response.status_code, response.json()) == (409, {"detail": "pid_reused"})
-            assert alive(fake_server, a) and alive(fake_server, b)
+            assert alive(fake_server, pid)
             assert ctl_calls == []
             (failure,) = await events("processes.signal_sent")
             assert failure.result == "failure"
             assert failure.result_detail == {
-                "pid": a, "start": start_b, "name": "sleep", "user": "root", "signal": "KILL", "result": "pid_reused"
+                "pid": pid, "start": start_a, "name": "perl", "user": "root", "signal": "KILL", "result": "pid_reused"
             }
         finally:
-            kill(fake_server, a)
-            kill(fake_server, b)
+            kill(fake_server, pid)
+
+
+async def test_a_root_process_inside_a_platform_session_is_protected(api, clock, fake_server, ctl_calls):
+    async with acting(fake_server, "act-session", api, clock) as (server, _, http):
+        shell, root = platform_session(fake_server)
+        try:
+            for pid in root:
+                start = start_of(fake_server, pid)
+                for what, extra in (("signal", {"signal": "KILL"}), ("priority", {"priority": 10})):
+                    response = await http.post(route(server.id, pid, what), json={"start": start, **extra})
+                    assert (response.status_code, response.json()) == (409, {"detail": "protected"}), (pid, what)
+
+            assert all(alive(fake_server, pid) for pid in root)
+            assert ctl_calls == []
+            failures = await events("processes.signal_sent") + await events("processes.priority_changed")
+            assert [(e.result, e.result_detail["protection"]) for e in failures] == [("failure", "platform")] * (
+                2 * len(root))
+        finally:
+            end_session(fake_server, shell, root)
 
 
 async def test_pid_1_is_protected(api, clock, fake_server, ctl_calls):
