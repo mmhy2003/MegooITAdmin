@@ -81,6 +81,8 @@ beforeEach(() => {
   installFakeWebSocket();
   restore = mockElementSize();
   vi.mocked(apiFetch).mockReset();
+  // The tab reads the group's protected names once.
+  vi.mocked(apiFetch).mockResolvedValue({ can_manage: false, names: [] });
   vi.mocked(useRouter).mockReturnValue({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() } as unknown as ReturnType<
     typeof useRouter
   >);

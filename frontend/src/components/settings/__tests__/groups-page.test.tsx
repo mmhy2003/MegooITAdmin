@@ -238,6 +238,24 @@ describe("GroupsPage", () => {
     expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-staging/log-allowlist");
   });
 
+  it("opens the protected process names of a group from its Lock button", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === "/server-groups/g-staging/protected-processes") return { can_manage: true, names: [] };
+      if (path === "/server-groups") return [PRODUCTION, STAGING];
+      if (path === "/users") return USERS;
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<GroupsPage />);
+    const user = userEvent.setup();
+
+    const production = within(await screen.findByRole("row", { name: /production/ }));
+    expect(production.getByRole("button", { name: "Protected processes of production" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Protected processes of staging" }));
+
+    expect(screen.getByRole("heading", { name: "Protected names of staging" })).toBeInTheDocument();
+    expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-staging/protected-processes");
+  });
+
   it("names the people who hold a role in a group before deleting it", async () => {
     mockApi();
     render(<GroupsPage />);

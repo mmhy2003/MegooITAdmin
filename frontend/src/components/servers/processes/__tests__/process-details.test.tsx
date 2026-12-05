@@ -6,6 +6,7 @@ import { mockElementSize } from "@/__tests__/helpers/element-size";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { server } from "@/components/dashboard/__tests__/fixtures";
 import { ProcessesTab } from "@/components/servers/processes/processes-tab";
+import { apiFetch } from "@/lib/api";
 import { PROTECTION_TEXT } from "@/lib/processes/format";
 import type { ProcessRow, ServerMessage } from "@/lib/processes/socket";
 
@@ -101,6 +102,9 @@ beforeEach(() => {
   vi.stubGlobal("cancelAnimationFrame", () => {});
   installFakeWebSocket();
   restore = mockElementSize();
+  // The tab reads the group's protected names once.
+  vi.mocked(apiFetch).mockReset();
+  vi.mocked(apiFetch).mockResolvedValue({ can_manage: false, names: [] });
   vi.mocked(useRouter).mockReturnValue({ push: vi.fn(), replace: vi.fn(), refresh: vi.fn() } as unknown as ReturnType<
     typeof useRouter
   >);

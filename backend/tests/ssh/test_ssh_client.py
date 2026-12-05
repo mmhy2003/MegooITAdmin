@@ -24,6 +24,7 @@ from app.ssh.client import (
 )
 from app.ssh.hostkeys import openssh_line
 from app.ssh.keys import KeyFileError
+from app.ssh.setup import ctl_version
 
 
 SUDO_LIST = """Matching Defaults entries for megoo on fake:
@@ -151,10 +152,10 @@ def test_sudo_commands_of_a_header_alone_is_empty():
 @pytest.mark.parametrize(
     ("user", "expected"),
     [
-        ("megoo", Setup(version=1, limited=True)),
-        ("megoo-nologs", Setup(version=1, limited=True)),
+        ("megoo", Setup(version=ctl_version(), limited=True)),
+        ("megoo-nologs", Setup(version=ctl_version(), limited=True)),
         ("megoo-nosudo", Setup(version=None, limited=None)),
-        ("megoo-wide", Setup(version=1, limited=False)),
+        ("megoo-wide", Setup(version=ctl_version(), limited=False)),
     ],
 )
 async def test_setup_of_each_prepared_account(fake_server, user, expected):

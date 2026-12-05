@@ -227,6 +227,14 @@ describe("SessionPolicyDialog", () => {
     });
   });
 
+  it("says the reason is also asked before End, Kill and STOP of a process", () => {
+    renderDialog(STAGING);
+
+    expect(screen.getByRole("switch", { name: "Require a reason" })).toHaveAccessibleDescription(
+      "Also asked before End, Kill and STOP of a process.",
+    );
+  });
+
   it("explains what the switch covers", () => {
     renderDialog(STAGING);
 

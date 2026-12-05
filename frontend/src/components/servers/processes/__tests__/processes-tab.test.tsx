@@ -6,6 +6,7 @@ import { mockElementSize } from "@/__tests__/helpers/element-size";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { server } from "@/components/dashboard/__tests__/fixtures";
 import ProcessesTabDefault, { ProcessesTab } from "@/components/servers/processes/processes-tab";
+import { apiFetch } from "@/lib/api";
 import { PROTECTION_TEXT } from "@/lib/processes/format";
 import type { ProcessRow, ServerMessage } from "@/lib/processes/socket";
 
@@ -111,6 +112,11 @@ beforeEach(() => {
     typeof useRouter
   >);
   query("tab=processes");
+  vi.mocked(apiFetch).mockReset();
+  vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+    if (path === "/server-groups/g/protected-processes") return { can_manage: false, names: [] };
+    throw new Error(`unexpected ${path}`);
+  });
 });
 afterEach(() => {
   restore();
@@ -319,5 +325,33 @@ describe("ProcessesTab", () => {
     ws.sent = [];
     event(rowOf("nginx"));
     expect(ws.sent).toEqual([{ type: "active" }]);
+  });
+
+  it("hides Protected names from someone who may not manage them", async () => {
+    showing();
+    expect(apiFetch).toHaveBeenCalledWith("/server-groups/g/protected-processes");
+    await waitFor(() => expect(apiFetch).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: "Protected names" })).not.toBeInTheDocument();
+  });
+
+  it("opens the group's protected names from the toolbar, and watches again when the dialog closes", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === "/server-groups/g/protected-processes") return { can_manage: true, names: [] };
+      throw new Error(`unexpected ${path}`);
+    });
+    const { ws } = showing();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Protected names" }));
+    expect(screen.getByRole("heading", { name: `Protected names of ${WEB_01.group_name}` })).toBeInTheDocument();
+    expect(onDialogChange).toHaveBeenLastCalledWith(true);
+    expect(await screen.findByText("This group has no protected names yet.")).toBeInTheDocument();
+
+    ws.sent = [];
+    await user.keyboard("{Escape}");
+    expect(onDialogChange).toHaveBeenLastCalledWith(false);
+    expect(ws.sent.filter((frame) => (frame as { type: string }).type === "watch")).toEqual([
+      { type: "watch", server_id: ID },
+    ]);
   });
 });

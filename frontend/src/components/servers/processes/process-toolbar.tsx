@@ -1,6 +1,6 @@
 "use client";
 
-import { Pause, Play, Search } from "lucide-react";
+import { Lock, Pause, Play, Search } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -18,9 +18,10 @@ function Toggle({ pressed, onClick, children }: { pressed: boolean; onClick: () 
 
 /**
  * The Processes tab's settings: the search (`text`, which the tab hands on to the address after typing stops), flat or
- * tree, the kernel-threads switch, Pause and the feed's status.
+ * tree, the kernel-threads switch, Pause, the feed's status and, for someone who may edit them, the group's protected
+ * names.
  */
-export function ProcessToolbar({ view, text, onText, onView, paused, onPause, status }: {
+export function ProcessToolbar({ view, text, onText, onView, paused, onPause, status, onProtectedNames }: {
   view: ViewState;
   text: string;
   onText: (text: string) => void;
@@ -28,6 +29,8 @@ export function ProcessToolbar({ view, text, onText, onView, paused, onPause, st
   paused: boolean;
   onPause: (paused: boolean) => void;
   status: string;
+  /** Opens the protected names of the server's group; without it the button is not shown. */
+  onProtectedNames?: () => void;
 }) {
   const kernelId = useId();
   return (
@@ -59,6 +62,12 @@ export function ProcessToolbar({ view, text, onText, onView, paused, onPause, st
         {paused ? <Play aria-hidden /> : <Pause aria-hidden />}
         {paused ? "Resume" : "Pause"}
       </Button>
+      {onProtectedNames && (
+        <Button size="sm" variant="outline" onClick={onProtectedNames}>
+          <Lock aria-hidden />
+          Protected names
+        </Button>
+      )}
       <span role="status" className="text-sm text-muted-foreground">
         {status}
       </span>

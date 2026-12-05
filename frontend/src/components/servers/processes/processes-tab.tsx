@@ -7,10 +7,12 @@ import { ProcessDetails } from "@/components/servers/processes/process-details";
 import { ProcessTable } from "@/components/servers/processes/process-table";
 import { ProcessToolbar } from "@/components/servers/processes/process-toolbar";
 import { RowMenu } from "@/components/servers/processes/row-menu";
+import { ProtectedNamesDialog } from "@/components/settings/protected-names-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { messageFor } from "@/lib/auth/messages";
 import { blockedBy, type Action } from "@/lib/processes/actions";
+import { listNames } from "@/lib/processes/protected";
 import { ProcessSocket, type ProcessRow } from "@/lib/processes/socket";
 import { ProcessStore, type ProcessSnapshot } from "@/lib/processes/store";
 import { keyOf, queryOf, viewFrom, visibleRows, type SortKey, type ViewState } from "@/lib/processes/view";
@@ -157,6 +159,27 @@ export function ProcessesTab({ server, onDialogChange }: ProcessesTabProps) {
     onDialogChange(open);
   }
 
+  // Whether this person edits the group's protected names, read once. Closing their dialog watches again, so the
+  // feed reads the names afresh and the locks follow.
+  const [canProtect, setCanProtect] = useState(false);
+  const [protecting, setProtecting] = useState(false);
+  useEffect(() => {
+    let live = true;
+    listNames(server.group_id).then(
+      (list) => live && setCanProtect(list.can_manage),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [server.group_id]);
+
+  function openProtected(open: boolean) {
+    setProtecting(open);
+    onDialogChange(open);
+    if (!open) socket.current?.watch();
+  }
+
   const shown = useMemo(() => ({ ...view, q: text }), [view, text]);
   const rows = useMemo(() => visibleRows(snapshot.rows, shown), [snapshot.rows, shown]);
   const active = () => socket.current?.active();
@@ -173,6 +196,7 @@ export function ProcessesTab({ server, onDialogChange }: ProcessesTabProps) {
         paused={snapshot.paused}
         onPause={pause}
         status={statusOf(snapshot)}
+        onProtectedNames={canProtect ? () => openProtected(true) : undefined}
       />
       {snapshot.truncated && (
         <p className="text-sm text-muted-foreground">Only the first 5,000 processes are listed.</p>
@@ -256,6 +280,11 @@ export function ProcessesTab({ server, onDialogChange }: ProcessesTabProps) {
           onDone={setDone}
         />
       )}
+      <ProtectedNamesDialog
+        group={{ id: server.group_id, name: server.group_name }}
+        open={protecting}
+        onOpenChange={openProtected}
+      />
     </div>
   );
 }
