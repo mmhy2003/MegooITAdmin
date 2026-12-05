@@ -180,9 +180,13 @@ describe("the fetchers", () => {
 
     start.mockReset();
     answer({ detail: "too_large" }, 413);
-    await expect(startDownload("s-1", "/big", start)).rejects.toEqual(new ApiError(413, "too_large"));
+    await expect(startDownload("s-1", "/big", start)).rejects.toEqual(
+      new ApiError(413, "too_large", { detail: "too_large" }),
+    );
     answer({ detail: "too_many_transfers" }, 429);
-    await expect(startDownload("s-1", "/a", start)).rejects.toEqual(new ApiError(429, "too_many_transfers"));
+    await expect(startDownload("s-1", "/a", start)).rejects.toEqual(
+      new ApiError(429, "too_many_transfers", { detail: "too_many_transfers" }),
+    );
     expect(start).not.toHaveBeenCalled();
   });
 

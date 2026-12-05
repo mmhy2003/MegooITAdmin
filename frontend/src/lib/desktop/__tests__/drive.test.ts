@@ -33,7 +33,7 @@ describe("listDrive", () => {
         headers: { "content-type": "application/json" },
       }),
     );
-    await expect(listDrive("s-1", "/")).rejects.toEqual(new ApiError(403, "drive_off"));
+    await expect(listDrive("s-1", "/")).rejects.toEqual(new ApiError(403, "drive_off", { detail: "drive_off" }));
   });
 });
 

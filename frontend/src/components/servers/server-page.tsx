@@ -486,6 +486,7 @@ export function ServerPage({ serverId }: { serverId: string }) {
                   now={now}
                   serverId={serverId}
                   canViewLogs={server.can_view_logs}
+                  server={server}
                 />
               )
             ) : tab === "logs" ? (
