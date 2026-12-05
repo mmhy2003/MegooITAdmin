@@ -1,12 +1,13 @@
-"""The request and response bodies of /api/server-groups/{group_id}/protected-processes and of the actions under
-/api/servers/{server_id}/processes/{pid}."""
+"""The request and response bodies of /api/server-groups/{group_id}/protected-processes, of the actions under
+/api/servers/{server_id}/processes/{pid}, and of a server's unit and container listings and a unit's log lines."""
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.processes.listing import LiveContainer, LogLine, Unit
 from app.remote.policy import clean_reason
 from app.remote.terminal import MAX_REASON
 
@@ -74,3 +75,33 @@ class ActionOut(BaseModel):
     name: str
     pid: int
     at: datetime
+
+
+ListingStatus = Literal["ok", "not_available", "denied", "timeout", "failed", "worker_unavailable",
+                        "host_key_not_pinned", "host_key_changed", "unreachable", "key_refused", "ssh_error"]
+LISTING_STATUSES: tuple[str, ...] = get_args(ListingStatus)
+
+
+class UnitsOut(BaseModel):
+    status: ListingStatus
+    read_at: datetime | None
+    truncated: bool
+    # The group's "Require a reason": Stop and Disable then need one.
+    require_reason: bool
+    units: list[Unit]
+
+
+class LiveContainersOut(BaseModel):
+    status: ListingStatus
+    read_at: datetime | None
+    # The server's seconds since boot, which two listings' CPU times are compared on.
+    clock: float | None
+    # The group's "Require a reason": Stop then needs one.
+    require_reason: bool
+    containers: list[LiveContainer]
+
+
+class UnitLinesOut(BaseModel):
+    status: ListingStatus
+    read_at: datetime | None
+    lines: list[LogLine]

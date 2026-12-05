@@ -4,27 +4,23 @@ server: the route asks on REQUESTS and waits for the answer on the request's own
 again. A failed listing answers 200 with its reason; only access answers with an error status. A read records no
 event."""
 
-import asyncio
 import uuid
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import ValidationError
-from valkey.exceptions import ValkeyError
 
 from app.access.deps import require_grant
 from app.access.permissions import Permission
+from app.core.ask import ask
 from app.core.db import DbSession
-from app.core.valkey import valkey_client
 from app.inventory.deps import group_of_server
 from app.inventory.models import Server
 from app.logs.allowlist import matches, patterns_of
 from app.logs.listing import MAX_FILES, MAX_UNITS
-from app.logs.protocol import LISTING, REQUESTS, Listed, ListRequest, encode, listing_channel
+from app.logs.protocol import LISTING, REQUESTS, Listed, ListRequest, listing_channel
 from app.logs.schemas import LISTING_STATUSES, FilesOut, UnitsOut
 from app.logs.sources import UNIT, check_path
 
-CONFIRM_TIMEOUT = 5.0  # seconds Valkey has to confirm the subscription
 ANSWER_TIMEOUT = 25.0  # seconds the worker has to answer, above its own 20 s listing timeout
 
 router = APIRouter()
@@ -73,36 +69,13 @@ async def ask_worker(server_id: UUID, what: str) -> Listed | str:
     """The worker's listing, or why there is none: worker_unavailable when Valkey fails, nobody receives the request,
     or no answer comes within ANSWER_TIMEOUT; a reason outside LISTING_STATUSES, not_found and not_an_ssh_server
     included, is "failed"."""
-    try:
-        client = valkey_client()
-    except RuntimeError:
-        return "worker_unavailable"
     request_id = uuid.uuid4().hex
-    pubsub = client.pubsub()
-    try:
-        await pubsub.subscribe(listing_channel(request_id))
-        async with asyncio.timeout(CONFIRM_TIMEOUT):
-            while (message := await pubsub.get_message(timeout=1.0)) is None or message["type"] != "subscribe":
-                pass
-        request = ListRequest(type="list", request_id=request_id, server_id=server_id, what=what)
-        if await client.publish(REQUESTS, encode(request)) == 0:
-            return "worker_unavailable"
-        async with asyncio.timeout(ANSWER_TIMEOUT):
-            while True:
-                message = await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)
-                if message is None:
-                    continue
-                try:
-                    answer = LISTING.validate_json(message["data"])
-                except ValidationError:
-                    continue
-                if answer.request_id != request_id:
-                    continue
-                if isinstance(answer, Listed):
-                    return answer if answer.what == what else "failed"
-                return answer.reason if answer.reason in LISTING_STATUSES and answer.reason != "ok" else "failed"
-    except (ValkeyError, OSError, TimeoutError):
+    request = ListRequest(type="list", request_id=request_id, server_id=server_id, what=what)
+    answer = await ask(
+        REQUESTS, listing_channel(request_id), request, LISTING, request_id=request_id, timeout=ANSWER_TIMEOUT
+    )
+    if answer is None:
         return "worker_unavailable"
-    finally:
-        await pubsub.aclose()
-        await client.aclose()
+    if isinstance(answer, Listed):
+        return answer if answer.what == what else "failed"
+    return answer.reason if answer.reason in LISTING_STATUSES and answer.reason != "ok" else "failed"
