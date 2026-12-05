@@ -105,7 +105,7 @@ export function refusalText(detail: string, pid: number): string {
 }
 
 /** HH:MM:SS in local time. */
-function clock(iso: string): string {
+export function clock(iso: string): string {
   const at = new Date(iso);
   return [at.getHours(), at.getMinutes(), at.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
 }
