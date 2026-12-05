@@ -1056,6 +1056,44 @@ def test_the_owner_ends_a_runaway_process_through_caddy(owner):
         _compose_with_fake_server("exec", "-T", "fake-server", "kill", "-KILL", str(pid))
 
 
+def test_the_owner_restarts_a_container_through_caddy(owner):
+    public = _compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key")
+    assert public.returncode == 0, public.stderr
+    authorized = _compose_with_fake_server("exec", "-T", "fake-server", "authorize-key", input=public.stdout)
+    assert authorized.returncode == 0, authorized.stderr
+    group = owner.post("/api/server-groups", json={"name": "workload-actions-stack"}).json()["id"]
+    server = {"name": "fake-server-workloads", "address": "fake-server", "group_id": group, "os": "linux", "port": 22}
+    server_id = owner.post("/api/servers", json=server).json()["id"]
+    fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+    assert fetched["ok"], fetched
+    assert owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]}).status_code == 200
+    cleared = _compose_with_fake_server("exec", "-T", "fake-server", "truncate", "-s", "0", "/var/log/fake-tools.log")
+    assert cleared.returncode == 0, cleared.stderr
+
+    # The image's docker_ps fixture holds a container whose ID is 64 ones.
+    container_id = "1" * 64
+    listed = owner.get(f"/api/servers/{server_id}/containers/live", timeout=30)
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["status"] == "ok", listed.json()
+    assert container_id in [row["container_id"] for row in listed.json()["containers"]], listed.json()
+
+    restarted = owner.post(f"/api/servers/{server_id}/containers/{container_id}/actions",
+                           json={"verb": "restart", "reason": "Stack check"}, timeout=90)
+    assert restarted.status_code == 200, restarted.text
+    assert restarted.json()["verb"] == "restart", restarted.json()
+
+    unit = owner.post(f"/api/servers/{server_id}/units/cron.service/actions",
+                      json={"verb": "restart", "reason": "Stack check"}, timeout=90)
+    assert unit.status_code == 200, unit.text
+
+    log = _compose_with_fake_server("exec", "-T", "fake-server", "cat", "/var/log/fake-tools.log").stdout
+    assert f"docker [restart] [{container_id}]" in log, log
+    assert "systemctl [--no-pager] [--no-ask-password] [restart] [--] [cron.service]" in log, log
+    audit = _audit_of_server(server_id)
+    assert ("containers.action_sent", "success") in audit, audit
+    assert ("units.action_sent", "success") in audit, audit
+
+
 def _terminal_socket_url() -> str:
     return _env("STACK_URL").replace("http", "ws", 1) + "/api/ws/terminal"
 
