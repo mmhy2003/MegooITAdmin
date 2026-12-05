@@ -2,6 +2,7 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ProcessDetails } from "@/components/servers/processes/process-details";
 import { ProcessTable } from "@/components/servers/processes/process-table";
 import { ProcessToolbar } from "@/components/servers/processes/process-toolbar";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -9,8 +10,9 @@ import { Button } from "@/components/ui/button";
 import { messageFor } from "@/lib/auth/messages";
 import { ProcessSocket } from "@/lib/processes/socket";
 import { ProcessStore, type ProcessSnapshot } from "@/lib/processes/store";
-import { queryOf, viewFrom, visibleRows, type SortKey, type ViewState } from "@/lib/processes/view";
+import { keyOf, queryOf, viewFrom, visibleRows, type SortKey, type ViewState } from "@/lib/processes/view";
 import type { Server } from "@/lib/servers";
+import { cn } from "@/lib/utils";
 
 /** Typing waits this long after the last key before the search goes into the address. */
 const DEBOUNCE_MS = 200;
@@ -69,6 +71,26 @@ export function ProcessesTab({ server }: ProcessesTabProps) {
   const snapshot = useSyncExternalStore(subscribe, read, read);
 
   const [selected, setSelected] = useState<string | null>(null);
+  const live = useMemo(
+    () => (selected === null ? undefined : snapshot.rows.find((r) => keyOf(r) === selected)),
+    [snapshot.rows, selected],
+  );
+  const ended = selected === null || live !== undefined ? undefined : snapshot.ended[selected];
+  const current = live ?? ended;
+  const canRead = snapshot.ctl !== null && snapshot.ctl >= 2 && ended === undefined;
+
+  // Open ports and open files are read once a process is selected, on megoo-ctl 2 or later, and again on Refresh.
+  const readDetails = useCallback(
+    (key: string) => {
+      const [pid, start] = key.split(":").map(Number);
+      store.askDetails(pid, start);
+      socket.current?.details(pid, start);
+    },
+    [store],
+  );
+  useEffect(() => {
+    if (selected !== null && canRead) readDetails(selected);
+  }, [selected, canRead, readDetails]);
 
   // The search filters as it is typed, and goes into the address once typing stops. A search that comes from the
   // address and is not the last one this tab handed on (another link, Back) replaces what the field holds.
@@ -152,15 +174,32 @@ export function ProcessesTab({ server }: ProcessesTabProps) {
         stopped !== null && <Alert variant="destructive">{messageFor(stopped)}</Alert>
       )}
       {refused !== null && <Alert variant="destructive">{messageFor(refused)}</Alert>}
-      <ProcessTable
-        rows={rows}
-        view={view}
-        onSort={sortBy}
-        memoryTotal={snapshot.memoryTotal}
-        selected={selected}
-        onSelect={setSelected}
-        empty={snapshot.time === null ? "Reading the process table…" : "No process matches."}
-      />
+      <div className={cn("grid items-start gap-3", current !== undefined && "lg:grid-cols-[1fr_24rem]")}>
+        <div className="min-w-0">
+          <ProcessTable
+            rows={rows}
+            view={view}
+            onSort={sortBy}
+            memoryTotal={snapshot.memoryTotal}
+            selected={selected}
+            onSelect={setSelected}
+            empty={snapshot.time === null ? "Reading the process table…" : "No process matches."}
+          />
+        </div>
+        {current !== undefined && (
+          <ProcessDetails
+            row={current}
+            ended={ended !== undefined}
+            rows={snapshot.rows}
+            ctl={snapshot.ctl}
+            memoryTotal={snapshot.memoryTotal}
+            details={snapshot.details[keyOf(current)]}
+            onSelect={setSelected}
+            onRefresh={() => readDetails(keyOf(current))}
+            onClose={() => setSelected(null)}
+          />
+        )}
+      </div>
     </div>
   );
 }
