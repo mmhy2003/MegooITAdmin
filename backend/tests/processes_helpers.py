@@ -1,6 +1,7 @@
 """Shared helpers of the process action tests: real processes on the fake server, their start time and state, the
-action routes, and a person acting on a pinned server."""
+action routes, a person acting on a pinned server, and the fake server's own container id."""
 
+import re
 import time
 from contextlib import asynccontextmanager
 
@@ -115,3 +116,12 @@ async def acting(fake_server, name: str, api, clock, *, email: str = ADA, role: 
     async with signed_in(api, clock, email) as (person, http):
         await add_grant(person.id, server.server_group_id, role)
         yield server, person, http
+
+
+def own_container_id(fake_server) -> str:
+    """The fake server's own container id, as its PID 1's cgroup path names it ("docker-<id>.scope")."""
+    result = fake_server.exec("cat", "/proc/1/cgroup")
+    assert result.returncode == 0, result.stderr
+    match = re.search(r"docker-([0-9a-f]{64})\.scope", result.stdout)
+    assert match, result.stdout
+    return match[1]

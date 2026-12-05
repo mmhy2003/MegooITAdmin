@@ -1,5 +1,6 @@
 """The process feed's output (feed.sh prints the format): a byte stream read as samples, a sample turned into rows,
-two tables compared, and the one process target.sh reads for an action.
+two tables compared, and the one process target.sh reads for an action. app.processes.members reads one sample too,
+feed.sh run once, for the members of a unit or a container.
 
 The server's account writes this output, so every size is bounded: a line, the processes of a sample, a command line,
 a name and a user. Names and users lose their control characters, since they reach events and the browser.
