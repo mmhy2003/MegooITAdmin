@@ -1,0 +1,39 @@
+Id=cron.service
+Description=Regular background program processing daemon
+LoadState=loaded
+ActiveState=active
+SubState=running
+UnitFileState=enabled
+MemoryCurrent=1048576
+StateChangeTimestampMonotonic=5000000
+MainPID=612
+
+Id=ssh.service
+Description=OpenBSD Secure Shell server
+LoadState=loaded
+ActiveState=active
+SubState=running
+UnitFileState=enabled
+MemoryCurrent=4194304
+StateChangeTimestampMonotonic=4000000
+MainPID=812
+
+Id=nginx.service
+Description=A high performance web server and a reverse proxy server
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+UnitFileState=enabled
+MemoryCurrent=[not set]
+StateChangeTimestampMonotonic=9000000
+MainPID=0
+
+Id=systemd-tmpfiles-clean.service
+Description=Cleanup of Temporary Directories
+LoadState=loaded
+ActiveState=inactive
+SubState=dead
+UnitFileState=static
+MemoryCurrent=[not set]
+StateChangeTimestampMonotonic=0
+MainPID=0
