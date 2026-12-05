@@ -21,6 +21,7 @@ MAX_CMDLINE = 4096
 MAX_LINE = 32 * 1024
 INTEGER = re.compile(r"-?[0-9]{1,20}")
 P_FIELDS = 13  # "P" and twelve fields; the command line, last, may hold tabs
+MAX_ANCESTORS = 64  # target.sh prints at most this many ancestors
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ class Target:
     start: int
     name: str
     user: str
+    ancestors: tuple[str, ...] = ()  # the accounts of its ancestors, nearest first
 
 
 Key = tuple[int, int]  # (pid, start)
@@ -224,8 +226,9 @@ def diff(old: dict[Key, dict], new: dict[Key, dict]) -> tuple[list[dict], list[d
 
 
 def parse_target(output: bytes) -> Target | None:
-    """target.sh's output: /proc/<pid>/stat, then the user's name on a line of its own. The name sits between the
-    first "(" and the last ")", so it may hold spaces and parentheses."""
+    """target.sh's output: /proc/<pid>/stat, then the user's name on a line of its own, then the account of each of its
+    ancestors on a line of its own, nearest first, at most MAX_ANCESTORS of them. The name sits between the first "("
+    and the last ")", so it may hold spaces and parentheses."""
     lines = output.decode("utf-8", errors="replace").split("\n")
     if len(lines) < 2 or len(output) > MAX_LINE:
         return None
@@ -239,4 +242,7 @@ def parse_target(output: bytes) -> Target | None:
     pid, ppid, start = _int(stat[:opened]), _int(rest[1]), _int(rest[19])
     if pid is None or ppid is None or start is None or not user:
         return None
-    return Target(pid=pid, ppid=ppid, start=start, name=_clean(stat[opened + 2 : closed]), user=_clean(user))
+    return Target(
+        pid=pid, ppid=ppid, start=start, name=_clean(stat[opened + 2 : closed]), user=_clean(user),
+        ancestors=tuple(_clean(line) for line in lines[2:] if line)[:MAX_ANCESTORS],
+    )

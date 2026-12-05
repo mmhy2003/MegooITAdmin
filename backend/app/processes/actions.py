@@ -28,7 +28,7 @@ from app.ssh.client import CTL
 
 TARGET_SCRIPT = Path(__file__).with_name("target.sh").read_bytes()
 TARGET_TIMEOUT = 10.0  # seconds target.sh may take
-TARGET_OUTPUT = 8192  # bytes of target.sh's output: one stat line and an account name
+TARGET_OUTPUT = 8192  # bytes of target.sh's output: one stat line, an account and up to 64 ancestors' accounts
 CTL_TIMEOUT = 10.0  # seconds megoo-ctl may take
 CTL_OUTPUT = 4096  # bytes of megoo-ctl's output, which nobody reads
 CTL_VERSION = 2  # the first megoo-ctl that checks the start time

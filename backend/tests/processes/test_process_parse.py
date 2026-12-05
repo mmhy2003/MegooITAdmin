@@ -193,8 +193,27 @@ def test_a_target_name_may_hold_a_space_and_a_parenthesis():
     stat = "4242 (my (odd) name) S 1 4242 4242 0 -1 4194560 100 0 0 0 3 4 0 0 20 0 1 0 98765 1000 10 0 0\n"
 
     assert parse_target((stat + "megoo\n").encode()) == Target(
-        pid=4242, ppid=1, start=98765, name="my (odd) name", user="megoo"
+        pid=4242, ppid=1, start=98765, name="my (odd) name", user="megoo", ancestors=()
     )
+
+
+def test_a_target_carries_its_ancestors_nearest_first():
+    stat = "4242 (tail) S 4241 4242 4242 0 -1 4194560 100 0 0 0 3 4 0 0 20 0 1 0 98765 1000 10 0 0\n"
+
+    target = parse_target((stat + "root\n" + "root\nmegoo\n").encode())
+
+    assert target is not None
+    assert target.user == "root"
+    assert target.ancestors == ("root", "megoo")
+
+
+def test_a_target_keeps_at_most_64_ancestors():
+    stat = "4242 (tail) S 4241 4242 4242 0 -1 4194560 100 0 0 0 3 4 0 0 20 0 1 0 98765 1000 10 0 0\n"
+
+    target = parse_target((stat + "root\n" + "root\n" * 70).encode())
+
+    assert target is not None
+    assert len(target.ancestors) == 64
 
 
 def test_a_target_that_does_not_parse_is_none():
