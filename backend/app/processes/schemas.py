@@ -1,5 +1,6 @@
 """The request and response bodies of /api/server-groups/{group_id}/protected-processes, of the actions under
-/api/servers/{server_id}/processes/{pid}, and of a server's unit and container listings and a unit's log lines."""
+/api/servers/{server_id}/processes/{pid} and on a server's units and containers, and of a server's unit and container
+listings and a unit's log lines."""
 
 from datetime import datetime
 from typing import Annotated, Literal, get_args
@@ -44,11 +45,9 @@ class ProtectedOut(BaseModel):
     names: list[NameOut]
 
 
-class _ActionIn(BaseModel):
+class _Reasoned(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # The process's start time in clock ticks since boot: with the path's PID, the process the person confirmed.
-    start: Annotated[int, Field(ge=0)]
     reason: str | None = None
 
     @field_validator("reason")
@@ -59,6 +58,11 @@ class _ActionIn(BaseModel):
         if reason is not None and len(reason) > MAX_REASON:
             raise ValueError(f"a reason is at most {MAX_REASON} characters")
         return reason
+
+
+class _ActionIn(_Reasoned):
+    # The process's start time in clock ticks since boot: with the path's PID, the process the person confirmed.
+    start: Annotated[int, Field(ge=0)]
 
 
 class SignalIn(_ActionIn):
@@ -74,6 +78,21 @@ class ActionOut(BaseModel):
     # The process's name, as the server read it just before the action.
     name: str
     pid: int
+    at: datetime
+
+
+class UnitActionIn(_Reasoned):
+    verb: Literal["start", "stop", "restart", "reload", "enable", "disable"]
+
+
+class ContainerActionIn(_Reasoned):
+    verb: Literal["start", "stop", "restart"]
+
+
+class WorkloadActionOut(BaseModel):
+    # The unit, or the container's name (else its id's first 12 characters).
+    name: str
+    verb: str
     at: datetime
 
 
