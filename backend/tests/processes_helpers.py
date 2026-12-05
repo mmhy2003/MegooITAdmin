@@ -48,6 +48,32 @@ def kill(fake_server, pid: int) -> None:
     fake_server.exec("kill", "-KILL", str(pid))
 
 
+def freed(fake_server, pid: int) -> bool:
+    """Waits up to 5 s until no process holds this PID, not even a zombie."""
+    deadline = time.monotonic() + 5
+    while fake_server.exec("test", "-e", f"/proc/{pid}").returncode == 0 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return fake_server.exec("test", "-e", f"/proc/{pid}").returncode != 0
+
+
+def start_with_pid(fake_server, pid: int, *command: str) -> None:
+    """Starts the command as root with exactly this PID (tools/fake-server/start-with-pid)."""
+    started = fake_server.exec("start-with-pid", str(pid), *command)
+    assert started.returncode == 0, started.stderr
+    assert int(started.stdout.strip()) == pid
+
+
+def replaced(fake_server) -> tuple[int, int, int]:
+    """A real replacement (PRD 16.1): process A (`sleep`) starts and ends, then B (`perl`, sleeping) gets its PID.
+    Returns the PID, A's start time and B's. The caller kills B."""
+    pid = start_process(fake_server)
+    start_a = start_of(fake_server, pid)
+    kill(fake_server, pid)
+    assert freed(fake_server, pid), f"PID {pid} is still taken"
+    start_with_pid(fake_server, pid, "perl", "-e", "sleep 300")
+    return pid, start_a, start_of(fake_server, pid)
+
+
 @asynccontextmanager
 async def acting(fake_server, name: str, api, clock, *, email: str = ADA, role: str = "admin"):
     """A pinned server of its own group, a person with `role` in that group, and their browser."""
