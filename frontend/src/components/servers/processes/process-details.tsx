@@ -1,9 +1,13 @@
 "use client";
 
-import { RefreshCw, X } from "lucide-react";
+import { ChevronDown, RefreshCw, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { messageFor } from "@/lib/auth/messages";
+import { ACTIONS, type Action } from "@/lib/processes/actions";
 import { formatCpu, formatRss, formatStarted, labelText, PROTECTION_TEXT, stateText } from "@/lib/processes/format";
 import type { ProcessRow } from "@/lib/processes/socket";
 import type { DetailsState } from "@/lib/processes/store";
@@ -27,6 +31,37 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       <h4 className="text-xs font-medium text-muted-foreground">{title}</h4>
       {children}
     </section>
+  );
+}
+
+/** The actions on the process: End and Kill, and the other signals and a new priority under More. */
+function Actions({ blocked, onAction }: { blocked: string | null; onAction: (action: Action) => void }) {
+  const title = blocked ?? undefined;
+  const disabled = blocked !== null;
+  return (
+    <div role="group" aria-label="Actions" className="flex flex-wrap gap-2">
+      <Button variant="outline" size="sm" title={title} disabled={disabled} onClick={() => onAction("TERM")}>
+        {ACTIONS.TERM.button}
+      </Button>
+      <Button variant="outline" size="sm" title={title} disabled={disabled} onClick={() => onAction("KILL")}>
+        {ACTIONS.KILL.button}
+      </Button>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="outline" size="sm" aria-label="More actions" title={title} disabled={disabled}>
+            More
+            <ChevronDown aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {(["HUP", "STOP", "CONT", "priority"] as const).map((action) => (
+            <DropdownMenuItem key={action} onSelect={() => onAction(action)}>
+              {ACTIONS[action].button}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
   );
 }
 
@@ -83,6 +118,7 @@ export function ProcessDetails({
   onSelect,
   onRefresh,
   onClose,
+  actions,
 }: {
   row: ProcessRow;
   /** The process is gone from the server; `row` is its last sample. */
@@ -95,6 +131,8 @@ export function ProcessDetails({
   onSelect: (key: string) => void;
   onRefresh: () => void;
   onClose: () => void;
+  /** The action buttons, when the person may act on processes: why they are disabled, or null, and what they start. */
+  actions?: { blocked: string | null; onAction: (action: Action) => void };
 }) {
   const memory = formatRss(row.rss, memoryTotal);
   const chain = parentChain(rows, row);
@@ -112,6 +150,7 @@ export function ProcessDetails({
       {row.protected !== null && (
         <p className="text-muted-foreground">Protected: {PROTECTION_TEXT[row.protected]}</p>
       )}
+      {actions && <Actions blocked={actions.blocked} onAction={actions.onAction} />}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2">
         <Field title="PID">
           <span className="font-mono tabular-nums">{row.pid}</span>

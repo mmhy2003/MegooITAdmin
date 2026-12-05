@@ -2,10 +2,10 @@
 
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp, Lock } from "lucide-react";
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { formatCpu, formatRss, formatStarted, labelText, PROTECTION_TEXT, stateText } from "@/lib/processes/format";
-import type { Protection } from "@/lib/processes/socket";
+import type { ProcessRow, Protection } from "@/lib/processes/socket";
 import { keyOf, type SortKey, type ViewRow, type ViewState } from "@/lib/processes/view";
 import { cn } from "@/lib/utils";
 
@@ -44,9 +44,9 @@ function ProtectedLock({ protection }: { protection: Protection }) {
 
 /**
  * A server's processes as a virtualised table: header buttons sort it, a click selects a row. In a tree, Name is
- * indented by depth and a parent shown only for a matching child is dimmed. The last column is kept for the row menu.
+ * indented by depth and a parent shown only for a matching child is dimmed. The last, sticky column holds the row menu.
  */
-export function ProcessTable({ rows, view, onSort, memoryTotal, selected, onSelect, empty }: {
+export function ProcessTable({ rows, view, onSort, memoryTotal, selected, onSelect, empty, menu }: {
   rows: ViewRow[];
   view: ViewState;
   onSort: (key: SortKey) => void;
@@ -55,6 +55,8 @@ export function ProcessTable({ rows, view, onSort, memoryTotal, selected, onSele
   onSelect: (key: string) => void;
   /** Shown in place of the rows when there are none. */
   empty: string;
+  /** The row menu of a process, when the person may act on processes. */
+  menu?: (row: ProcessRow) => ReactNode;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // The React Compiler is off, and the virtualizer is used only in this component, never passed to a memoised one.
@@ -152,7 +154,7 @@ export function ProcessTable({ rows, view, onSort, memoryTotal, selected, onSele
                   <td className={cn(CELL, "max-w-[32rem] truncate font-mono text-xs")} title={row.cmdline}>
                     {row.cmdline}
                   </td>
-                  <td className={cn(CELL, STICKY)} />
+                  <td className={cn(CELL, STICKY)}>{menu?.(row)}</td>
                 </tr>
               );
             })}

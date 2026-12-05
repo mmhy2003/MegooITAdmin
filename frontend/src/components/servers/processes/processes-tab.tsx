@@ -2,13 +2,16 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ActionDialog } from "@/components/servers/processes/action-dialog";
 import { ProcessDetails } from "@/components/servers/processes/process-details";
 import { ProcessTable } from "@/components/servers/processes/process-table";
 import { ProcessToolbar } from "@/components/servers/processes/process-toolbar";
+import { RowMenu } from "@/components/servers/processes/row-menu";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { messageFor } from "@/lib/auth/messages";
-import { ProcessSocket } from "@/lib/processes/socket";
+import { blockedBy, type Action } from "@/lib/processes/actions";
+import { ProcessSocket, type ProcessRow } from "@/lib/processes/socket";
 import { ProcessStore, type ProcessSnapshot } from "@/lib/processes/store";
 import { keyOf, queryOf, viewFrom, visibleRows, type SortKey, type ViewState } from "@/lib/processes/view";
 import type { Server } from "@/lib/servers";
@@ -43,9 +46,10 @@ export type ProcessesTabProps = {
 /**
  * A Linux server's Processes tab: its process table, live while the tab is open. Sort, search, flat or tree and the
  * kernel-threads switch live in the address, next to `tab=processes`. Any pointer, key or wheel use tells the backend
- * someone is still watching.
+ * someone is still watching. With Manage processes, the details panel and each row's menu start an action, which a
+ * dialog confirms; the line of the last action carried out shows above the table.
  */
-export function ProcessesTab({ server }: ProcessesTabProps) {
+export function ProcessesTab({ server, onDialogChange }: ProcessesTabProps) {
   const router = useRouter();
   const search = useSearchParams().toString();
   const view = useMemo(() => viewFrom(new URLSearchParams(search)), [search]);
@@ -137,10 +141,27 @@ export function ProcessesTab({ server }: ProcessesTabProps) {
     else store.resume();
   }
 
+  // The process and action of the dialog; it stays set while the dialog closes, so the dialog keeps its content.
+  const [acting, setActing] = useState<{ row: ProcessRow; action: Action } | null>(null);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
+
+  function act(row: ProcessRow, action: Action) {
+    setActing({ row, action });
+    setDialogOpen(true);
+    onDialogChange(true);
+  }
+
+  function openDialog(open: boolean) {
+    setDialogOpen(open);
+    onDialogChange(open);
+  }
+
   const shown = useMemo(() => ({ ...view, q: text }), [view, text]);
   const rows = useMemo(() => visibleRows(snapshot.rows, shown), [snapshot.rows, shown]);
   const active = () => socket.current?.active();
   const { stopped, refused } = snapshot;
+  const manage = server.can_manage_processes;
 
   return (
     <div className="flex flex-col gap-3" onPointerDown={active} onKeyDown={active} onWheel={active}>
@@ -174,6 +195,11 @@ export function ProcessesTab({ server }: ProcessesTabProps) {
         stopped !== null && <Alert variant="destructive">{messageFor(stopped)}</Alert>
       )}
       {refused !== null && <Alert variant="destructive">{messageFor(refused)}</Alert>}
+      {done !== null && (
+        <p role="status" aria-label="Last action" className="text-sm">
+          {done}
+        </p>
+      )}
       <div className={cn("grid items-start gap-3", current !== undefined && "lg:grid-cols-[1fr_24rem]")}>
         <div className="min-w-0">
           <ProcessTable
@@ -184,6 +210,17 @@ export function ProcessesTab({ server }: ProcessesTabProps) {
             selected={selected}
             onSelect={setSelected}
             empty={snapshot.time === null ? "Reading the process table…" : "No process matches."}
+            menu={
+              manage
+                ? (row) => (
+                    <RowMenu
+                      name={row.name}
+                      blocked={blockedBy(row, snapshot.ctl, false)}
+                      onAction={(action) => act(row, action)}
+                    />
+                  )
+                : undefined
+            }
           />
         </div>
         {current !== undefined && (
@@ -197,9 +234,28 @@ export function ProcessesTab({ server }: ProcessesTabProps) {
             onSelect={setSelected}
             onRefresh={() => readDetails(keyOf(current))}
             onClose={() => setSelected(null)}
+            actions={
+              manage
+                ? {
+                    blocked: blockedBy(current, snapshot.ctl, ended !== undefined),
+                    onAction: (action) => act(current, action),
+                  }
+                : undefined
+            }
           />
         )}
       </div>
+      {acting !== null && (
+        <ActionDialog
+          server={server}
+          row={acting.row}
+          action={acting.action}
+          requireReason={snapshot.requireReason}
+          open={dialogOpen}
+          onOpenChange={openDialog}
+          onDone={setDone}
+        />
+      )}
     </div>
   );
 }
