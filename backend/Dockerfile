@@ -16,11 +16,12 @@ ARG APP_VERSION=dev
 ENV APP_VERSION=$APP_VERSION
 
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-# The key directory and the shared drive's directory: a new named volume mounted here takes this owner and mode.
-# guacd runs as the same id, so both write and delete in the drive.
+# The SSH key's directory, the vault's master key directory and the shared drive's directory: a new named volume
+# mounted here takes this owner and mode. guacd runs as the same id, so both write and delete in the drive.
 RUN chmod 0755 /usr/local/bin/docker-entrypoint.sh && useradd --system --uid 10001 megooitadmin \
     && install -d -o megooitadmin -g megooitadmin -m 0700 /var/lib/megooitadmin/ssh \
-    && install -d -o megooitadmin -g megooitadmin -m 0770 /var/lib/megooitadmin/drive
+    && install -d -o megooitadmin -g megooitadmin -m 0770 /var/lib/megooitadmin/drive \
+    && install -d -o megooitadmin -g megooitadmin -m 0700 /var/lib/megooitadmin/vault
 USER megooitadmin
 EXPOSE 8000
 # The entrypoint migrates and sets the API role's password first; if either fails, Uvicorn never starts.

@@ -2,6 +2,7 @@
 The health route needs no token. The door serves no documentation."""
 
 import logging
+import socket
 import uuid
 from contextlib import asynccontextmanager
 
@@ -13,6 +14,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
 from app.core.config import get_settings
+from app.executor import __main__ as process
+from app.executor import health
 from app.executor.main import create_app, exec_address
 from app.vault import keys
 from app.vault.crypto import generate_master_key
@@ -158,3 +161,33 @@ async def test_the_door_serves_no_documentation(door):
 def test_exec_address_is_the_address_that_reaches_the_database():
     assert exec_address("postgresql+asyncpg://u:p@127.0.0.1:5432/x") == "127.0.0.1"
     assert exec_address("postgresql+asyncpg://u:p@127.0.0.1/x") == "127.0.0.1"
+
+
+@pytest.fixture
+def clear_settings():
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def test_main_stops_with_status_1_on_a_short_token(monkeypatch, clear_settings):
+    monkeypatch.setenv("EXECUTOR_TOKEN", "t" * 31)
+    get_settings.cache_clear()
+
+    async def start():
+        raise AssertionError("the database was reached")
+
+    monkeypatch.setattr(process, "_start", start)
+    with pytest.raises(SystemExit) as stopped:
+        process.main()
+    assert stopped.value.code == 1
+
+
+def test_health_is_1_when_nothing_listens(monkeypatch, clear_settings):
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setenv("EXECUTOR_PORT", str(port))
+    get_settings.cache_clear()
+
+    assert health.main() == 1

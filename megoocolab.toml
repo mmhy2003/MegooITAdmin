@@ -36,6 +36,7 @@ IMAGE_DATABASE_URL = "postgresql+asyncpg://megooitadmin:megooitadmin@localhost:$
 IMAGE_API_DATABASE_URL = "postgresql+asyncpg://megooitadmin_api:megooitadminapi@localhost:${DB_PORT}/megooitadmin"
 IMAGE_COLLECTOR_DATABASE_URL = "postgresql+asyncpg://megooitadmin_collector:megooitadmincollector@localhost:${DB_PORT}/megooitadmin"
 IMAGE_LOGS_DATABASE_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin"
+IMAGE_EXECUTOR_DATABASE_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin"
 
 [services.web]
 description = "The frontend image built from this checkout, for npm run test:image"
