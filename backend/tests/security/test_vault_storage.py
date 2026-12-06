@@ -1,16 +1,26 @@
-"""The vault's storage rules, as the database enforces them on the API role (PRD §10.1, §10.2)."""
+"""The vault's storage rules, as the database enforces them (PRD §10.1, §10.2): only the executor's role selects the
+encrypted columns and opens a value, the API role seals and never opens, and a group secret stays on its group's
+servers."""
 
+import base64
+import os
 from uuid import UUID
 
 import pytest
 from conftest import owner_session
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
-from vault_helpers import make_group, make_secret, make_server
+from sqlalchemy.exc import DBAPIError, IntegrityError
+from vault_helpers import make_group, make_secret, make_server, register_test_key
 
 from app.core.db import SessionLocal
+from app.core.db_roles import COLLECTOR_ROLE, EXECUTOR_ROLE, LOGS_ROLE
+from app.vault.backend import DatabaseSecretBackend
+from app.vault.value import SecretValue
 
-pytestmark = pytest.mark.usefixtures("clean_auth")
+pytestmark = pytest.mark.usefixtures("clean_vault")
+
+INSUFFICIENT_PRIVILEGE = "42501"
+VAULT_TABLES = ("vault_keys", "secrets", "secret_values", "secret_grants", "secret_usage")
 
 
 async def grant(secret_id: UUID, server_id: UUID | None = None, tool: str | None = None) -> None:
@@ -108,3 +118,176 @@ async def test_a_secret_name_is_unique_without_regard_to_case():
         await make_secret("Db_Pass")
 
     assert "secrets_name_key" in str(exc.value.orig)
+
+
+async def put_as_api(secret_id: UUID, value: bytes) -> None:
+    async with SessionLocal() as session:
+        await DatabaseSecretBackend(session).put(secret_id, SecretValue(value))
+        await session.commit()
+
+
+async def registered_key_id() -> UUID:
+    """Registers a test master key and returns its vault_keys ID."""
+    await register_test_key()
+    async with owner_session() as session:
+        return (await session.execute(text("SELECT id FROM vault_keys WHERE retired_at IS NULL"))).scalar_one()
+
+
+async def assert_denied(session, sql: str, params: dict | None = None) -> None:
+    """The statement fails with insufficient_privilege, and the session's transaction is rolled back."""
+    with pytest.raises(DBAPIError) as exc:
+        await session.execute(text(sql), params or {})
+    await session.rollback()
+    assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+@pytest.mark.parametrize("column", ["wrapped_key", "ciphertext"])
+async def test_the_api_role_is_denied_the_encrypted_columns(column: str):
+    async with SessionLocal() as session:
+        await assert_denied(session, f"SELECT {column} FROM secret_values")
+        await assert_denied(session, "SELECT * FROM secret_values")
+
+
+@pytest.mark.parametrize("table", VAULT_TABLES)
+@pytest.mark.parametrize("role", [COLLECTOR_ROLE, LOGS_ROLE])
+async def test_the_collector_and_logs_roles_are_denied_every_vault_table(role: str, table: str):
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {role}"))
+        await assert_denied(session, f"SELECT 1 FROM {table}")
+
+
+async def test_only_the_executor_role_can_select_the_encrypted_columns():
+    # Built-in pg_* roles are left out; a role made a member of pg_read_all_data would still show up here.
+    async with owner_session() as session:
+        roles = (
+            await session.execute(
+                text(
+                    r"SELECT rolname FROM pg_roles r WHERE NOT r.rolsuper AND r.rolname NOT LIKE 'pg\_%'"
+                    " AND r.oid <> (SELECT relowner FROM pg_class"
+                    " WHERE relname = 'secret_values' AND relnamespace = 'public'::regnamespace)"
+                    " AND (has_column_privilege(r.oid, 'public.secret_values', 'wrapped_key', 'SELECT')"
+                    " OR has_column_privilege(r.oid, 'public.secret_values', 'ciphertext', 'SELECT'))"
+                    " ORDER BY rolname"
+                )
+            )
+        ).scalars()
+        assert list(roles) == [EXECUTOR_ROLE]
+
+
+async def test_the_executor_role_decrypts_what_the_api_role_stored(executor_sessions):
+    key = await register_test_key()
+    secret = await make_secret("DB_BACKUP_PASSWORD")
+    await put_as_api(secret, b"correct horse battery staple")
+
+    async with executor_sessions() as session:
+        assert session.get_bind().url.username == EXECUTOR_ROLE
+        value = await DatabaseSecretBackend(session, private_half=key).get(secret)
+
+    assert value == SecretValue(b"correct horse battery staple")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO secret_usage (id, secret_id, tool) VALUES (gen_random_uuid(), :secret, 'run_command')",
+        "UPDATE secret_usage SET tool = 'run_command' WHERE secret_id = :secret",
+        "DELETE FROM secret_usage WHERE secret_id = :secret",
+    ],
+    ids=["insert", "update", "delete"],
+)
+async def test_the_api_role_cannot_forge_or_erase_a_use(sql: str):
+    secret = await make_secret("DB_BACKUP_PASSWORD")
+    async with SessionLocal() as session:
+        await assert_denied(session, sql, {"secret": secret})
+
+
+async def test_the_api_role_cannot_add_a_master_key():
+    async with SessionLocal() as session:
+        await assert_denied(
+            session,
+            "INSERT INTO vault_keys (id, algorithm, public_key) VALUES (gen_random_uuid(), 'x', '\\x00')",
+        )
+
+
+async def test_the_api_role_cannot_change_a_secrets_group():
+    web = await make_group("Web")
+    secret = await make_secret("DB_BACKUP_PASSWORD", await make_group("Databases"))
+    async with SessionLocal() as session:
+        await assert_denied(
+            session, "UPDATE secrets SET server_group_id = :group WHERE id = :secret", {"group": web, "secret": secret}
+        )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO secrets (id, name, type) VALUES (gen_random_uuid(), 'FORGED', 'password')",
+        "UPDATE secrets SET name = 'RENAMED' WHERE id = :secret",
+        "DELETE FROM secrets WHERE id = :secret",
+        "INSERT INTO secret_values (secret_id, vault_key_id, wrapped_key, ciphertext)"
+        " VALUES (:secret, :key, '\\x00', '\\x00')",
+        "UPDATE secret_values SET ciphertext = '\\x00' WHERE secret_id = :secret",
+        "DELETE FROM secret_values WHERE secret_id = :secret",
+        "INSERT INTO secret_grants (id, secret_id, tool) VALUES (gen_random_uuid(), :secret, 'run_command')",
+        "UPDATE secret_grants SET tool = 'run_command' WHERE secret_id = :secret",
+        "DELETE FROM secret_grants WHERE secret_id = :secret",
+    ],
+    ids=[f"{verb}-{table}" for table in ("secrets", "values", "grants") for verb in ("insert", "update", "delete")],
+)
+async def test_the_executor_role_cannot_write_secrets_values_or_grants(executor_sessions, sql: str):
+    key_id = await registered_key_id()
+    secret = await make_secret("DB_BACKUP_PASSWORD")
+    async with executor_sessions() as session:
+        await assert_denied(session, sql, {"secret": secret, "key": key_id})
+
+
+async def test_the_executor_role_can_record_a_use(executor_sessions):
+    db_01 = await make_server(await make_group("Databases"), "db-01")
+    secret = await make_secret("DB_BACKUP_PASSWORD")
+
+    async with executor_sessions() as session:
+        await session.execute(
+            text(
+                "INSERT INTO secret_usage (id, secret_id, server_id, server_name, tool)"
+                " VALUES (gen_random_uuid(), :secret, :server, 'db-01', 'run_command')"
+            ),
+            {"secret": secret, "server": db_01},
+        )
+        await session.commit()
+
+    async with owner_session() as session:
+        uses = (
+            await session.execute(
+                text("SELECT server_id, server_name, tool FROM secret_usage WHERE secret_id = :s"), {"s": secret}
+            )
+        ).all()
+    assert [tuple(use) for use in uses] == [(db_01, "db-01", "run_command")]
+
+
+async def test_a_canary_value_appears_nowhere_in_the_database():
+    canary = b"mita40-canary-" + os.urandom(8).hex().encode()
+    await register_test_key()
+    db_01 = await make_server(await make_group("Databases"), "db-01")
+    secret = await make_secret("DB_BACKUP_PASSWORD")
+    await put_as_api(secret, canary)
+    await grant(secret, server_id=db_01)
+    async with owner_session() as session:
+        await session.execute(
+            text("INSERT INTO secret_usage (id, secret_id, server_id) VALUES (gen_random_uuid(), :s, :server)"),
+            {"s": secret, "server": db_01},
+        )
+        await session.commit()
+
+    forms = [
+        canary.decode(),
+        base64.b64encode(canary).decode(),
+        base64.urlsafe_b64encode(canary).decode(),
+        canary.hex(),
+    ]
+    async with owner_session() as session:
+        for table in VAULT_TABLES:
+            rows = list((await session.execute(text(f"SELECT t::text FROM {table} t"))).scalars())
+            assert rows, f"{table} holds no row to search"
+            for row in rows:
+                for form in forms:
+                    assert form not in row, f"a form of the canary appears in {table}"

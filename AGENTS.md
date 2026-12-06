@@ -60,8 +60,11 @@ Run these before any merge:
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
-  socket-coverage and remote-access suites. The secret-leak and approval-bypass
-  suites join it with Phases 3 and 4. The remote-access suite covers the terminal (`WS /api/ws/terminal`), the
+  socket-coverage, remote-access and vault-storage suites. The secret-leak and approval-bypass suites join it with
+  Phases 3 and 4. The vault-storage suite covers the vault's tables: only `megooitadmin_executor` selects
+  `secret_values.wrapped_key` and `ciphertext`, the API seals a value but never opens it, a stored canary appears
+  nowhere in the database, and a group secret stays on its group's servers. The remote-access suite covers the
+  terminal (`WS /api/ws/terminal`), the
   Owner's watch socket (`WS /api/ws/terminal/watch`) and the recordings: encrypted pieces in
   `session_recording_chunks`, replayed only by Owners and Auditors. It also covers the Files panel's routes
   (`/api/remote-sessions/{id}/files…`): only the session's own person and sign-in, the File transfer switch,
