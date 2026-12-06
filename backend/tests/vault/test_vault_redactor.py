@@ -2,6 +2,7 @@ import base64
 import copy
 import json
 import pickle
+from urllib.parse import quote, quote_plus
 
 import pytest
 
@@ -11,6 +12,7 @@ from app.vault.value import SecretValue
 
 VALUE = b"hunter2-canary"
 JSON_VALUE = 'pa"ss\\w\nörd<&>'
+URL_VALUE = b"p@ss/w0rd?&=+ x"
 
 
 def secrets(**values: bytes) -> Redactor:
@@ -240,3 +242,53 @@ def test_basic_authorization_header():
     credentials = base64.b64encode(b"admin:" + VALUE)
     head = credentials[:len(b"admin:") * 8 // 6]
     assert secrets(CANARY=VALUE).redact_bytes(header + credentials) == header + head + MARKER("CANARY")
+
+
+def every_byte_escaped(value: bytes) -> str:
+    return "".join(f"%{byte:02X}" for byte in value)
+
+
+URL_FORMS = [
+    quote(URL_VALUE),
+    quote(URL_VALUE, safe=""),
+    quote_plus(URL_VALUE),
+    every_byte_escaped(URL_VALUE),
+    every_byte_escaped(URL_VALUE).lower(),
+    "".join(f"%{byte:02X}" if index % 2 else chr(byte) for index, byte in enumerate(URL_VALUE)),
+    "".join("+" if byte == 0x20 else f"%{byte:02X}" for byte in URL_VALUE),
+]
+
+
+@pytest.mark.parametrize("form", URL_FORMS)
+def test_url_encoded_forms_are_replaced(form):
+    text = b"token=" + form.encode() + b"&x=1"
+    assert secrets(WEB=URL_VALUE).redact_bytes(text) == b"token=" + MARKER("WEB") + b"&x=1"
+
+
+def test_plus_for_a_space_without_any_escape():
+    redactor = secrets(HORSE=b"correct horse battery")
+    assert redactor.redact_bytes(b"pass=correct+horse+battery;") == b"pass=" + MARKER("HORSE") + b";"
+
+
+def test_base64_written_with_escapes():
+    value = b"canary-\xfb\xff\xbf\xfe"
+    encoded = base64.b64encode(value)
+    assert {ord("+"), ord("/")} & set(encoded) and encoded.endswith(b"=")
+    escaped = quote(encoded, safe="").encode()
+    assert b"%3D" in escaped and (b"%2B" in escaped or b"%2F" in escaped)
+    assert secrets(X=value).redact_bytes(b"auth=" + escaped + b"&") == b"auth=" + MARKER("X") + b"&"
+
+
+def test_a_percent_that_is_no_escape_is_left_alone():
+    assert secrets(CANARY=VALUE).redact("100% done hunter2-canary") == "100% done [REDACTED:CANARY]"
+
+
+def test_a_neighbouring_escape_is_kept():
+    redactor = secrets(CANARY=VALUE)
+    assert redactor.redact_bytes(b"%41" + quote(VALUE, safe="").encode()) == b"%41" + MARKER("CANARY")
+    assert redactor.redact_bytes(b"%41" + every_byte_escaped(VALUE).encode()) == b"%41" + MARKER("CANARY")
+
+
+def test_a_url_encoded_value_in_a_str_with_non_ascii_around_it():
+    text = f"пароль={quote(URL_VALUE, safe='')} 🔑 ü"
+    assert secrets(WEB=URL_VALUE).redact(text) == "пароль=[REDACTED:WEB] 🔑 ü"

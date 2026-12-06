@@ -23,6 +23,7 @@ from app.vault.value import SecretValue
 
 MIN_VALUE_SIZE = 8  # bytes, counted without surrounding ASCII whitespace
 _NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")  # secrets_name_check in app/vault/models.py
+_ESCAPE = re.compile(rb"%[0-9A-Fa-f]{2}")
 _LETTERS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 _STANDARD = frozenset(_LETTERS + b"+/")
 _URLSAFE = frozenset(_LETTERS + b"-_")
@@ -124,6 +125,16 @@ class Redactor:
         finds: list[tuple[int, int, str]] = []
         for form in self._forms:
             _find(data, form, finds, None)
+        spaced = [form for form in self._forms if form.spaced]
+        if b"%" in data:
+            decoded, origin = _url_decoded(data)
+            if decoded != data:
+                for form in self._forms:
+                    _find(decoded, form, finds, origin)
+        if spaced and b"+" in data:
+            plus, origin = _url_decoded(data.replace(b"+", b" "))  # same length: the map stays true
+            for form in spaced:
+                _find(plus, form, finds, origin)
         return finds
 
 
@@ -179,8 +190,28 @@ def _find(data: bytes, form: _Form, finds: list[tuple[int, int, str]], origin: l
             while padding < 2 and end < len(data) and data[end] == _PAD:
                 end += 1
                 padding += 1
+        if origin is not None:
+            first, end = origin[first], origin[end]
         finds.append((first, end, form.name))
         start = data.find(form.text, start + 1)
+
+
+def _url_decoded(data: bytes) -> tuple[bytes, list[int]]:
+    """The copy with every %XX turned into its byte, and for each byte of the copy the place it starts in the original,
+    with the original's length at the end: byte i of the copy covers data[origin[i]:origin[i + 1]]."""
+    pieces: list[bytes] = []
+    origin: list[int] = []
+    position = 0
+    for escape in _ESCAPE.finditer(data):
+        start = escape.start()
+        pieces += (data[position:start], bytes((int(data[start + 1:start + 3], 16),)))
+        origin.extend(range(position, start))
+        origin.append(start)
+        position = start + 3
+    pieces.append(data[position:])
+    origin.extend(range(position, len(data)))
+    origin.append(len(data))
+    return b"".join(pieces), origin
 
 
 def _whole_characters(data: bytes, start: int, end: int) -> tuple[int, int]:
