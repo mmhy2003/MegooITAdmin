@@ -14,6 +14,7 @@ No regular expression holds a value, and no message, repr or exception holds a v
 
 import json
 import re
+from base64 import b64encode, urlsafe_b64encode
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 
@@ -133,6 +134,7 @@ def _forms_of(value: bytes) -> Iterator[tuple[bytes, frozenset[int], frozenset[i
         yield base.hex().upper().encode(), _NONE, _NONE, False
         for text in _json_forms(base):
             yield text, _NONE, _NONE, False
+        yield from _base64_forms(base)
 
 
 def _json_forms(base: bytes) -> set[bytes]:
@@ -150,12 +152,33 @@ def _json_forms(base: bytes) -> set[bytes]:
     return {form.encode("utf-8") for form in (plain, ascii_only, go)} - {base}
 
 
+def _base64_forms(base: bytes) -> Iterator[tuple[bytes, frozenset[int], frozenset[int], bool]]:
+    """For each alphabet and each of the 3 places a value can start inside a group of 3 bytes: the letters the base
+    alone decides, and the letters that may stand just before and after them carrying 2 or 4 bits of it."""
+    for encode, letters in ((b64encode, _STANDARD), (urlsafe_b64encode, _URLSAFE)):
+        for shift in range(3):
+            encoded = encode(bytes(shift) + base + bytes(2))
+            first = -(-8 * shift // 6)
+            end_bits = 8 * (shift + len(base))
+            before = letters if 8 * shift % 6 else _NONE
+            after = letters if end_bits % 6 else _NONE
+            yield encoded[first:end_bits // 6], before, after, False
+
+
 def _find(data: bytes, form: _Form, finds: list[tuple[int, int, str]], origin: list[int] | None) -> None:
     """Appends every find of the form in data, overlapping ones included, mapped to the original through origin."""
     size = len(form.text)
     start = data.find(form.text)
     while start != -1:
         first, end = start, start + size
+        if form.before and first > 0 and data[first - 1] in form.before:
+            first -= 1
+        if form.after and end < len(data) and data[end] in form.after:
+            end += 1
+            padding = 0
+            while padding < 2 and end < len(data) and data[end] == _PAD:
+                end += 1
+                padding += 1
         finds.append((first, end, form.name))
         start = data.find(form.text, start + 1)
 

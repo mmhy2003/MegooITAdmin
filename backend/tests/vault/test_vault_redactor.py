@@ -1,3 +1,4 @@
+import base64
 import copy
 import json
 import pickle
@@ -18,6 +19,21 @@ def secrets(**values: bytes) -> Redactor:
 
 def MARKER(name: str) -> bytes:
     return f"[REDACTED:{name}]".encode()
+
+
+B64_VALUES = [b"canary-8", b"canary-09", b"canary-010", bytes([0xFB, 0xFF, 0xBF]) + b"-canary"]
+
+
+def expected_base64(prefix: bytes, value: bytes, suffix: bytes, encode, padded: bool) -> bytes:
+    """Letters wholly decided by the prefix stay, letters wholly decided by the suffix (and their padding) stay,
+    everything between, boundary letters included, is the marker."""
+    encoded = encode(prefix + value + suffix)
+    if not padded:
+        encoded = encoded.rstrip(b"=")
+    letters = len(encoded.rstrip(b"="))
+    head = len(prefix) * 8 // 6
+    tail = -(-(len(prefix) + len(value)) * 8 // 6)
+    return encoded[:head] + MARKER("X") + (encoded[tail:] if tail < letters else b"")
 
 
 def test_a_raw_value_is_replaced():
@@ -198,3 +214,29 @@ def test_a_binary_value_has_no_json_form_and_still_works():
     redactor = secrets(BIN=binary)
     assert redactor.redact_bytes(b"a " + binary + b" b") == b"a " + MARKER("BIN") + b" b"
     assert redactor.redact(f"a {binary.hex()} b") == "a [REDACTED:BIN] b"
+
+
+def test_the_fourth_base64_value_uses_each_alphabets_own_letters():
+    value = B64_VALUES[3]
+    assert {ord("+"), ord("/")} & set(base64.b64encode(value))
+    assert {ord("-"), ord("_")} & set(base64.urlsafe_b64encode(value))
+
+
+@pytest.mark.parametrize("padded", [True, False])
+@pytest.mark.parametrize("encode", [base64.b64encode, base64.urlsafe_b64encode])
+@pytest.mark.parametrize("suffix_size", range(6))
+@pytest.mark.parametrize("prefix_size", range(6))
+@pytest.mark.parametrize("value", B64_VALUES)
+def test_base64_inside_a_longer_encoded_text(value, prefix_size, suffix_size, encode, padded):
+    prefix, suffix = b"PREFIX"[:prefix_size], b"suffix"[:suffix_size]
+    text = encode(prefix + value + suffix)
+    if not padded:
+        text = text.rstrip(b"=")
+    assert secrets(X=value).redact_bytes(text) == expected_base64(prefix, value, suffix, encode, padded)
+
+
+def test_basic_authorization_header():
+    header = b"Authorization: Basic "
+    credentials = base64.b64encode(b"admin:" + VALUE)
+    head = credentials[:len(b"admin:") * 8 // 6]
+    assert secrets(CANARY=VALUE).redact_bytes(header + credentials) == header + head + MARKER("CANARY")
