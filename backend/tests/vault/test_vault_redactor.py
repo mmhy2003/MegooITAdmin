@@ -1,4 +1,5 @@
 import copy
+import json
 import pickle
 
 import pytest
@@ -8,6 +9,7 @@ from app.vault.redactor import MIN_VALUE_SIZE, Redactor, ValueTooShort
 from app.vault.value import SecretValue
 
 VALUE = b"hunter2-canary"
+JSON_VALUE = 'pa"ss\\w\nörd<&>'
 
 
 def secrets(**values: bytes) -> Redactor:
@@ -163,3 +165,36 @@ def test_redacting_twice_changes_nothing():
     assert redactor.redact(once) == once
     once_bytes = redactor.redact_bytes(b"abcdefghefghijkl")
     assert redactor.redact_bytes(once_bytes) == once_bytes
+
+
+def test_hex_is_replaced():
+    redactor = secrets(CANARY=VALUE)
+    for spelling in (VALUE.hex(), VALUE.hex().upper()):
+        assert redactor.redact(f"sum={spelling};") == "sum=[REDACTED:CANARY];"
+        assert redactor.redact_bytes(f"sum={spelling};".encode()) == b"sum=" + MARKER("CANARY") + b";"
+
+
+def test_json_spellings_are_replaced():
+    redactor = secrets(DB=JSON_VALUE.encode())
+    spellings = [
+        json.dumps(JSON_VALUE)[1:-1],
+        json.dumps(JSON_VALUE, ensure_ascii=False)[1:-1],
+        r'pa\"ss\\w\nörd' + "".join(f"\\u{ord(character):04x}" for character in "<&>"),  # Go
+    ]
+    for spelling in spellings:
+        assert redactor.redact(f"x={spelling};") == "x=[REDACTED:DB];"
+
+
+def test_a_value_inside_a_whole_json_document():
+    redactor = secrets(DB=JSON_VALUE.encode())
+    for ensure_ascii in (True, False):
+        document = json.dumps({"Env": [f"DB_PASSWORD={JSON_VALUE}"], "Name": "db"}, ensure_ascii=ensure_ascii)
+        result = redactor.redact(document)
+        assert json.loads(result)["Env"][0] == "DB_PASSWORD=[REDACTED:DB]"
+
+
+def test_a_binary_value_has_no_json_form_and_still_works():
+    binary = b"\xff\xfe\x00binary!"
+    redactor = secrets(BIN=binary)
+    assert redactor.redact_bytes(b"a " + binary + b" b") == b"a " + MARKER("BIN") + b" b"
+    assert redactor.redact(f"a {binary.hex()} b") == "a [REDACTED:BIN] b"

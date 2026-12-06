@@ -12,6 +12,7 @@ nothing recognises: redact first, then cut. Build one redactor per command and d
 
 No regular expression holds a value, and no message, repr or exception holds a value or anything computed from one."""
 
+import json
 import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ _STANDARD = frozenset(_LETTERS + b"+/")
 _URLSAFE = frozenset(_LETTERS + b"-_")
 _NONE: frozenset[int] = frozenset()
 _PAD = ord("=")
+_GO_ESCAPED = "<>&" + chr(0x2028) + chr(0x2029)  # Go's json escapes these in strings as \uXXXX
 
 
 class ValueTooShort(VaultError):
@@ -127,6 +129,25 @@ class Redactor:
 def _forms_of(value: bytes) -> Iterator[tuple[bytes, frozenset[int], frozenset[int], bool]]:
     for base in {value, value.strip()}:
         yield base, _NONE, _NONE, b" " in base
+        yield base.hex().encode(), _NONE, _NONE, False
+        yield base.hex().upper().encode(), _NONE, _NONE, False
+        for text in _json_forms(base):
+            yield text, _NONE, _NONE, False
+
+
+def _json_forms(base: bytes) -> set[bytes]:
+    """The content of a JSON string holding the base, as Python and JavaScript write it, with non-ASCII as \\uXXXX,
+    and as Go writes it. Only for a base that is valid UTF-8, and only the spellings that differ from the raw form."""
+    try:
+        text = base.decode("utf-8")
+    except UnicodeDecodeError:
+        return set()
+    plain = json.dumps(text, ensure_ascii=False)[1:-1]
+    ascii_only = json.dumps(text)[1:-1]
+    go = plain
+    for character in _GO_ESCAPED:
+        go = go.replace(character, f"\\u{ord(character):04x}")
+    return {form.encode("utf-8") for form in (plain, ascii_only, go)} - {base}
 
 
 def _find(data: bytes, form: _Form, finds: list[tuple[int, int, str]], origin: list[int] | None) -> None:
