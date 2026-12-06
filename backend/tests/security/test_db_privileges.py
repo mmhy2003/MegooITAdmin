@@ -112,8 +112,10 @@ LOGS_COLUMN_GRANTS = {
     ("servers", column, "UPDATE") for column in ("host_key_changed_at", "host_key_offered", "host_key_offered_at")
 }
 # The executor is the only role that selects the encrypted columns. It logs each use, registers the master key's
-# public half with its audit event, and reads nothing else.
+# public half with its audit event, reads the server it runs a command on and flags a changed host key, and reads
+# nothing else.
 EXECUTOR_GRANTS: dict[str, frozenset[str]] = {
+    "servers": frozenset({"SELECT"}),
     "secrets": frozenset({"SELECT"}),
     "secret_values": frozenset({"SELECT"}),
     "secret_grants": frozenset({"SELECT"}),
@@ -121,6 +123,9 @@ EXECUTOR_GRANTS: dict[str, frozenset[str]] = {
     "vault_keys": frozenset({"SELECT", "INSERT"}),
     "audit_log": frozenset({"INSERT"}),
     "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
+}
+EXECUTOR_COLUMN_GRANTS = {
+    ("servers", column, "UPDATE") for column in ("host_key_changed_at", "host_key_offered", "host_key_offered_at")
 }
 ROLE_OID = "(SELECT oid FROM pg_roles WHERE rolname = :role)"
 TABLE_GRANTS_SQL = (
@@ -216,7 +221,7 @@ async def test_the_column_grants_are_the_declared_ones():
     assert set(await _rows(COLUMN_GRANTS_SQL, COLLECTOR_ROLE)) == COLLECTOR_COLUMN_GRANTS
     assert set(await _rows(COLUMN_GRANTS_SQL, LOGS_ROLE)) == LOGS_COLUMN_GRANTS
     assert set(await _rows(COLUMN_GRANTS_SQL)) == API_COLUMN_GRANTS
-    assert set(await _rows(COLUMN_GRANTS_SQL, EXECUTOR_ROLE)) == set()
+    assert set(await _rows(COLUMN_GRANTS_SQL, EXECUTOR_ROLE)) == EXECUTOR_COLUMN_GRANTS
 
 
 async def test_the_logs_role_is_not_a_superuser_and_owns_nothing():
@@ -306,6 +311,42 @@ async def test_the_collector_role_may_flag_a_host_key_and_change_nothing_else_on
     try:
         async with owner_session() as session:
             await session.execute(text(f"SET LOCAL ROLE {COLLECTOR_ROLE}"))
+            await session.execute(text("SELECT id FROM servers WHERE id = :id FOR UPDATE"), {"id": server})
+            await session.execute(text("UPDATE servers SET host_key_offered = NULL WHERE id = :id"), {"id": server})
+            with pytest.raises(DBAPIError) as exc:
+                await session.execute(text("UPDATE servers SET name = 'x' WHERE id = :id"), {"id": server})
+            await session.rollback()
+        assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+    finally:
+        async with owner_session() as session:
+            await session.execute(text("DELETE FROM servers WHERE id = :id"), {"id": server})
+            await session.execute(text("DELETE FROM server_groups WHERE id = :id"), {"id": group})
+            await session.commit()
+
+
+async def test_the_executor_role_may_flag_a_host_key_and_change_nothing_else_on_servers():
+    async with owner_session() as session:
+        group = (
+            await session.execute(
+                text(
+                    "INSERT INTO server_groups (id, name)"
+                    " VALUES (gen_random_uuid(), 'Executor probe group') RETURNING id"
+                )
+            )
+        ).scalar_one()
+        server = (
+            await session.execute(
+                text(
+                    "INSERT INTO servers (id, server_group_id, name, address, port, os)"
+                    " VALUES (gen_random_uuid(), :group, 'executor-probe', '10.0.0.27', 22, 'linux') RETURNING id"
+                ),
+                {"group": group},
+            )
+        ).scalar_one()
+        await session.commit()
+    try:
+        async with owner_session() as session:
+            await session.execute(text(f"SET LOCAL ROLE {EXECUTOR_ROLE}"))
             await session.execute(text("SELECT id FROM servers WHERE id = :id FOR UPDATE"), {"id": server})
             await session.execute(text("UPDATE servers SET host_key_offered = NULL WHERE id = :id"), {"id": server})
             with pytest.raises(DBAPIError) as exc:

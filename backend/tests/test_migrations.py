@@ -823,5 +823,15 @@ def test_0020_goes_down_and_up_again():
     assert _vault_objects() == [(*VAULT_TABLES, True)]
 
 
+def test_0021_goes_down_and_up_again():
+    reads_servers = "SELECT has_table_privilege('megooitadmin_executor', 'servers', 'SELECT')"
+    command.downgrade(_config(), "0020")
+    try:
+        assert _fetch(reads_servers) == [(False,)]
+    finally:
+        upgrade_to_head()
+    assert _fetch(reads_servers) == [(True,)]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())
