@@ -1,19 +1,25 @@
-"""The executor's flow (PRD §10.3): the checks before anything is opened, the use recorded first, then the values."""
+"""The executor's flow (PRD §10.3): the checks before anything is opened, the use recorded first, then the values,
+then the command on the fake server with its values on stdin and its output redacted."""
 
+import hashlib
+import logging
+import socket
 import uuid
 from uuid import UUID
 
+import asyncssh
 import pytest
 from conftest import owner_session
-from executor_helpers import ask, audit_rows, server, stored_secret, usage_rows
+from executor_helpers import ask, audit_rows, server, stored_secret, usage_rows, without_bash
 from pydantic import ValidationError
-from sqlalchemy import func, update
+from sqlalchemy import func, select, text, update
 
 from app.audit import AuditChainBusy
 from app.executor import service
 from app.executor.schemas import ExecutionRequest
 from app.executor.service import ExecutionFailed
 from app.inventory.models import Server
+from app.ssh.hostkeys import openssh_line
 from app.vault.backend import DatabaseSecretBackend
 from app.vault.models import SealedValue
 
@@ -301,3 +307,174 @@ def test_a_request_with_sixteen_secrets_fits():
         {"server_id": SERVER_ID, "command": "true", "secrets": [f"S{i}" for i in range(16)]}
     )
     assert len(request.secrets) == 16
+
+
+# execute(): the command runs on the fake server, its values on stdin, and the answer is redacted.
+
+SECRET_VALUE = b"s3cr3t-for-tests-1"  # 18 bytes
+
+
+async def _finished():
+    [finished] = await audit_rows("execution.finished")
+    return finished
+
+
+async def _no_row_holds(value: bytes) -> None:
+    async with owner_session() as session:
+        for table in ("audit_log", "secret_usage"):
+            rows = await session.execute(text(f"SELECT t::text FROM {table} t"))
+            for (row,) in rows:
+                assert value.decode() not in row, table
+
+
+async def test_a_command_using_a_secret_runs_and_its_output_is_redacted(executor, fake_server):
+    target = await server(fake_server, "db-01")
+    await stored_secret("TEST_SECRET", SECRET_VALUE, server_id=target.id)
+
+    result = await executor.execute(ask(target.id, 'echo "$TEST_SECRET"; echo ok', secrets=["TEST_SECRET"]))
+
+    assert result.exit_status == 0
+    assert result.output == "[REDACTED:TEST_SECRET]\nok\n"
+    assert (result.shell, result.timed_out, result.truncated) == ("bash", False, False)
+    assert result.output_bytes == len(SECRET_VALUE) + len(b"\nok\n")
+    finished = await _finished()
+    assert finished.result == "success"
+    assert finished.context["execution_id"] == str(result.execution_id)
+    assert finished.result_detail == {
+        "exit_status": 0,
+        "timed_out": False,
+        "shell": "bash",
+        "duration_ms": result.duration_ms,
+        "output_bytes": result.output_bytes,
+        "truncated": False,
+        "output_sha256": hashlib.sha256(result.output.encode()).hexdigest(),
+    }
+    await _no_row_holds(SECRET_VALUE)
+
+
+async def test_a_command_without_secrets_runs(executor, fake_server):
+    target = await server(fake_server, "web-01")
+
+    result = await executor.execute(ask(target.id, "echo hello"))
+
+    assert (result.exit_status, result.output) == (0, "hello\n")
+    assert (await _finished()).result == "success"
+
+
+async def test_error_output_is_mixed_in_where_it_was_printed(executor, fake_server):
+    target = await server(fake_server, "web-01")
+
+    result = await executor.execute(ask(target.id, "echo a; echo b >&2; echo c"))
+
+    assert result.output == "a\nb\nc\n"
+
+
+async def test_a_non_zero_exit_is_a_failure_event(executor, fake_server):
+    target = await server(fake_server, "web-01")
+
+    result = await executor.execute(ask(target.id, "exit 7"))
+
+    assert (result.exit_status, result.timed_out) == (7, False)
+    finished = await _finished()
+    assert (finished.result, finished.result_detail["exit_status"]) == ("failure", 7)
+
+
+async def test_a_timeout_is_reported(executor, fake_server):
+    target = await server(fake_server, "web-01")
+
+    result = await executor.execute(ask(target.id, "sleep 30", timeout_seconds=1))
+
+    assert (result.exit_status, result.timed_out) == (124, True)
+    assert result.duration_ms >= 1000
+    finished = await _finished()
+    assert finished.result == "failure"
+    assert finished.result_detail["timed_out"] is True
+
+
+async def test_a_long_output_is_cut_and_marked(executor, fake_server):
+    target = await server(fake_server, "web-01")
+
+    result = await executor.execute(
+        ask(target.id, "head -c 300000 /dev/zero | tr '\\0' x", max_output_bytes=1000)
+    )
+
+    assert result.output == "x" * 1000
+    assert (result.truncated, result.output_bytes, result.exit_status) == (True, 300000, 0)
+    detail = (await _finished()).result_detail
+    assert (detail["truncated"], detail["output_bytes"]) == (True, 300000)
+    assert detail["output_sha256"] == hashlib.sha256(b"x" * 1000).hexdigest()
+
+
+async def test_sh_runs_where_bash_is_missing(executor, fake_server):
+    target = await server(fake_server, "ops-01", username="ops")
+
+    with without_bash(fake_server):
+        result = await executor.execute(ask(target.id, "echo $0"))
+
+    assert (result.shell, result.exit_status) == ("sh", 0)
+    assert (await _finished()).result_detail["shell"] == "sh"
+
+
+async def test_no_timeout_command_ends_with_timeout_unavailable(executor, fake_server):
+    target = await server(fake_server, "db-01")
+    secret = await stored_secret("TEST_SECRET", SECRET_VALUE, server_id=target.id)
+
+    with fake_server.hidden("/usr/bin/timeout"), pytest.raises(ExecutionFailed) as failed:
+        await executor.execute(ask(target.id, 'echo "$TEST_SECRET"', secrets=["TEST_SECRET"]))
+
+    assert (failed.value.status, failed.value.reason) == (409, "timeout_unavailable")
+    await _ended_with("timeout_unavailable", secret)
+
+
+async def test_a_host_key_change_flags_the_server(executor, fake_server):
+    target = await server(fake_server, "db-01")
+    await _set(target.id, host_key=openssh_line(asyncssh.generate_private_key("ssh-ed25519")))
+
+    with pytest.raises(ExecutionFailed) as failed:
+        await executor.execute(ask(target.id, "true"))
+
+    assert (failed.value.status, failed.value.reason) == (502, "host_key_changed")
+    async with owner_session() as session:
+        flagged = await session.scalar(select(Server.host_key_changed_at).where(Server.id == target.id))
+    assert flagged is not None
+    [mismatch] = await audit_rows("server.host_key_mismatch")
+    assert mismatch.target_id == str(target.id)
+    finished = await _finished()
+    assert (finished.result, finished.result_detail) == ("error", {"reason": "host_key_changed"})
+
+
+def _closed_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+async def test_an_unreachable_server_is_502(executor, fake_server):
+    target = await server(fake_server, "gone-01")
+    await _set(target.id, address="127.0.0.1", port=_closed_port())
+
+    with pytest.raises(ExecutionFailed) as failed:
+        await executor.execute(ask(target.id, "true"))
+
+    assert (failed.value.status, failed.value.reason) == (502, "unreachable")
+    finished = await _finished()
+    assert (finished.result, finished.result_detail) == ("error", {"reason": "unreachable"})
+
+
+async def test_the_log_holds_no_value_and_no_output(executor, fake_server, caplog):
+    target = await server(fake_server, "db-01")
+    await stored_secret("TEST_SECRET", SECRET_VALUE, server_id=target.id)
+
+    with caplog.at_level(logging.DEBUG):
+        # The output's last line is computed on the server, so the command's text does not hold it.
+        result = await executor.execute(
+            ask(target.id, 'echo "$TEST_SECRET"; echo out-$((6*7))-put', secrets=["TEST_SECRET"])
+        )
+
+    assert result.output == "[REDACTED:TEST_SECRET]\nout-42-put\n"
+    lines = [record.getMessage() for record in caplog.records]
+    assert any(str(result.execution_id) in line and "TEST_SECRET" in line for line in lines), lines
+    for line in lines:
+        assert SECRET_VALUE.decode() not in line
+        assert "out-42-put" not in line
+        assert "REDACTED" not in line

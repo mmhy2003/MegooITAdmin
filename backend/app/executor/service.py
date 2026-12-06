@@ -1,11 +1,13 @@
 """One execution, from the request to the answer (PRD §10.3). The only unit that holds values.
 
 The checks come first and open nothing. Then the use is recorded and committed: the secret_usage rows with
-execution.started. Only then are the values opened, so a value is never opened without a record.
+execution.started. Only then are the values opened, so a value is never opened without a record. Then the script, the
+export lines and the command, goes to a shell's stdin on the server, and the output is redacted, then cut.
 
 No message, repr, exception, event or log line holds a value or anything computed from one: secrets are named."""
 
 import logging
+import time
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -16,10 +18,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.audit import AuditChainBusy, Event, record
 from app.core.config import Settings
 from app.executor import audit
-from app.executor.output import margin_for
-from app.executor.schemas import ExecutionRequest
-from app.executor.script import NotExportable, quote
+from app.executor.output import margin_for, redact_and_cut
+from app.executor.schemas import ExecutionRequest, ExecutionResult
+from app.executor.script import NotExportable, build_script, quote
+from app.inventory.connection import ConnectionRefused, open_connection
 from app.inventory.models import Server
+from app.ssh import client
 from app.vault.backend import DatabaseSecretBackend
 from app.vault.crypto import MasterKey, VaultError
 from app.vault.models import Secret, SecretGrant, SecretUsage
@@ -28,9 +32,21 @@ from app.vault.value import SecretValue
 
 logger = logging.getLogger("app.executor")
 
+# The reasons of a failure to reach the server or of a broken connection; any other SshFailure is ssh_error.
+_SSH_REASONS: dict[type[client.SshFailure], str] = {
+    client.HostKeyChanged: "host_key_changed",
+    client.Unreachable: "unreachable",
+    client.KeyRefused: "key_refused",
+}
+
+
+def _ssh_reason(failure: client.SshFailure) -> str:
+    return _SSH_REASONS.get(type(failure), "ssh_error")
+
 
 class ExecutionFailed(Exception):
-    """The execution ended before its command ran: the status to answer and the reason, never a value."""
+    """The execution ended before its command ran, or its connection broke: the status to answer and the reason, never
+    a value."""
 
     def __init__(self, status: int, reason: str) -> None:
         super().__init__(reason)
@@ -77,15 +93,18 @@ class Executor:
         )
         return ExecutionFailed(status, reason)
 
-    async def _end(self, execution_id: UUID, server: Server, reason: str) -> ExecutionFailed:
-        """execution.finished with the result error, after the use was recorded. A failed write is logged: the
-        caller still gets the reason."""
+    async def _finish(self, execution_id: UUID, event: Event) -> None:
+        """execution.finished in its own transaction. A failed write is logged: the caller still gets the answer."""
         try:
-            await self._record_alone(audit.finished_error(execution_id, server, reason))
+            await self._record_alone(event)
         except (AuditChainBusy, SQLAlchemyError, OSError):
             logger.exception("execution %s: execution.finished could not be written", execution_id)
+
+    async def _end(self, execution_id: UUID, server: Server, reason: str, status: int = 409) -> ExecutionFailed:
+        """execution.finished with the result error, after the use was recorded."""
+        await self._finish(execution_id, audit.finished_error(execution_id, server, reason))
         logger.info("execution %s on %s ended: %s", execution_id, server.name, reason)
-        return ExecutionFailed(409, reason)
+        return ExecutionFailed(status, reason)
 
     def _bounds(self, request: ExecutionRequest) -> tuple[int, int]:
         settings = self._settings
@@ -165,6 +184,76 @@ class Executor:
         exports = [(secret.env_var, values[secret.name].reveal()) for secret in secrets]
         margin = margin_for(max((len(value) for _, value in exports), default=0))
         return Prepared(execution_id, server, names, exports, redactor, margin, cap, timeout)
+
+    async def execute(self, request: ExecutionRequest) -> ExecutionResult:
+        """Prepares the execution, then runs its script on the server and answers the redacted output, cut to the
+        cap. ExecutionFailed with the status and reason when it stops before the command ran or the connection
+        broke. The values and the redactor are dropped when it returns."""
+        prepared = await self.prepare(request)
+        try:
+            return await self._run(request, prepared)
+        finally:
+            prepared.exports.clear()
+            prepared.redactor = None
+            del prepared
+
+    async def _run(self, request: ExecutionRequest, prepared: Prepared) -> ExecutionResult:
+        execution_id, server = prepared.execution_id, prepared.server
+        started = time.monotonic()
+        try:
+            async with open_connection(server, actor=audit.EXECUTOR, source=None) as conn:
+                info = await client.shell_of(conn)
+                result = None  # without timeout nothing runs: the server could not end the command
+                if info.has_timeout:
+                    result = await client.run_stdin_script(
+                        conn,
+                        info.shell,
+                        build_script(prepared.exports, request.command),
+                        timeout=prepared.timeout,
+                        keep=prepared.cap + prepared.margin,
+                    )
+        except ConnectionRefused as refused:
+            raise await self._end(execution_id, server, refused.detail) from None
+        except client.SshFailure as failure:
+            raise await self._end(execution_id, server, _ssh_reason(failure), 502) from None
+        if result is None:
+            raise await self._end(execution_id, server, "timeout_unavailable")
+        duration_ms = int((time.monotonic() - started) * 1000)
+
+        cut = redact_and_cut(result.kept, result.output_bytes, prepared.cap, prepared.margin, prepared.redactor)
+        timed_out = result.clock_ran_out or (
+            result.exit_status in (124, 137) and duration_ms >= prepared.timeout * 1000
+        )
+        event = audit.finished(
+            execution_id,
+            server,
+            exit_status=result.exit_status,
+            timed_out=timed_out,
+            shell=info.shell,
+            duration_ms=duration_ms,
+            output_bytes=result.output_bytes,
+            truncated=cut.truncated,
+            output_sha256=cut.sha256,
+        )
+        await self._finish(execution_id, event)
+        outcome = "timed out" if timed_out else f"exit {result.exit_status}"
+        logger.info(
+            "execution %s on %s ran: %s (secrets %s)",
+            execution_id,
+            server.name,
+            outcome,
+            ", ".join(prepared.names) or "none",
+        )
+        return ExecutionResult(
+            execution_id=execution_id,
+            exit_status=result.exit_status,
+            output=cut.output.decode("utf-8", "replace"),
+            output_bytes=result.output_bytes,
+            truncated=cut.truncated,
+            timed_out=timed_out,
+            shell=info.shell,
+            duration_ms=duration_ms,
+        )
 
     async def _secrets(
         self, session: AsyncSession, server: Server, asked: list[str]
