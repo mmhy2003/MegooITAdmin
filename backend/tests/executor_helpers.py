@@ -1,5 +1,5 @@
 """Shared helpers of the executor tests: stored secrets, the rows the executor wrote, requests, servers pinned to the
-fake server, and a fake server account without bash."""
+fake server, a fake server account without bash, and a client of the executor's door."""
 
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -9,15 +9,21 @@ from uuid import UUID
 
 from collector_helpers import pinned_server
 from conftest import owner_session
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 from vault_helpers import make_secret
 
+from app.core.config import get_settings
 from app.core.db import SessionLocal
+from app.executor.main import create_app
 from app.executor.schemas import ExecutionRequest
+from app.vault import keys
 from app.vault.backend import DatabaseSecretBackend
 from app.vault.value import SecretValue
 
 server = pinned_server
+# The door's token in tests. Never a real installation's token.
+DOOR_TOKEN = "t" * 40
 
 
 async def stored_secret(
@@ -85,3 +91,18 @@ def without_bash(fake_server, user: str = "ops") -> Iterator[None]:
     finally:
         restored = fake_server.exec("usermod", "-s", "/bin/bash", user)
         assert restored.returncode == 0, restored.stderr
+
+
+def door_app(executor_sessions, token: str | None = DOOR_TOKEN):
+    """The executor's door with this token, its role's sessions and this run's master key."""
+    settings = get_settings().model_copy(update={"executor_token": token})
+    return create_app(settings, sessions=executor_sessions, private_half=keys.load_key_file())
+
+
+def door_client(app) -> AsyncClient:
+    """A client of the door that calls from 127.0.0.1."""
+    return AsyncClient(transport=ASGITransport(app, client=("127.0.0.1", 50000)), base_url="http://test")
+
+
+def bearer(token: str = DOOR_TOKEN) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}

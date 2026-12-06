@@ -268,6 +268,15 @@ async def executor(clean_vault, executor_sessions, fake_server, monkeypatch: pyt
     return Executor(executor_sessions, keys.load_key_file(), get_settings())
 
 
+@pytest.fixture
+async def executor_door(executor, executor_sessions):
+    """A client of the executor's door, opened with the test token (executor_helpers.DOOR_TOKEN)."""
+    from executor_helpers import door_app, door_client
+
+    async with door_client(door_app(executor_sessions)) as client:
+        yield client
+
+
 @pytest.fixture(scope="session")
 def fake_server():
     """The fake sshd of the test set, prepared by megoo-setup.sh, with this run's platform key."""
