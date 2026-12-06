@@ -10,11 +10,11 @@ from app.executor.main import exec_address
 
 def main() -> int:
     settings = get_settings()
-    url = f"http://{exec_address(settings.database_url)}:{settings.executor_port}/internal/health"
     try:
+        url = f"http://{exec_address(settings.database_url)}:{settings.executor_port}/internal/health"
         with urllib.request.urlopen(url, timeout=2) as response:
             return 0 if response.status == 200 else 1
-    except OSError:  # refused, timed out, or an HTTP error such as 503
+    except OSError:  # an unresolvable database host, refused, timed out, or an HTTP error such as 503
         return 1
 
 

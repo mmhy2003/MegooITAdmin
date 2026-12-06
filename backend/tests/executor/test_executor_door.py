@@ -174,13 +174,16 @@ def test_main_stops_with_status_1_on_a_short_token(monkeypatch, clear_settings):
     monkeypatch.setenv("EXECUTOR_TOKEN", "t" * 31)
     get_settings.cache_clear()
 
+    started = []
+
     async def start():
-        raise AssertionError("the database was reached")
+        started.append(True)
 
     monkeypatch.setattr(process, "_start", start)
     with pytest.raises(SystemExit) as stopped:
         process.main()
     assert stopped.value.code == 1
+    assert started == []
 
 
 def test_health_is_1_when_nothing_listens(monkeypatch, clear_settings):
@@ -188,6 +191,13 @@ def test_health_is_1_when_nothing_listens(monkeypatch, clear_settings):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     monkeypatch.setenv("EXECUTOR_PORT", str(port))
+    get_settings.cache_clear()
+
+    assert health.main() == 1
+
+
+def test_health_is_1_when_the_database_host_does_not_resolve(monkeypatch, clear_settings):
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://u:p@nowhere.invalid:5432/x")
     get_settings.cache_clear()
 
     assert health.main() == 1
