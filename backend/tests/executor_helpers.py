@@ -1,7 +1,74 @@
-"""Shared helpers of the executor tests: a fake server account without bash."""
+"""Shared helpers of the executor tests: stored secrets, the rows the executor wrote, requests, servers pinned to the
+fake server, and a fake server account without bash."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from types import EllipsisType
+from typing import Any
+from uuid import UUID
+
+from collector_helpers import pinned_server
+from conftest import owner_session
+from sqlalchemy import text
+from vault_helpers import make_secret
+
+from app.core.db import SessionLocal
+from app.executor.schemas import ExecutionRequest
+from app.vault.backend import DatabaseSecretBackend
+from app.vault.value import SecretValue
+
+server = pinned_server
+
+
+async def stored_secret(
+    name: str,
+    value: bytes,
+    *,
+    server_id: UUID | None = None,
+    env_var: str | None | EllipsisType = ...,
+    group_id: UUID | None = None,
+) -> UUID:
+    """A secret with its value put through the API's role, exported as env_var (its name unless told otherwise) and
+    allowed on server_id when one is given. A platform secret when group_id is None."""
+    secret = await make_secret(name, group_id, env_var=name if env_var is ... else env_var)
+    async with SessionLocal() as session:
+        await DatabaseSecretBackend(session).put(secret, SecretValue(value))
+        await session.commit()
+    if server_id is not None:
+        async with owner_session() as session:
+            await session.execute(
+                text("INSERT INTO secret_grants (id, secret_id, server_id) VALUES (gen_random_uuid(), :s, :server)"),
+                {"s": secret, "server": server_id},
+            )
+            await session.commit()
+    return secret
+
+
+async def audit_rows(action: str) -> list[Any]:
+    """The events with this action, oldest first, read as the owner."""
+    async with owner_session() as session:
+        rows = await session.execute(
+            text(
+                "SELECT action, result, result_detail, context, target_id FROM audit_log"
+                " WHERE action = :action ORDER BY seq"
+            ),
+            {"action": action},
+        )
+        return list(rows)
+
+
+async def usage_rows(secret_id: UUID) -> list[Any]:
+    """The secret's secret_usage rows, read as the owner."""
+    async with owner_session() as session:
+        rows = await session.execute(
+            text("SELECT secret_id, server_id, server_name, tool FROM secret_usage WHERE secret_id = :s"),
+            {"s": secret_id},
+        )
+        return list(rows)
+
+
+def ask(server_id: UUID, command: str = "true", secrets: Iterable[str] = (), **fields: Any) -> ExecutionRequest:
+    return ExecutionRequest(server_id=server_id, command=command, secrets=list(secrets), **fields)
 
 
 @contextmanager
