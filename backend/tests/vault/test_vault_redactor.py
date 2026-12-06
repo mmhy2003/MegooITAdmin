@@ -1,0 +1,165 @@
+import copy
+import pickle
+
+import pytest
+
+from app.vault.crypto import VaultError
+from app.vault.redactor import MIN_VALUE_SIZE, Redactor, ValueTooShort
+from app.vault.value import SecretValue
+
+VALUE = b"hunter2-canary"
+
+
+def secrets(**values: bytes) -> Redactor:
+    return Redactor({name: SecretValue(value) for name, value in values.items()})
+
+
+def MARKER(name: str) -> bytes:
+    return f"[REDACTED:{name}]".encode()
+
+
+def test_a_raw_value_is_replaced():
+    redactor = secrets(CANARY=VALUE)
+    cases = [
+        ("hunter2-canary", "[REDACTED:CANARY]"),
+        ("hunter2-canary is here", "[REDACTED:CANARY] is here"),
+        ("password: hunter2-canary", "password: [REDACTED:CANARY]"),
+        ("a=hunter2-canary;b=1", "a=[REDACTED:CANARY];b=1"),
+        ("a hunter2-canary b hunter2-canary", "a [REDACTED:CANARY] b [REDACTED:CANARY]"),
+    ]
+    for text, expected in cases:
+        assert redactor.redact(text) == expected
+        assert redactor.redact_bytes(text.encode()) == expected.encode()
+
+
+def test_a_text_without_a_value_comes_back_unchanged():
+    redactor = secrets(CANARY=VALUE)
+    text = "nothing to see: hunter2 canary"
+    data = text.encode()
+    assert redactor.redact(text) is text
+    assert redactor.redact_bytes(data) is data
+
+
+def test_a_redactor_without_secrets_changes_nothing():
+    redactor = Redactor({})
+    text = "hunter2-canary"
+    data = text.encode()
+    assert redactor.names == ()
+    assert redactor.redact(text) is text
+    assert redactor.redact_bytes(data) is data
+
+
+def test_values_that_overlap_give_one_stretch_with_two_markers():
+    redactor = secrets(A=b"abcdefgh", B=b"efghijkl")
+    assert redactor.redact("x abcdefghijkl y") == "x [REDACTED:A][REDACTED:B] y"
+    assert redactor.redact_bytes(b"x abcdefghijkl y") == b"x " + MARKER("A") + MARKER("B") + b" y"
+
+
+def test_values_that_touch_are_joined():
+    redactor = secrets(A=b"abcdefgh", B=b"efghijkl")
+    assert redactor.redact("abcdefghefghijkl") == "[REDACTED:A][REDACTED:B]"
+    assert redactor.redact_bytes(b"abcdefghefghijkl") == MARKER("A") + MARKER("B")
+
+
+def test_a_value_inside_another_gives_the_longer_ones_marker():
+    redactor = secrets(SHORT=b"abcdefgh", LONG=b"abcdefghXYZ")
+    assert redactor.redact("abcdefghXYZ") == "[REDACTED:LONG]"
+    assert redactor.redact("abcdefgh!") == "[REDACTED:SHORT]!"
+    assert redactor.redact_bytes(b"abcdefghXYZ") == MARKER("LONG")
+
+
+def test_a_value_that_overlaps_itself_gives_one_marker():
+    redactor = secrets(Z=b"zzzzzzzz")
+    assert redactor.redact("z" * 12) == "[REDACTED:Z]"
+    assert redactor.redact("zzzzzzzz-zzzzzzzz") == "[REDACTED:Z]-[REDACTED:Z]"
+    assert redactor.redact_bytes(b"z" * 12) == MARKER("Z")
+
+
+def test_two_secrets_with_the_same_value_give_one_marker():
+    assert Redactor({"b_token": SecretValue(VALUE), "A_TOKEN": SecretValue(VALUE)}).redact(
+        "t=hunter2-canary") == "t=[REDACTED:A_TOKEN]"
+    assert Redactor({"a_token": SecretValue(VALUE), "B_TOKEN": SecretValue(VALUE)}).redact(
+        "t=hunter2-canary") == "t=[REDACTED:a_token]"
+
+
+def test_a_value_under_eight_bytes_is_refused():
+    assert MIN_VALUE_SIZE == 8
+    assert issubclass(ValueTooShort, VaultError)
+    secrets(DB_PIN=b"12345678")
+    for value in (b"1234567", b"  abcde\n"):
+        with pytest.raises(ValueTooShort) as raised:
+            secrets(DB_PIN=value)
+        message = str(raised.value)
+        assert message == "DB_PIN: a value needs at least 8 bytes to be redacted"
+        assert value.strip().decode() not in message
+
+
+def test_a_value_with_a_trailing_line_break_is_found_without_it():
+    redactor = secrets(X=b"hunter2-canary\n")
+    assert redactor.redact("user=hunter2-canary;") == "user=[REDACTED:X];"
+    assert redactor.redact("user=hunter2-canary\n") == "user=[REDACTED:X]"
+
+
+def test_names_are_checked():
+    value = SecretValue(VALUE)
+    for bad in ("", "bad name", "x" * 65, "é"):
+        with pytest.raises(ValueError):
+            Redactor({bad: value})
+    with pytest.raises(ValueError):
+        Redactor({"Token": value, "TOKEN": SecretValue(b"other-canary")})
+    with pytest.raises(TypeError):
+        Redactor({1: value})  # type: ignore[dict-item]
+    with pytest.raises(TypeError):
+        Redactor({"TOKEN": VALUE})  # type: ignore[dict-item]
+    with pytest.raises(TypeError):
+        Redactor([("TOKEN", value)])  # type: ignore[arg-type]
+    redactor = secrets(b=b"bbbbbbbb", A=b"aaaaaaaa", C=b"cccccccc")
+    assert redactor.names == ("A", "C", "b")
+    Redactor({"a.b-c_9" + "x" * 57: value})
+
+
+def test_only_str_and_bytes_are_accepted():
+    redactor = secrets(CANARY=VALUE)
+    with pytest.raises(TypeError):
+        redactor.redact(b"x")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        redactor.redact_bytes("x")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        redactor.redact_bytes(bytearray(b"x"))  # type: ignore[arg-type]
+
+
+def test_nothing_leaks_from_the_redactor():
+    redactor = secrets(B_TOKEN=VALUE, A_TOKEN=b"another-canary")
+    assert repr(redactor) == "Redactor(A_TOKEN, B_TOKEN)"
+    assert str(redactor) == "Redactor(A_TOKEN, B_TOKEN)"
+    for protocol in range(pickle.HIGHEST_PROTOCOL + 1):
+        with pytest.raises(TypeError):
+            pickle.dumps(redactor, protocol=protocol)
+    with pytest.raises(TypeError):
+        copy.copy(redactor)
+    with pytest.raises(TypeError):
+        copy.deepcopy(redactor)
+    with pytest.raises(TypeError):
+        redactor.__getstate__()
+
+
+def test_text_handling():
+    redactor = secrets(CANARY=VALUE)
+    assert redactor.redact("пароль: hunter2-canary 🔑") == "пароль: [REDACTED:CANARY] 🔑"
+    assert secrets(CANARY="pässwört-canary".encode()).redact("é pässwört-canary ü") == "é [REDACTED:CANARY] ü"
+    assert redactor.redact("\udc80 hunter2-canary \ud800") == "\udc80 [REDACTED:CANARY] \ud800"
+    binary = b"\x00\xff\xfe-binary-\x01"
+    assert secrets(BIN=binary).redact_bytes(b"\xff" + binary + b"\x00") == b"\xff" + MARKER("BIN") + b"\x00"
+
+
+def test_a_stretch_in_a_str_ends_on_whole_characters():
+    assert secrets(X=b"\xa4ssw\xc3\xb6rt-canary").redact("pässwört-canary!") == "p[REDACTED:X]!"
+    assert secrets(X=b"canary-p\xc3").redact("canary-pä.") == "[REDACTED:X]."
+
+
+def test_redacting_twice_changes_nothing():
+    redactor = secrets(A=b"abcdefgh", B=b"efghijkl", CANARY=VALUE)
+    once = redactor.redact("x abcdefghijkl y hunter2-canary")
+    assert redactor.redact(once) == once
+    once_bytes = redactor.redact_bytes(b"abcdefghefghijkl")
+    assert redactor.redact_bytes(once_bytes) == once_bytes
