@@ -1,17 +1,21 @@
 """The executor's door (PRD §10.3): one route for executions, behind a shared token, and shut while no token is set.
 The health route needs no token. The door serves no documentation."""
 
+import logging
 import uuid
+from contextlib import asynccontextmanager
 
 import pytest
 from conftest import owner_session
 from executor_helpers import server, stored_secret
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from app.core.config import get_settings
 from app.executor.main import create_app, exec_address
 from app.vault import keys
+from app.vault.crypto import generate_master_key
 
 TOKEN = "t" * 40
 ANSWER = {"execution_id", "exit_status", "output", "output_bytes", "truncated", "timed_out", "shell", "duration_ms"}
@@ -75,15 +79,40 @@ async def test_a_wrong_token_gives_401_and_access_denied(door, headers):
 
 
 def test_a_short_token_stops_the_start(executor_sessions):
+    def start(token: str):
+        settings = get_settings().model_copy(update={"executor_token": token})
+        return create_app(settings, sessions=executor_sessions, private_half=generate_master_key())
+
     with pytest.raises(RuntimeError, match="EXECUTOR_TOKEN"):
-        _app(executor_sessions, "t" * 31)
-    assert _app(executor_sessions, "t" * 32) is not None
+        start("t" * 31)
+    assert start("t" * 32) is not None
 
 
 async def test_health_needs_no_token(door):
     response = await door.get("/internal/health")
 
     assert (response.status_code, response.json()) == (200, {"status": "ok"})
+
+
+@pytest.mark.parametrize(
+    "error",
+    [OSError("connection refused"), OperationalError("SELECT 1", {}, OSError("the database is down"))],
+    ids=["os", "sqlalchemy"],
+)
+async def test_health_without_the_database_gives_503(caplog, error):
+    @asynccontextmanager
+    async def unreachable():
+        raise error
+        yield
+
+    settings = get_settings().model_copy(update={"executor_token": TOKEN})
+    app = create_app(settings, sessions=unreachable, private_half=generate_master_key())
+    with caplog.at_level(logging.ERROR, logger="app.executor"):
+        async with _client(app) as client:
+            response = await client.get("/internal/health")
+
+    assert (response.status_code, response.json()) == (503, {"detail": "database_unavailable"})
+    assert "the database could not be reached" in caplog.text
 
 
 async def test_a_request_runs_through_the_door(door, fake_server):
