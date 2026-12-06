@@ -50,7 +50,8 @@ Run these before any merge:
 - **Backend** (`backend/`): `megoocolab-runner services run test -- uv run pytest`, then the container start-up
   tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts PostgreSQL with
   TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
-  `TEST_DATABASE_COLLECTOR_URL` for the collector's role and `TEST_DATABASE_LOGS_URL` for the logs worker's role.
+  `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role and
+  `TEST_DATABASE_EXECUTOR_URL` for the executor's role.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start; its tests call `sweep()` themselves.
 - **Frontend** (`frontend/`): `npx tsc --noEmit`, `npx eslint <changed files>` and `npm test`, then the image
@@ -59,8 +60,11 @@ Run these before any merge:
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
-  socket-coverage and remote-access suites. The secret-leak and approval-bypass
-  suites join it with Phases 3 and 4. The remote-access suite covers the terminal (`WS /api/ws/terminal`), the
+  socket-coverage, remote-access and vault-storage suites. The secret-leak and approval-bypass suites join it with
+  Phases 3 and 4. The vault-storage suite covers the vault's tables: only `megooitadmin_executor` selects
+  `secret_values.wrapped_key` and `ciphertext`, the API seals a value but never opens it, a stored canary appears
+  nowhere in the database, and a group secret stays on its group's servers. The remote-access suite covers the
+  terminal (`WS /api/ws/terminal`), the
   Owner's watch socket (`WS /api/ws/terminal/watch`) and the recordings: encrypted pieces in
   `session_recording_chunks`, replayed only by Owners and Auditors. It also covers the Files panel's routes
   (`/api/remote-sessions/{id}/files…`): only the session's own person and sign-in, the File transfer switch,
@@ -97,6 +101,8 @@ that file. CI does not replace the checks above: run them before you push.
   (nothing more), and adds the table to `API_GRANTS` in `backend/tests/security/test_db_privileges.py`. A table
   without a grant stays closed to the backend. A table the collector needs is granted to `megooitadmin_collector`
   in its migration too, and declared in `COLLECTOR_GRANTS` (column grants in `COLLECTOR_COLUMN_GRANTS`).
+  A table the executor needs is granted to `megooitadmin_executor` in its migration and declared in
+  `EXECUTOR_GRANTS`.
 
 ## Safety
 

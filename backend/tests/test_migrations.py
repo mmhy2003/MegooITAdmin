@@ -804,5 +804,24 @@ def test_0019_goes_down_and_up_again_and_copies_manage_processes():
     assert _manage_services_column() == [("manage_services",)]
 
 
+VAULT_TABLES = ("vault_keys", "secrets", "secret_values", "secret_grants", "secret_usage")
+
+
+def _vault_objects() -> list:
+    return _fetch(
+        f"SELECT {', '.join(f'to_regclass({t!r})' for t in VAULT_TABLES)},"
+        " EXISTS (SELECT FROM pg_roles WHERE rolname = 'megooitadmin_executor')"
+    )
+
+
+def test_0020_goes_down_and_up_again():
+    command.downgrade(_config(), "0019")
+    try:
+        assert _vault_objects() == [(None, None, None, None, None, False)]
+    finally:
+        upgrade_to_head()
+    assert _vault_objects() == [(*VAULT_TABLES, True)]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

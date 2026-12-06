@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     database_collector_url: str | None = None
     # The logs role's URL, for the entrypoint's password step only (DATABASE_LOGS_URL). The API never gets it.
     database_logs_url: str | None = None
+    # The executor role's URL (DATABASE_EXECUTOR_URL), for the entrypoint's password step and python -m app.vault.cli.
+    # The API never gets it.
+    database_executor_url: str | None = None
+    # The private half of the vault's master key, on the executor only. Never in the database.
+    vault_master_key_file: str = "/var/lib/megooitadmin/vault/master.key"
     # Touched by the collector after each read of servers; its healthcheck reads its age.
     collector_heartbeat_file: str = "/tmp/megooitadmin-collector.heartbeat"
     # Touched by the logs worker's hub every second; its healthcheck reads its age.

@@ -173,7 +173,7 @@ def _exec(*command: str) -> str:
 def test_the_server_holds_none_of_the_owners_the_collectors_or_the_logs_url():
     names = {entry.split("=", 1)[0] for entry in _exec("cat", "/proc/1/environ").split("\0") if entry}
     assert "DATABASE_URL" in names
-    assert not names & {"DATABASE_OWNER_URL", "DATABASE_COLLECTOR_URL", "DATABASE_LOGS_URL"}
+    assert not names & {"DATABASE_OWNER_URL", "DATABASE_COLLECTOR_URL", "DATABASE_LOGS_URL", "DATABASE_EXECUTOR_URL"}
 
 
 def test_the_log_of_a_fresh_install_holds_a_setup_code():

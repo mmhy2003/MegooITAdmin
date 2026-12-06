@@ -131,6 +131,14 @@ def test_the_log_stream_settings_have_their_defaults(monkeypatch):
     assert settings.logs_heartbeat_file == "/tmp/megooitadmin-logs.heartbeat"
 
 
+
+def test_the_vault_settings_have_their_defaults(monkeypatch):
+    for name in ("DATABASE_EXECUTOR_URL", "VAULT_MASTER_KEY_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(database_url=URL)
+    assert settings.database_executor_url is None
+    assert settings.vault_master_key_file == "/var/lib/megooitadmin/vault/master.key"
+
 def test_the_cap_must_be_positive(monkeypatch):
     monkeypatch.setenv("LOG_STREAM_MAX_LINES_PER_SECOND", "0")
     with pytest.raises(ValidationError):
