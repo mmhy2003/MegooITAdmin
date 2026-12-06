@@ -1,5 +1,5 @@
-"""python -m app.executor: the executor's process. It makes or checks the vault's master key, then serves the door on its
-address on the exec network only. A failed start exits with status 1, so that Compose restarts the executor."""
+"""python -m app.executor: the executor's process. It makes or checks the vault's master key, then serves the door on
+its address on the exec network only. A failed start exits with status 1, so that Compose restarts the executor."""
 
 import asyncio
 import logging
