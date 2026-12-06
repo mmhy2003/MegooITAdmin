@@ -299,6 +299,32 @@ ancestors runs as the server's account. That last rule covers what a platform se
 `sudo megoo-ctl`, such as a live container log. The group's protected names are protected too. Only then does the
 backend call `megoo-ctl signal` or `priority`, which checks the start time again as root.
 
+### Units and containers
+
+While someone has a server's Services tab, or its Containers tab with View processes, open and visible, the worker
+lists the server's units or containers every 5 seconds, on the same connection. A listing is shared for 2 seconds by
+everyone who asks, a server runs at most 4 at once, and each ends after 20 seconds.
+
+| Read | What it runs |
+|---|---|
+| Units | `sh -s`, with a read-only script on stdin: `timeout 10 systemctl show --no-pager --property=… -- '*.service'` and `timeout 10 systemctl list-unit-files --type=service --no-legend --no-pager` |
+| Containers | `sh -s`, with a read-only script on stdin: `sudo -n /usr/local/sbin/megoo-ctl docker ps`, then each container's CPU time and memory from its cgroup under `/sys/fs/cgroup` (`system.slice/docker-<id>.scope/` or `docker/<id>/` on cgroup v2, and the two cgroup v1 places) |
+| A unit's log lines | `timeout 10 journalctl --no-pager -o json --output-fields=… -n 20 -u <unit>`, when someone with View logs opens the unit's details |
+
+Before an action on a unit or a container, the backend runs the process feed's script once (`sh -s once`) to read
+its members: the processes whose cgroup lies under the unit's or the container's. The action is refused when one of
+them is protected, under the same rules as a process, or when they cannot be read. Only then does it call:
+
+| Action | What it runs |
+|---|---|
+| Start, Stop, Restart, Reload, Enable or Disable a unit | `sudo -n /usr/local/sbin/megoo-ctl systemctl <verb> <unit>` |
+| Start, Stop or Restart a container | `sudo -n /usr/local/sbin/megoo-ctl docker <verb> <id>` |
+
+- None of this changes `megoo-ctl`: it stays at version 2, and version 1 has the same calls, so no server needs the
+  setup script again.
+- A listing needs nothing installed and writes no file. A server without `systemctl` lists no units.
+- CPU and memory show a dash for a container whose cgroup is in none of the four places.
+
 ## Run it again
 
 Run the script again, with the same `--from` and `--key`:

@@ -73,8 +73,12 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
 - The Owner invites a person on Settings → Users and gets a one-time link. The app emails only alerts (see
   [Alerts](#alerts)), not invitations: pass the link on by hand. It is valid 7 days. The person opens it, chooses a password and sets up an authenticator.
 - Roles are given per server group (Settings → Server groups). A person is Admin or Operator on each group, or
-  has no access to it, and each group's role carries seven switches. Connect SSH, Connect desktop, View processes
-  and View logs are checked so far; the other three are kept for the features that use them.
+  has no access to it, and each group's role carries eight switches. Connect SSH, Connect desktop, View processes,
+  View logs, Manage processes and Manage services and containers are checked so far; the other two are kept for the
+  features that use them.
+- Manage services and containers lets a person start, stop or restart a unit or a container, and reload, enable or
+  disable a unit. Admin has it ticked, Operator does not. The upgrade gives it to every role that holds Manage
+  processes.
 - Auditor and Owner are platform-wide and cover every group. Everyone sees their own access on Profile and
   security.
 - An account is disabled, never deleted: its sessions end and it can be enabled again. Every change to a person,
@@ -310,5 +314,22 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   written to the audit log.
 - Protected processes refuse every action: PID 1, kernel threads, `sshd`, the platform account's own processes and
   what its sessions run as root, such as a live container log, and the names a group adds.
+- A Linux server's Services tab shows to people with View processes. It lists the systemd units with their state,
+  enabled flag and memory, running and failed units first; "Show stopped units" shows the rest. A unit's details
+  panel shows its last 20 log lines to people with View logs. With Manage services and containers each row offers
+  Start, Stop, Restart, Reload, Enable and Disable behind a confirmation. Stop and Disable need a reason when the
+  group asks for one.
+- With View processes the Containers tab also shows each container's fresh state, CPU (100 % is one core) and
+  memory, counted as `docker stats` counts it. CPU and memory show a dash for a container whose cgroup is not in
+  one of Docker's four places, for a stopped container, and on the first listing, which has nothing to compare with.
+  With Manage services and containers each row offers Start, Stop and Restart behind the same confirmation.
+- A unit or a container refuses every action while a protected process runs in it, or when its processes cannot be
+  read.
+- Both tabs re-read the server every 5 seconds while they are open and visible, and right after an action. These
+  listings carry `X-Megoo-Background: 1`: they stop with the tab and do not count as activity, so a tab left open
+  still signs out after `SESSION_IDLE_MINUTES`.
+- Listings record nothing. The audit log records each unit action (`units.action_sent`) and each container action
+  (`containers.action_sent`), a refused one included, and each read of a unit's log lines
+  (`logs.unit_lines_read`).
 - Run one `logs` service: a second one would open every source twice. See
   [What the logs worker runs](docs/server-setup.md#what-the-logs-worker-runs).
