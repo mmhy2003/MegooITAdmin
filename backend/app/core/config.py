@@ -29,6 +29,16 @@ class Settings(BaseSettings):
     database_executor_url: str | None = None
     # The private half of the vault's master key, on the executor only. Never in the database.
     vault_master_key_file: str = "/var/lib/megooitadmin/vault/master.key"
+    # The executor only. The door's shared token: unset or empty keeps the door shut (app/executor/auth.py checks
+    # its length, so the backend never fails on it).
+    executor_token: str | None = Field(default=None, repr=False)
+    # The executor's port on the exec network.
+    executor_port: int = Field(default=8100, ge=1, le=65535)
+    # An execution's timeout when the caller names none, and the longest one a caller may ask for.
+    executor_timeout_seconds: int = Field(default=60, ge=1)
+    executor_max_timeout_seconds: int = Field(default=3600, ge=1)
+    # The most output an execution returns, in KiB; the rest is cut.
+    executor_max_output_kb: int = Field(default=1024, ge=1)
     # Touched by the collector after each read of servers; its healthcheck reads its age.
     collector_heartbeat_file: str = "/tmp/megooitadmin-collector.heartbeat"
     # Touched by the logs worker's hub every second; its healthcheck reads its age.
@@ -95,6 +105,9 @@ class Settings(BaseSettings):
 
     def file_transfer_max_bytes(self) -> int:
         return self.file_transfer_max_mb * 1024 * 1024
+
+    def executor_max_output_bytes(self) -> int:
+        return self.executor_max_output_kb * 1024
 
     def alembic_url(self) -> str:
         """The owner's URL for Alembic's config, where % starts an interpolation. Never DATABASE_URL: the API role
