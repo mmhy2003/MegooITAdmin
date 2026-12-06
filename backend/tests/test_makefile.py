@@ -177,9 +177,10 @@ def assert_a_second_run_changes_nothing(workdir: Path) -> None:
 KEY_LINE = r"AUTH_SECRET_KEY=[0-9a-f]{64}\n"
 COLLECTOR_LINE = r"POSTGRES_COLLECTOR_PASSWORD=[0-9a-f]{32}\n"
 LOGS_LINE = r"POSTGRES_LOGS_PASSWORD=[0-9a-f]{32}\n"
+EXECUTOR_LINE = r"POSTGRES_EXECUTOR_PASSWORD=[0-9a-f]{32}\n"
 
 
-def test_the_env_rule_writes_four_random_passwords_and_a_key_only_its_owner_can_read(workdir):
+def test_the_env_rule_writes_five_random_passwords_and_a_key_only_its_owner_can_read(workdir):
     first = make(workdir, ".env")
     assert first.returncode == 0, first.stderr
     assert "Created .env" in first.stdout
@@ -187,11 +188,11 @@ def test_the_env_rule_writes_four_random_passwords_and_a_key_only_its_owner_can_
     match = re.fullmatch(
         r"POSTGRES_PASSWORD=([0-9a-f]{32})\nPOSTGRES_API_PASSWORD=([0-9a-f]{32})\n"
         r"POSTGRES_COLLECTOR_PASSWORD=([0-9a-f]{32})\nPOSTGRES_LOGS_PASSWORD=([0-9a-f]{32})\n"
-        r"AUTH_SECRET_KEY=([0-9a-f]{64})\n",
+        r"POSTGRES_EXECUTOR_PASSWORD=([0-9a-f]{32})\nAUTH_SECRET_KEY=([0-9a-f]{64})\n",
         env_file.read_text(),
     )
     assert match
-    assert len({match.group(1), match.group(2), match.group(3), match.group(4)}) == 4
+    assert len({match.group(1), match.group(2), match.group(3), match.group(4), match.group(5)}) == 5
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
 
@@ -207,9 +208,11 @@ def test_the_env_rule_adds_the_api_password_to_an_older_env(workdir):
     assert "Added AUTH_SECRET_KEY" in result.stdout
     assert "Added POSTGRES_COLLECTOR_PASSWORD" in result.stdout
     assert "Added POSTGRES_LOGS_PASSWORD" in result.stdout
+    assert "Added POSTGRES_EXECUTOR_PASSWORD" in result.stdout
     content = env_file.read_text()
     assert content.startswith(original)
-    assert re.fullmatch(r"POSTGRES_API_PASSWORD=[0-9a-f]{32}\n" + KEY_LINE + COLLECTOR_LINE + LOGS_LINE, content[len(original) :])
+    added = r"POSTGRES_API_PASSWORD=[0-9a-f]{32}\n" + KEY_LINE + COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE
+    assert re.fullmatch(added, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
 
@@ -225,7 +228,7 @@ def test_the_env_rule_adds_only_the_key_to_an_env_with_both_passwords(workdir):
     assert "Added POSTGRES_API_PASSWORD" not in result.stdout
     content = env_file.read_text()
     assert content.startswith(original)
-    assert re.fullmatch(KEY_LINE + COLLECTOR_LINE + LOGS_LINE, content[len(original) :])
+    assert re.fullmatch(KEY_LINE + COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
 
@@ -235,7 +238,8 @@ def test_the_env_rule_puts_the_added_line_on_a_line_of_its_own(workdir):
     env_file.write_text("POSTGRES_PASSWORD=abc")
     result = make(workdir, ".env")
     assert result.returncode == 0, result.stderr
-    assert re.fullmatch(r"POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=[0-9a-f]{32}\n" + KEY_LINE + COLLECTOR_LINE + LOGS_LINE, env_file.read_text())
+    added = r"POSTGRES_API_PASSWORD=[0-9a-f]{32}\n" + KEY_LINE + COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE
+    assert re.fullmatch(r"POSTGRES_PASSWORD=abc\n" + added, env_file.read_text())
 
 
 def test_the_env_rule_adds_only_the_collector_password_to_an_env_without_it(workdir):
@@ -248,10 +252,11 @@ def test_the_env_rule_adds_only_the_collector_password_to_an_env_without_it(work
     assert result.stdout.splitlines() == [
         "Added POSTGRES_COLLECTOR_PASSWORD to .env: the collector writes samples as the restricted role megooitadmin_collector.",
         "Added POSTGRES_LOGS_PASSWORD to .env: the logs worker reads servers as the restricted role megooitadmin_logs.",
+        "Added POSTGRES_EXECUTOR_PASSWORD to .env: the executor opens stored secrets as the restricted role megooitadmin_executor.",
     ]
     content = env_file.read_text()
     assert content.startswith(original)
-    assert re.fullmatch(COLLECTOR_LINE + LOGS_LINE, content[len(original) :])
+    assert re.fullmatch(COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
 
@@ -264,19 +269,52 @@ def test_the_env_rule_adds_only_the_logs_password_to_an_env_without_it(workdir):
     result = make(workdir, ".env")
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
-        "Added POSTGRES_LOGS_PASSWORD to .env: the logs worker reads servers as the restricted role megooitadmin_logs."
+        "Added POSTGRES_LOGS_PASSWORD to .env: the logs worker reads servers as the restricted role megooitadmin_logs.",
+        "Added POSTGRES_EXECUTOR_PASSWORD to .env: the executor opens stored secrets as the restricted role megooitadmin_executor.",
     ]
     content = env_file.read_text()
     assert content.startswith(original)
-    assert re.fullmatch(LOGS_LINE, content[len(original) :])
+    assert re.fullmatch(LOGS_LINE + EXECUTOR_LINE, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
+
+
+def test_the_env_rule_adds_only_the_executor_password_to_an_env_without_it(workdir):
+    env_file = workdir / ".env"
+    original = (
+        "POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=def\nPOSTGRES_COLLECTOR_PASSWORD=ghi\nPOSTGRES_LOGS_PASSWORD=jkl\n"
+        f"AUTH_SECRET_KEY={'0f' * 32}\n"
+    )
+    env_file.write_text(original)
+    env_file.chmod(0o600)
+    result = make(workdir, ".env")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        "Added POSTGRES_EXECUTOR_PASSWORD to .env: the executor opens stored secrets as the restricted role megooitadmin_executor."
+    ]
+    content = env_file.read_text()
+    assert content.startswith(original)
+    assert re.fullmatch(EXECUTOR_LINE, content[len(original) :])
+    assert env_file.stat().st_mode & 0o777 == 0o600
+    assert_a_second_run_changes_nothing(workdir)
+
+
+@pytest.mark.parametrize("original", [None, "POSTGRES_PASSWORD=abc\n"])
+def test_the_env_rule_never_writes_an_executor_token(workdir, original):
+    # The token stays unset until the gateway exists (Phase 4): without it the executor's door refuses every request.
+    env_file = workdir / ".env"
+    if original is not None:
+        env_file.write_text(original)
+    result = make(workdir, ".env")
+    assert result.returncode == 0, result.stderr
+    assert "EXECUTOR_TOKEN" not in env_file.read_text()
+    assert "EXECUTOR_TOKEN" not in result.stdout
 
 
 def test_the_env_rule_leaves_a_complete_env_untouched(workdir):
     complete = (
         "POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=def\nPOSTGRES_COLLECTOR_PASSWORD=ghi\nPOSTGRES_LOGS_PASSWORD=jkl\n"
-        f"AUTH_SECRET_KEY={'0f' * 32}\n"
+        f"POSTGRES_EXECUTOR_PASSWORD=mno\nAUTH_SECRET_KEY={'0f' * 32}\n"
     )
     (workdir / ".env").write_text(complete)
     assert_a_second_run_changes_nothing(workdir)

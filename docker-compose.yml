@@ -52,6 +52,8 @@ services:
       DATABASE_COLLECTOR_URL: postgresql+asyncpg://megooitadmin_collector:${POSTGRES_COLLECTOR_PASSWORD:?POSTGRES_COLLECTOR_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
       # The same for the logs worker's role.
       DATABASE_LOGS_URL: postgresql+asyncpg://megooitadmin_logs:${POSTGRES_LOGS_PASSWORD:?POSTGRES_LOGS_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
+      # The same for the executor's role.
+      DATABASE_EXECUTOR_URL: postgresql+asyncpg://megooitadmin_executor:${POSTGRES_EXECUTOR_PASSWORD:?POSTGRES_EXECUTOR_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
       AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?AUTH_SECRET_KEY is not set. Run make up or see .env.example}
       SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-60}
       SESSION_ABSOLUTE_MINUTES: ${SESSION_ABSOLUTE_MINUTES:-720}
@@ -131,6 +133,35 @@ services:
       test: ["CMD", "python", "-m", "app.logs.worker.health"]
       <<: *healthcheck-timing
 
+  executor:
+    # The backend's image with another command: it opens stored secrets in memory and runs one command on one server
+    # over SSH, with the values written to the remote shell's stdin. Its door listens only on its exec address, where
+    # agent containers never are: on servers, the backend and the workers could reach it too. The door stays shut
+    # until EXECUTOR_TOKEN is set, which the gateway brings (Phase 4).
+    image: ghcr.io/mmhy2003/megooitadmin-backend:${MEGOOITADMIN_VERSION:-latest}
+    restart: unless-stopped
+    entrypoint: ["python", "-m", "app.executor"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://megooitadmin_executor:${POSTGRES_EXECUTOR_PASSWORD:?POSTGRES_EXECUTOR_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
+      EXECUTOR_TOKEN: ${EXECUTOR_TOKEN:-}
+      EXECUTOR_TIMEOUT_SECONDS: ${EXECUTOR_TIMEOUT_SECONDS:-60}
+      EXECUTOR_MAX_TIMEOUT_SECONDS: ${EXECUTOR_MAX_TIMEOUT_SECONDS:-3600}
+      EXECUTOR_MAX_OUTPUT_KB: ${EXECUTOR_MAX_OUTPUT_KB:-1024}
+    volumes:
+      # The vault's master key, made at the first start. Back it up: a lost key loses every stored secret.
+      - vault_key:/var/lib/megooitadmin/vault
+      # The platform's SSH key, read-only: the backend makes it.
+      - ssh_key:/var/lib/megooitadmin/ssh:ro
+    networks: [exec, servers]
+    depends_on:
+      # A healthy backend has run the migrations and set this role's password.
+      backend:
+        condition: service_healthy
+    healthcheck:
+      # Passes while the door answers on exec and the executor reaches the database.
+      test: ["CMD", "python", "-m", "app.executor.health"]
+      <<: *healthcheck-timing
+
   guacd:
     # Only the daemon that opens RDP and VNC desktops for the backend, not the Guacamole web app. guacd takes
     # passwords and connection parameters without authentication, so it publishes no port and only the backend
@@ -202,5 +233,6 @@ networks:
 volumes:
   db_data: {}
   ssh_key: {}
+  vault_key: {}
   valkey_data: {}
   desktop_drive: {}
