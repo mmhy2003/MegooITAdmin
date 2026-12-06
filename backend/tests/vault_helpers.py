@@ -1,9 +1,11 @@
-"""Shared helpers of the vault tests: server groups, servers and secrets, inserted as the owner."""
+"""Shared helpers of the vault tests: server groups, servers, secrets and master keys, inserted as the owner."""
 
 from uuid import UUID
 
 from conftest import owner_session
 from sqlalchemy import text
+
+from app.vault.crypto import ALGORITHM, MasterKey, generate_master_key
 
 
 async def make_group(name: str) -> UUID:
@@ -49,3 +51,15 @@ async def make_secret(name: str, group_id: UUID | None = None, type: str = "pass
         ).scalar_one()
         await session.commit()
     return secret
+
+
+async def register_test_key() -> MasterKey:
+    """Generates a master key, inserts its public half as the active vault_keys row as the owner, and returns it."""
+    key = generate_master_key()
+    async with owner_session() as session:
+        await session.execute(
+            text("INSERT INTO vault_keys (id, algorithm, public_key) VALUES (gen_random_uuid(), :alg, :key)"),
+            {"alg": ALGORITHM, "key": key.public_half()},
+        )
+        await session.commit()
+    return key
