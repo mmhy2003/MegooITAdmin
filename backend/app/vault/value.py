@@ -43,3 +43,6 @@ class SecretValue:
 
     def __deepcopy__(self, memo):
         raise TypeError("a SecretValue cannot be copied")
+
+    def __getstate__(self):
+        raise TypeError("a SecretValue has no state to read")

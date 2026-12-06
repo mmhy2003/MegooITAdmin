@@ -55,6 +55,12 @@ def test_copy_and_deepcopy_are_refused():
         copy.deepcopy({"v": value})
 
 
+def test_reading_the_state_is_refused():
+    value = SecretValue(VALUE)
+    with pytest.raises(TypeError):
+        value.__getstate__()
+
+
 def test_equal_values_compare_equal_and_are_unhashable():
     assert SecretValue(VALUE) == SecretValue(VALUE)
     assert SecretValue(VALUE) != SecretValue(b"other")
