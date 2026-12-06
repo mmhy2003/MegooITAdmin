@@ -123,6 +123,55 @@ def upgrade() -> None:
     )
     op.create_index("secret_usage_secret_id_used_at_idx", "secret_usage", ["secret_id", "used_at"])
 
+    # A group secret is allowed only on servers of its group. A check constraint cannot look at other tables, so a
+    # trigger raises the same error one would, with the constraint's name for flush_refusing. SECURITY INVOKER: the
+    # API role may select secrets and servers.
+    op.execute(
+        """
+        CREATE FUNCTION secret_grants_check_server_group() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE
+            secret_group uuid;
+        BEGIN
+            IF NEW.server_id IS NULL THEN
+                RETURN NEW;
+            END IF;
+            SELECT server_group_id INTO secret_group FROM secrets WHERE id = NEW.secret_id;
+            IF secret_group IS NOT NULL
+               AND secret_group IS DISTINCT FROM (SELECT server_group_id FROM servers WHERE id = NEW.server_id) THEN
+                RAISE EXCEPTION
+                    'new row for relation "secret_grants" violates check constraint "secret_grants_server_group_check"'
+                    USING ERRCODE = 'check_violation', CONSTRAINT = 'secret_grants_server_group_check',
+                          TABLE = 'secret_grants', DETAIL = 'A group secret is allowed only on servers of its group.';
+            END IF;
+            RETURN NEW;
+        END
+        $$
+        """
+    )
+    op.execute(
+        "CREATE TRIGGER secret_grants_server_group_check BEFORE INSERT OR UPDATE ON secret_grants"
+        " FOR EACH ROW EXECUTE FUNCTION secret_grants_check_server_group()"
+    )
+    # A server moved to another group loses the grants of its old group's secrets; platform secrets stay allowed.
+    # SECURITY INVOKER: the API role, which moves servers, may delete grants.
+    op.execute(
+        """
+        CREATE FUNCTION servers_drop_moved_secret_grants() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            DELETE FROM secret_grants g USING secrets s
+             WHERE g.server_id = NEW.id AND s.id = g.secret_id
+               AND s.server_group_id IS NOT NULL AND s.server_group_id <> NEW.server_group_id;
+            RETURN NULL;
+        END
+        $$
+        """
+    )
+    op.execute(
+        "CREATE TRIGGER servers_secret_grants_group_moved AFTER UPDATE OF server_group_id ON servers"
+        " FOR EACH ROW WHEN (OLD.server_group_id IS DISTINCT FROM NEW.server_group_id)"
+        " EXECUTE FUNCTION servers_drop_moved_secret_grants()"
+    )
+
     # The API stores and replaces a value, and never selects the encrypted columns: SELECT (secret_id) is what its
     # upsert's conflict check needs.
     op.execute(f"GRANT SELECT, INSERT, DELETE ON secrets TO {API}")
@@ -147,6 +196,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # The servers table stays, so its trigger and the functions go before the tables.
+    op.execute("DROP TRIGGER servers_secret_grants_group_moved ON servers")
+    op.execute("DROP FUNCTION servers_drop_moved_secret_grants()")
+    op.execute("DROP TRIGGER secret_grants_server_group_check ON secret_grants")
+    op.execute("DROP FUNCTION secret_grants_check_server_group()")
     op.drop_table("secret_usage")
     op.drop_table("secret_grants")
     op.drop_table("secret_values")
