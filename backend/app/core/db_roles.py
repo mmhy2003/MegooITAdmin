@@ -1,10 +1,11 @@
-"""The API role megooitadmin_api, the collector role megooitadmin_collector and the logs role megooitadmin_logs, and
-the entrypoint step that gives them their passwords.
+"""The API role megooitadmin_api, the collector role megooitadmin_collector, the logs role megooitadmin_logs and the
+executor role megooitadmin_executor, and the entrypoint step that gives them their passwords.
 
-Migrations 0003, 0009 and 0012 create the roles without login. `python -m app.core.db_roles` runs after
+Migrations 0003, 0009, 0012 and 0020 create the roles without login. `python -m app.core.db_roles` runs after
 `alembic upgrade head`, as the owner. It gives the API role LOGIN and the password of DATABASE_URL, then the collector
-role LOGIN and the password of DATABASE_COLLECTOR_URL, then the logs role LOGIN and the password of DATABASE_LOGS_URL;
-without one of the last two variables its role is left as it is. Each password is sent as a SCRAM-SHA-256 verifier, as
+role LOGIN and the password of DATABASE_COLLECTOR_URL, then the logs role LOGIN and the password of DATABASE_LOGS_URL,
+then the executor role LOGIN and the password of DATABASE_EXECUTOR_URL; without one of the last three variables its
+role is left as it is. Each password is sent as a SCRAM-SHA-256 verifier, as
 psql's \\password does, so the plain password never reaches the database or its log."""
 
 import asyncio
@@ -26,6 +27,7 @@ from app.core.config import Settings, get_settings
 API_ROLE = "megooitadmin_api"
 COLLECTOR_ROLE = "megooitadmin_collector"
 LOGS_ROLE = "megooitadmin_logs"
+EXECUTOR_ROLE = "megooitadmin_executor"
 SCRAM_ITERATIONS = 4096
 UNDEFINED_OBJECT = "42704"
 # Only base64, digits, $ and :, so the verifier is safe between the quotes of ALTER ROLE.
@@ -123,6 +125,16 @@ def sync_logs_role_password(settings: Settings | None = None) -> bool:
     return True
 
 
+def sync_executor_role_password(settings: Settings | None = None) -> bool:
+    """Gives the executor role LOGIN and the password of DATABASE_EXECUTOR_URL. False, and nothing changes, when the
+    variable is not set."""
+    settings = settings or _settings()
+    if not settings.database_executor_url:
+        return False
+    _sync(settings, settings.database_executor_url, EXECUTOR_ROLE, "DATABASE_EXECUTOR_URL")
+    return True
+
+
 def main() -> int:
     role = API_ROLE
     try:
@@ -132,6 +144,8 @@ def main() -> int:
         collector_set = sync_collector_role_password()
         role = LOGS_ROLE
         logs_set = sync_logs_role_password()
+        role = EXECUTOR_ROLE
+        executor_set = sync_executor_role_password()
     except ApiRoleError as exc:
         print(f"Could not set the password of {role}: {exc}", file=sys.stderr)
         return 1
@@ -145,6 +159,10 @@ def main() -> int:
         print(f"Set the password of {LOGS_ROLE}.")
     else:
         print(f"DATABASE_LOGS_URL is not set: {LOGS_ROLE} keeps no login, so the logs worker cannot sign in.")
+    if executor_set:
+        print(f"Set the password of {EXECUTOR_ROLE}.")
+    else:
+        print(f"DATABASE_EXECUTOR_URL is not set: {EXECUTOR_ROLE} keeps no login, so the executor cannot sign in.")
     return 0
 
 

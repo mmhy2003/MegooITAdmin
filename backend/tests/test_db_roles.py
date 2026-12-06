@@ -1,6 +1,6 @@
 """The password step: `python -m app.core.db_roles` gives the API role LOGIN and the password of DATABASE_URL, the
-collector role LOGIN and the password of DATABASE_COLLECTOR_URL, and the logs role LOGIN and the password of
-DATABASE_LOGS_URL."""
+collector role LOGIN and the password of DATABASE_COLLECTOR_URL, the logs role LOGIN and the password of
+DATABASE_LOGS_URL, and the executor role LOGIN and the password of DATABASE_EXECUTOR_URL."""
 
 import asyncio
 import os
@@ -20,10 +20,12 @@ from app.core.config import Settings
 from app.core.db_roles import (
     API_ROLE,
     COLLECTOR_ROLE,
+    EXECUTOR_ROLE,
     LOGS_ROLE,
     ApiRoleError,
     sync_api_role_password,
     sync_collector_role_password,
+    sync_executor_role_password,
     sync_logs_role_password,
 )
 
@@ -34,6 +36,8 @@ PASSWORD = "megooitadminapi"
 COLLECTOR_PASSWORD = "megooitadmincollector"
 # The logs role's password in the same set.
 LOGS_PASSWORD = "megooitadminlogs"
+# The executor role's password in the same set.
+EXECUTOR_PASSWORD = "megooitadminexecutor"
 
 
 def _url(user: str, password: str) -> str:
@@ -43,13 +47,17 @@ def _url(user: str, password: str) -> str:
 
 
 def _settings(
-    database_url: str, database_collector_url: str | None = None, database_logs_url: str | None = None
+    database_url: str,
+    database_collector_url: str | None = None,
+    database_logs_url: str | None = None,
+    database_executor_url: str | None = None,
 ) -> Settings:
     return Settings(
         database_url=database_url,
         database_owner_url=os.environ["DATABASE_OWNER_URL"],
         database_collector_url=database_collector_url,
         database_logs_url=database_logs_url,
+        database_executor_url=database_executor_url,
     )
 
 
@@ -57,11 +65,15 @@ def _settings(
 def restored_password(database_at_head):
     yield
     settings = _settings(
-        _url(API_ROLE, PASSWORD), _url(COLLECTOR_ROLE, COLLECTOR_PASSWORD), _url(LOGS_ROLE, LOGS_PASSWORD)
+        _url(API_ROLE, PASSWORD),
+        _url(COLLECTOR_ROLE, COLLECTOR_PASSWORD),
+        _url(LOGS_ROLE, LOGS_PASSWORD),
+        _url(EXECUTOR_ROLE, EXECUTOR_PASSWORD),
     )
     sync_api_role_password(settings)
     sync_collector_role_password(settings)
     sync_logs_role_password(settings)
+    sync_executor_role_password(settings)
 
 
 def _login(password: str, role: str = API_ROLE) -> str:
@@ -181,5 +193,29 @@ def test_without_the_logs_url_the_step_says_so_and_exits_0():
     assert result.returncode == 0, result.stderr
     assert (
         "DATABASE_LOGS_URL is not set: megooitadmin_logs keeps no login, so the logs worker cannot sign in."
+        in result.stdout
+    )
+
+
+def test_the_executor_role_gets_login_and_its_password():
+    settings = _settings(_url(API_ROLE, PASSWORD), database_executor_url=_url(EXECUTOR_ROLE, "changedexecutorpassword"))
+    assert sync_executor_role_password(settings) is True
+    assert _login("changedexecutorpassword", role=EXECUTOR_ROLE) == EXECUTOR_ROLE
+
+
+def test_an_executor_url_with_another_user_is_refused():
+    settings = _settings(_url(API_ROLE, PASSWORD), database_executor_url=os.environ["DATABASE_OWNER_URL"])
+    with pytest.raises(ApiRoleError, match="DATABASE_EXECUTOR_URL must connect as megooitadmin_executor"):
+        sync_executor_role_password(settings)
+
+
+def test_without_the_executor_url_the_step_says_so_and_exits_0():
+    env = {name: value for name, value in os.environ.items() if name != "DATABASE_EXECUTOR_URL"}
+    result = subprocess.run(
+        [sys.executable, "-m", "app.core.db_roles"], cwd=BACKEND, env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        "DATABASE_EXECUTOR_URL is not set: megooitadmin_executor keeps no login, so the executor cannot sign in."
         in result.stdout
     )

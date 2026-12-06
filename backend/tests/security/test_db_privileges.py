@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 
 import app.models  # noqa: F401  (registers every table on Base.metadata)
 from app.core.db import Base
-from app.core.db_roles import API_ROLE, LOGS_ROLE
+from app.core.db_roles import API_ROLE, EXECUTOR_ROLE, LOGS_ROLE
 
 pytestmark = pytest.mark.usefixtures("database_at_head")
 
@@ -111,7 +111,6 @@ LOGS_GRANTS: dict[str, frozenset[str]] = {
 LOGS_COLUMN_GRANTS = {
     ("servers", column, "UPDATE") for column in ("host_key_changed_at", "host_key_offered", "host_key_offered_at")
 }
-EXECUTOR_ROLE = "megooitadmin_executor"
 # The executor is the only role that selects the encrypted columns. It logs each use, registers the master key's
 # public half with its audit event, and reads nothing else.
 EXECUTOR_GRANTS: dict[str, frozenset[str]] = {

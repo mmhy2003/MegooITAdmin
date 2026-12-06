@@ -50,7 +50,8 @@ Run these before any merge:
 - **Backend** (`backend/`): `megoocolab-runner services run test -- uv run pytest`, then the container start-up
   tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts PostgreSQL with
   TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
-  `TEST_DATABASE_COLLECTOR_URL` for the collector's role and `TEST_DATABASE_LOGS_URL` for the logs worker's role.
+  `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role and
+  `TEST_DATABASE_EXECUTOR_URL` for the executor's role.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start; its tests call `sweep()` themselves.
 - **Frontend** (`frontend/`): `npx tsc --noEmit`, `npx eslint <changed files>` and `npm test`, then the image
