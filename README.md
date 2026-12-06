@@ -8,8 +8,8 @@ You need Docker with Compose v2 and GNU Make. On Windows, run `make` from Git Ba
 
 This creates `.env`, pulls the images of the latest release (`ghcr.io/mmhy2003/megooitadmin-backend` and
 `-frontend`, for amd64 and arm64) and starts Caddy, the frontend, the backend, the collector, the database and
-Valkey, the logs worker and `guacd`, and returns once the app answers. It pulls only images that are missing.
-The app is then at `http://<this host>/`, and `curl http://localhost/api/health` gives `{"status":"ok"}`.
+Valkey, the logs worker, the executor and `guacd`, and returns once the app answers. It pulls only images that are
+missing. The app is then at `http://<this host>/`, and `curl http://localhost/api/health` gives `{"status":"ok"}`.
 `make down` stops it and keeps the data; `make` lists every target.
 
 ### First start
@@ -22,17 +22,22 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
 - Every sign-in then asks for the password and a code. A session ends after 1 hour without use and 12 hours after
   sign-in (`SESSION_IDLE_MINUTES`, `SESSION_ABSOLUTE_MINUTES`).
 
-- **`.env`.** The first `make up` creates `.env` with three random database passwords. `POSTGRES_PASSWORD` is the
+- **`.env`.** The first `make up` creates `.env` with five random database passwords. `POSTGRES_PASSWORD` is the
   owner's, used only at start-up to migrate. `POSTGRES_API_PASSWORD` belongs to `megooitadmin_api`, the
-  restricted role the backend serves as, and `POSTGRES_COLLECTOR_PASSWORD` to `megooitadmin_collector`, the
-  restricted role the collector writes samples as. Keep this file: the database keeps the owner's password it was
-  first started with, so a new one would lock the backend out. `make up` and `make upgrade` add
-  `POSTGRES_API_PASSWORD` and `POSTGRES_COLLECTOR_PASSWORD` to an older `.env` and change nothing else.
+  restricted role the backend serves as, `POSTGRES_COLLECTOR_PASSWORD` to `megooitadmin_collector`, the
+  restricted role the collector writes samples as, `POSTGRES_LOGS_PASSWORD` to `megooitadmin_logs`, the logs
+  worker's role, and `POSTGRES_EXECUTOR_PASSWORD` to `megooitadmin_executor`, the role the executor opens secrets
+  as. Keep this file: the database keeps the owner's password it was first started with, so a new one would lock
+  the backend out. `make up` and `make upgrade` add the four role passwords to an older `.env` when they are
+  missing and change nothing else.
   `.env.example` explains every variable.
   `make up` also writes `AUTH_SECRET_KEY`, which encrypts the authenticator secrets. Keep it: with another key no
   code can be checked and everyone needs `make reset-mfa`. `make up` adds it to an older `.env`.
   It also protects the session recordings and the desktop passwords: with another key no recording can be
   replayed, and every desktop password has to be set again.
+- **The vault's master key.** The executor makes the vault's master key at its first start and keeps it in the
+  `vault_key` Docker volume, which only the executor mounts. Back it up next to the `ssh_key` volume: every stored
+  secret is wrapped by this key, so losing it loses every stored secret.
 - **The port.** Caddy is the only service with a published port, 80 by default. Set `MEGOOITADMIN_HTTP_PORT` in
   `.env` to use another one, or an address and port such as `127.0.0.1:8080` (for example when port 80 is taken
   or Docker is rootless).
@@ -57,6 +62,8 @@ The app is then at `http://<this host>/`, and `curl http://localhost/api/health`
   so nobody has to act.
 - It also adds `POSTGRES_LOGS_PASSWORD` to `.env` when it is missing and starts the `logs` service, so nobody has
   to act. Run one `logs` service.
+- It also adds `POSTGRES_EXECUTOR_PASSWORD` to `.env` when it is missing and starts the `executor` service. Its
+  door stays shut, since `.env` gets no `EXECUTOR_TOKEN`, until Phase 4 brings the gateway that calls it.
 - To stay on a release, set `MEGOOITADMIN_VERSION=0.1.0` in `.env`. `make upgrade` then pulls that version until
   the line changes.
 - Each release note's "Upgrading" says what else the release needs.

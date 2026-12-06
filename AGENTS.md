@@ -51,7 +51,7 @@ Run these before any merge:
   tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts PostgreSQL with
   TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
   `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role and
-  `TEST_DATABASE_EXECUTOR_URL` for the executor's role.
+  `TEST_DATABASE_EXECUTOR_URL` for the executor's role. The `image` set sets `IMAGE_EXECUTOR_DATABASE_URL` too.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start; its tests call `sweep()` themselves.
 - **Frontend** (`frontend/`): `npx tsc --noEmit`, `npx eslint <changed files>` and `npm test`, then the image
@@ -60,13 +60,15 @@ Run these before any merge:
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
-  socket-coverage, remote-access and vault-storage suites. The secret-leak and approval-bypass suites join it with
-  Phases 3 and 4. The vault-storage suite covers the vault's tables: only `megooitadmin_executor` selects
-  `secret_values.wrapped_key` and `ciphertext`, the API seals a value but never opens it, a stored canary appears
-  nowhere in the database, and a group secret stays on its group's servers. The remote-access suite covers the
-  terminal (`WS /api/ws/terminal`), the
-  Owner's watch socket (`WS /api/ws/terminal/watch`) and the recordings: encrypted pieces in
-  `session_recording_chunks`, replayed only by Owners and Auditors. It also covers the Files panel's routes
+  socket-coverage, remote-access, vault-storage and secret-leak suites. The approval-bypass suite joins it with
+  Phase 4. The secret-leak suite runs commands through the executor's door and checks that an injected value stays
+  out of `ps`, `/proc/<pid>/cmdline`, the shell history and every file on the server, the returned output in any
+  common form, every table, the executor's logs, and a value cut across the cap. The vault-storage suite covers
+  the vault's tables: only `megooitadmin_executor` selects `secret_values.wrapped_key` and `ciphertext`, the API
+  seals a value but never opens it, a stored canary appears nowhere in the database, and a group secret stays on
+  its group's servers. The remote-access suite covers the terminal (`WS /api/ws/terminal`), the Owner's watch
+  socket (`WS /api/ws/terminal/watch`) and the recordings: encrypted pieces in `session_recording_chunks`,
+  replayed only by Owners and Auditors. It also covers the Files panel's routes
   (`/api/remote-sessions/{id}/files…`): only the session's own person and sign-in, the File transfer switch,
   normalized paths, and no file content in events. It covers desktops the same way: `WS /api/ws/desktop` (Connect
   desktop, no `guacd` connection on a refusal, no password in clear anywhere, no file or pipe stream from the browser
@@ -102,7 +104,7 @@ that file. CI does not replace the checks above: run them before you push.
   without a grant stays closed to the backend. A table the collector needs is granted to `megooitadmin_collector`
   in its migration too, and declared in `COLLECTOR_GRANTS` (column grants in `COLLECTOR_COLUMN_GRANTS`).
   A table the executor needs is granted to `megooitadmin_executor` in its migration and declared in
-  `EXECUTOR_GRANTS`.
+  `EXECUTOR_GRANTS` (column grants in `EXECUTOR_COLUMN_GRANTS`).
 
 ## Safety
 
