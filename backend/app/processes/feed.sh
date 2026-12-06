@@ -5,9 +5,11 @@
 #   P <pid> <ppid> <state> <threads> <nice> <ticks> <start> <rss_kB> <user> <cgroup> <name> <cmdline>   (at most 5001)
 #   #E <count of processes seen>
 # A server whose process list cannot be read gets the single line "#S not_available" and the loop ends.
+# `sh -s once` prints one sample and exits, for an action's read of a unit's or a container's members
+# (app.processes.members).
 # Each sample runs the same few commands however many processes there are, never one per process.
 interval=$1
-case $interval in [1-9]|10) ;; *) echo 'usage: sh -s <1-10>' >&2; exit 2 ;; esac
+case $interval in [1-9]|10|once) ;; *) echo 'usage: sh -s <1-10|once>' >&2; exit 2 ;; esac
 
 procs() { ps -e -ww -o pid=,user:32=,rss=,nlwp=,ni=,args=; }
 procs >/dev/null 2>&1 </dev/null || { printf '#S\tnot_available\n'; exit 0; }
@@ -84,5 +86,6 @@ while :; do
     echo '#P'
     procs
   } 2>/dev/null </dev/null | awk -v hz="$hz" "$JOIN" || exit 0
+  [ "$interval" = once ] && exit 0
   sleep "$interval" || exit 0
 done

@@ -770,5 +770,39 @@ def test_the_database_refuses_a_second_account_of_the_same_name_on_a_server():
     assert _fetch("SELECT count(*) FROM server_desktop_accounts") == [(0,)]
 
 
+def _manage_services_column() -> list:
+    return _fetch(
+        "SELECT column_name FROM information_schema.columns"
+        " WHERE table_name = 'role_grants' AND column_name = 'manage_services'"
+    )
+
+
+def test_0019_goes_down_and_up_again_and_copies_manage_processes():
+    command.downgrade(_config(), "0018")
+    _insert_user("admin-0019@example.com")
+    _insert_user("operator-0019@example.com")
+    _execute("INSERT INTO server_groups (id, name) VALUES (gen_random_uuid(), 'Migration probe group 0019')")
+    try:
+        for who, role, manage_processes in (("admin", "admin", "true"), ("operator", "operator", "false")):
+            _execute(
+                "INSERT INTO role_grants (id, user_id, server_group_id, role, manage_processes)"
+                f" SELECT gen_random_uuid(), u.id, g.id, '{role}', {manage_processes} FROM users u, server_groups g"
+                f" WHERE u.email = '{who}-0019@example.com' AND g.name = 'Migration probe group 0019'"
+            )
+        command.upgrade(_config(), "0019")
+        assert _fetch(
+            "SELECT u.email, r.manage_services FROM role_grants r JOIN users u ON u.id = r.user_id"
+            " WHERE u.email LIKE '%-0019@example.com' ORDER BY u.email"
+        ) == [("admin-0019@example.com", True), ("operator-0019@example.com", False)]
+        command.downgrade(_config(), "0018")
+        assert _manage_services_column() == []
+    finally:
+        # Their grants cascade.
+        _execute("DELETE FROM users WHERE email LIKE '%-0019@example.com'")
+        _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0019'")
+        upgrade_to_head()
+    assert _manage_services_column() == [("manage_services",)]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

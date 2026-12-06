@@ -29,8 +29,11 @@ from app.notify.router import channels_router as notification_channels_router
 from app.notify.router import email_router as notification_email_router
 from app.notify.sender import Sender
 from app.processes.actions_router import router as process_actions_router
+from app.processes.listing_router import router as process_listing_router
 from app.processes.protected_router import router as protected_processes_router
 from app.processes.socket import router as processes_socket_router
+from app.processes.workload_actions import ActionRefused, refused_response
+from app.processes.workload_actions_router import router as workload_actions_router
 from app.remote.retention import Sweeper
 from app.remote.files_router import router as files_router
 from app.remote.router import router as remote_router
@@ -106,6 +109,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(logs_allowlist_router)
     api.include_router(protected_processes_router)
     api.include_router(process_actions_router)
+    api.include_router(process_listing_router)
+    api.include_router(workload_actions_router)
     api.include_router(log_listing_router)
     api.include_router(log_views_router)
     api.include_router(server_router)
@@ -128,6 +133,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(desktop_socket_router)
     api.include_router(desktop_watch_router)
     app.include_router(api)
+    # A refused unit or container action answers 409 with its protected member; its event is already recorded alone.
+    app.add_exception_handler(ActionRefused, refused_response)
     return app
 
 

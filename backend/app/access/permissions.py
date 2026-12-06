@@ -1,4 +1,4 @@
-"""The seven grant switches of a group role, the platform and group roles, and who may use them where."""
+"""The eight grant switches of a group role, the platform and group roles, and who may use them where."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -12,6 +12,7 @@ class Permission(StrEnum):
     VIEW_LOGS = "view_logs"
     VIEW_PROCESSES = "view_processes"
     MANAGE_PROCESSES = "manage_processes"
+    MANAGE_SERVICES = "manage_services"
     RUN_PLAYBOOKS = "run_playbooks"
     MANAGE_PLAYBOOKS = "manage_playbooks"
 
@@ -48,7 +49,7 @@ ALLOWED: dict[GroupRole, frozenset[Permission]] = {
     GroupRole.OPERATOR: ALL_PERMISSIONS - {Permission.MANAGE_PLAYBOOKS},
 }
 
-# The fields of a group role that audit events compare: the role and the seven switches.
+# The fields of a group role that audit events compare: the role and the eight switches.
 GRANT_FIELDS = ("role", *(p.value for p in Permission))
 
 

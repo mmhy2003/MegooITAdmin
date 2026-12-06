@@ -68,7 +68,9 @@ Run these before any merge:
   desktop, no `guacd` connection on a refusal, no password in clear anywhere, no file or pipe stream from the browser
   to `guacd`, no clipboard in a recording or an event), its watch socket (`WS /api/ws/desktop/watch`), desktop
   recordings, and the Shared drive routes (`/api/remote-sessions/{id}/drive…`): only the desktop's own person, while
-  the group's drive switch is on. The host-key-pinning suite covers a Windows server's RDP certificate.
+  the group's drive switch is on. The host-key-pinning suite covers a Windows server's RDP certificate. The
+  process-actions suite also covers unit and container actions: a unit or a container with a protected member, or
+  whose members cannot be read, refuses them, and Manage services and containers guards both routes.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
   `python tools/release/versions.py check`. `make release-check` runs `check` and `plan` and belongs to a release
   (step 6 below), because `plan` passes only there.

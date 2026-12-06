@@ -185,6 +185,9 @@ class ServerOut(BaseModel):
     can_view_processes: bool
     # Whether the person may act on its processes: a Linux server and Manage processes in its group.
     can_manage_processes: bool
+    # Whether the person may act on its units and containers: a Linux server and Manage services and containers in
+    # its group.
+    can_manage_services: bool
     # The desktop the server offers: RDP on Windows, VNC on Linux with a VNC port, else None.
     desktop_protocol: Literal["rdp", "vnc"] | None
     desktop_account_count: int

@@ -51,7 +51,7 @@ export type Container = {
   first_seen_at: string;
   last_seen_at: string;
 };
-export type ContainerGroup = { project: string | null; containers: Container[] };
+export type ContainerGroup<T = Container> = { project: string | null; containers: T[] };
 export type Tone = "pink" | "amber" | "green" | "muted";
 
 export const TONE_CLASSES: Record<Tone, string> = {
@@ -89,11 +89,13 @@ export function checkOf<K extends CheckKind>(response: ChecksResponse, kind: K):
   return { kind, status: "not_checked", checked_at: null, every_seconds: 0, data: null, data_at: null };
 }
 
-const byName = (a: Container, b: Container) => a.name.localeCompare(b.name);
+const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
 
-/** One group per Compose project, by name, with the containers of no project last. */
-export function groupContainers(containers: Container[]): ContainerGroup[] {
-  const groups = new Map<string | null, Container[]>();
+/** One group per Compose project, by name, with the containers of no project last; stored or live rows alike. */
+export function groupContainers<T extends { compose_project: string | null; name: string }>(
+  containers: T[],
+): ContainerGroup<T>[] {
+  const groups = new Map<string | null, T[]>();
   for (const item of containers) {
     const group = groups.get(item.compose_project) ?? [];
     group.push(item);

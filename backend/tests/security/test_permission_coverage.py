@@ -139,11 +139,30 @@ def test_the_log_listing_routes_need_view_logs():
         assert requirements.get(path) == "view_logs", path
 
 
+def test_the_unit_and_container_listings_need_view_processes():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    for path in ("/api/servers/{server_id}/units", "/api/servers/{server_id}/containers/live"):
+        assert requirements.get(path) == "view_processes", path
+
+
+def test_the_unit_log_lines_need_view_logs():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    path = "/api/servers/{server_id}/units/{unit}/log-lines"
+    assert requirements.get(path) == "view_logs", path
+
+
 def test_the_process_action_routes_need_manage_processes():
     requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
     for action in ("signal", "priority"):
         path = f"/api/servers/{{server_id}}/processes/{{pid}}/{action}"
         assert requirements.get(path) == "manage_processes", path
+
+
+def test_the_workload_action_routes_need_manage_services():
+    requirements = {context.path: access_requirement(context) for context in api_routes(create_app())}
+    for path in ("/api/servers/{server_id}/units/{unit}/actions",
+                 "/api/servers/{server_id}/containers/{container_id}/actions"):
+        assert requirements.get(path) == "manage_services", path
 
 
 def test_the_desktop_account_routes_need_an_admin():

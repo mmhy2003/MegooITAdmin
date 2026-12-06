@@ -1,12 +1,14 @@
-"""The request and response bodies of /api/server-groups/{group_id}/protected-processes and of the actions under
-/api/servers/{server_id}/processes/{pid}."""
+"""The request and response bodies of /api/server-groups/{group_id}/protected-processes, of the actions under
+/api/servers/{server_id}/processes/{pid} and on a server's units and containers, and of a server's unit and container
+listings and a unit's log lines."""
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.processes.listing import LiveContainer, LogLine, Unit
 from app.remote.policy import clean_reason
 from app.remote.terminal import MAX_REASON
 
@@ -43,11 +45,9 @@ class ProtectedOut(BaseModel):
     names: list[NameOut]
 
 
-class _ActionIn(BaseModel):
+class _Reasoned(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # The process's start time in clock ticks since boot: with the path's PID, the process the person confirmed.
-    start: Annotated[int, Field(ge=0)]
     reason: str | None = None
 
     @field_validator("reason")
@@ -58,6 +58,11 @@ class _ActionIn(BaseModel):
         if reason is not None and len(reason) > MAX_REASON:
             raise ValueError(f"a reason is at most {MAX_REASON} characters")
         return reason
+
+
+class _ActionIn(_Reasoned):
+    # The process's start time in clock ticks since boot: with the path's PID, the process the person confirmed.
+    start: Annotated[int, Field(ge=0)]
 
 
 class SignalIn(_ActionIn):
@@ -74,3 +79,48 @@ class ActionOut(BaseModel):
     name: str
     pid: int
     at: datetime
+
+
+class UnitActionIn(_Reasoned):
+    verb: Literal["start", "stop", "restart", "reload", "enable", "disable"]
+
+
+class ContainerActionIn(_Reasoned):
+    verb: Literal["start", "stop", "restart"]
+
+
+class WorkloadActionOut(BaseModel):
+    # The unit, or the container's name (else its id's first 12 characters).
+    name: str
+    verb: str
+    at: datetime
+
+
+ListingStatus = Literal["ok", "not_available", "denied", "timeout", "failed", "worker_unavailable",
+                        "host_key_not_pinned", "host_key_changed", "unreachable", "key_refused", "ssh_error"]
+LISTING_STATUSES: tuple[str, ...] = get_args(ListingStatus)
+
+
+class UnitsOut(BaseModel):
+    status: ListingStatus
+    read_at: datetime | None
+    truncated: bool
+    # The group's "Require a reason": Stop and Disable then need one.
+    require_reason: bool
+    units: list[Unit]
+
+
+class LiveContainersOut(BaseModel):
+    status: ListingStatus
+    read_at: datetime | None
+    # The server's seconds since boot, which two listings' CPU times are compared on.
+    clock: float | None
+    # The group's "Require a reason": Stop then needs one.
+    require_reason: bool
+    containers: list[LiveContainer]
+
+
+class UnitLinesOut(BaseModel):
+    status: ListingStatus
+    read_at: datetime | None
+    lines: list[LogLine]

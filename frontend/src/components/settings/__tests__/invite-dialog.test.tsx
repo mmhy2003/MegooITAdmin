@@ -55,6 +55,7 @@ describe("InviteDialog", () => {
             view_logs: true,
             view_processes: true,
             manage_processes: false,
+            manage_services: false,
             run_playbooks: true,
             manage_playbooks: false,
           },

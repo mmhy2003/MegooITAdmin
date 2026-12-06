@@ -1,14 +1,19 @@
-"""The safety of a process action on the fake server: a process replaced under the same PID is refused (PRD 16.1), a
-protected process, what a platform session runs as root among them, is refused before megoo-ctl runs, Manage
-processes guards both routes, and no command line reaches the audit log."""
+"""The safety of a process, unit or container action on the fake server: a process replaced under the same PID is
+refused (PRD 16.1), a protected process, what a platform session runs as root among them, is refused before megoo-ctl
+runs, and so is a container one of whose members is protected, or a unit whose members cannot be read; Manage
+processes guards the process routes and Manage services and containers the unit and container routes, and no command
+line reaches the audit log, nor a reason outside its own field."""
+
+import json
 
 import pytest
 from auth_helpers import add_grant, audit_rows, events, make_group, signed_in
 from collector_helpers import pinned_server
-from processes_helpers import (acting, alive, end_session, kill, platform_session, ps, replaced, route, start_of,
-                               start_process)
+from processes_helpers import (ADA, acting, alive, end_session, kill, own_container_id, platform_session, ps,
+                               replaced, route, start_of, start_process)
 
 from app.core.db import SessionLocal
+from app.processes import parse
 from app.processes.models import ProtectedProcessName
 from app.ssh import client
 
@@ -145,3 +150,70 @@ async def test_no_command_line_reaches_the_audit_log(api, clock, fake_server):
             assert not [row for row in await audit_rows() if SECRET in row]
         finally:
             kill(fake_server, pid)
+
+
+def unit_route(server_id, unit: str = "cron.service") -> str:
+    return f"/api/servers/{server_id}/units/{unit}/actions"
+
+
+def container_route(server_id, container_id: str = "1" * 64) -> str:
+    return f"/api/servers/{server_id}/containers/{container_id}/actions"
+
+
+async def test_a_container_with_a_protected_member_is_refused(api, clock, fake_server):
+    async with acting(fake_server, "act-container", api, clock) as (server, _, http):
+        container_id = own_container_id(fake_server)
+        fake_server.clear_tool_log()
+        response = await http.post(container_route(server.id, container_id), json={"verb": "restart"})
+
+        assert response.status_code == 409, response.text
+        assert response.json() == {"detail": "protected", "member": {"name": "sshd", "pid": 1, "protection": "pid_1"}}
+        assert f"docker [restart] [{container_id}]" not in fake_server.tool_log()
+        (failure,) = await events("containers.action_sent")
+        assert failure.result == "failure"
+        assert failure.result_detail == {
+            "container_id": container_id, "name": None, "verb": "restart", "result": "protected",
+            "member": {"name": "sshd", "pid": 1, "protection": "pid_1"},
+        }
+
+
+async def test_a_unit_action_is_refused_when_members_cannot_be_read(api, clock, fake_server, monkeypatch):
+    monkeypatch.setattr(parse, "MAX_PROCESSES", 3)
+    async with acting(fake_server, "act-unreadable", api, clock) as (server, _, http):
+        fake_server.clear_tool_log()
+        response = await http.post(unit_route(server.id), json={"verb": "restart"})
+
+        assert (response.status_code, response.json()) == (409, {"detail": "members_unreadable"})
+        assert [line for line in fake_server.tool_log() if line.startswith("systemctl")] == []
+        (failure,) = await events("units.action_sent")
+        assert (failure.result, failure.result_detail["result"]) == ("failure", "members_unreadable")
+
+
+async def test_the_workload_routes_need_manage_services(api, clock, fake_server):
+    server = await pinned_server(fake_server, "act-no-services")
+    async with signed_in(api, clock, ADA) as (ada, http):
+        await add_grant(ada.id, server.server_group_id, "admin", manage_processes=True, manage_services=False)
+        fake_server.clear_tool_log()
+        unit = await http.post(unit_route(server.id), json={"verb": "restart"})
+        container = await http.post(container_route(server.id), json={"verb": "restart"})
+
+        assert (unit.status_code, container.status_code) == (403, 403)
+        assert fake_server.tool_log() == []
+        denied = await events("access.denied")
+        assert [e.result_detail["required"] for e in denied] == ["manage_services"] * 2
+        assert await events("units.action_sent") + await events("containers.action_sent") == []
+
+
+async def test_no_command_line_nor_the_reason_reaches_a_workload_event_elsewhere(api, clock, fake_server):
+    async with acting(fake_server, "act-workload-secret", api, clock) as (server, _, http):
+        unit = await http.post(unit_route(server.id), json={"verb": "restart", "reason": SECRET})
+        container = await http.post(container_route(server.id), json={"verb": "restart", "reason": SECRET})
+
+        assert (unit.status_code, container.status_code) == (200, 200), container.text
+        recorded = await events("units.action_sent") + await events("containers.action_sent")
+        assert [e.reason for e in recorded] == [SECRET, SECRET]
+        for event in recorded:
+            detail = json.dumps(event.result_detail)
+            assert not any(word in detail for word in ("systemctl", "docker", "sudo", "megoo-ctl")), detail
+        rows = [json.loads(row) for row in await audit_rows()]
+        assert [key for row in rows for key, value in row.items() if SECRET in str(value)] == ["reason", "reason"]

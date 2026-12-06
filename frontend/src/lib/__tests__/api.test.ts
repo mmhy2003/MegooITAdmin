@@ -89,6 +89,27 @@ describe("apiFetch", () => {
     expect(error.detail).toBe("invalid_credentials");
   });
 
+  it("keeps the other fields of a refusal in body", async () => {
+    const member = { name: "sshd", pid: 812, protection: "sshd" };
+    answer({ detail: "protected", member }, 409);
+    const error = await failure(apiFetch("/servers/s1/units/sshd.service/stop", { body: {} }));
+    expect(error.detail).toBe("protected");
+    expect(error.body.member).toEqual(member);
+  });
+
+  it("gives a refusal with only a detail that detail as its body", async () => {
+    answer({ detail: "not_found" }, 409);
+    const error = await failure(apiFetch("/servers/s1/containers/c1/stop", { body: {} }));
+    expect(error.body).toEqual({ detail: "not_found" });
+  });
+
+  it("gives a refusal that is not JSON an empty body", async () => {
+    fetchMock.mockResolvedValue(new Response("Bad Gateway", { status: 502 }));
+    const error = await failure(apiFetch("/servers"));
+    expect(error.detail).toBe("invalid");
+    expect(error.body).toEqual({});
+  });
+
   it("turns a list detail into invalid", async () => {
     answer({ detail: [{ loc: ["body", "email"], msg: "field required" }] }, 422);
     const error = await failure(apiFetch("/auth/login", { body: {} }));

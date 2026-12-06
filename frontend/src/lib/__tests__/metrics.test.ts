@@ -62,6 +62,7 @@ function server(name: string, state: MonitoringState | null): Server {
     can_view_logs: false,
     can_view_processes: false,
     can_manage_processes: false,
+    can_manage_services: false,
     metrics_interval_seconds: 5,
     monitoring: state === null ? null : monitoring(state),
     desktop_protocol: null,

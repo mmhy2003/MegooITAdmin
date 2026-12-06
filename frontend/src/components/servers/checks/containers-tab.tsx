@@ -1,20 +1,17 @@
 import Link from "next/link";
 import { formatTime } from "@/components/profile/profile-page";
 import { CheckCard } from "@/components/servers/checks/check-card";
+import { containerLogsHref, LiveContainers } from "@/components/servers/checks/live-containers";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { type Container, containerTone, groupContainers, type ServerCheck, TONE_CLASSES } from "@/lib/checks";
-import { encodeSource } from "@/lib/logs/sources";
-
-/** The server's Logs tab, following one container's logs. */
-function logsOf(serverId: string, item: Container): string {
-  const src = encodeSource({ kind: "container", server_id: serverId, container_id: item.container_id, name: item.name });
-  return `/servers/${serverId}?tab=logs&src=${encodeURIComponent(src)}`;
-}
+import type { Server } from "@/lib/servers";
 
 /**
  * The server's containers, one table per Compose project. The rows are the last listing, so they stay when a later
  * check fails; their Last seen says how fresh they are. With View logs, each row links to its logs on the Logs tab.
+ * Given a `server` its viewer holds View processes on, the card holds the live part instead: fresh state, CPU and
+ * memory, and the row menu with the verbs and live logs.
  */
 export function ContainersTab({
   check,
@@ -22,13 +19,22 @@ export function ContainersTab({
   now,
   serverId,
   canViewLogs = false,
+  server,
 }: {
   check: ServerCheck<"containers">;
   containers: Container[];
   now: Date;
   serverId?: string;
   canViewLogs?: boolean;
+  server?: Server;
 }) {
+  if (server?.can_view_processes) {
+    return (
+      <CheckCard title="Containers" check={check} now={now} always>
+        <LiveContainers server={server} stored={containers} check={check} now={now} />
+      </CheckCard>
+    );
+  }
   const logs = canViewLogs && serverId !== undefined ? serverId : null;
   return (
     <CheckCard title="Containers" check={check} now={now} always>
@@ -64,7 +70,10 @@ export function ContainersTab({
                       <TableCell>{formatTime(item.last_seen_at)}</TableCell>
                       {logs !== null && (
                         <TableCell>
-                          <Link href={logsOf(logs, item)} className="text-primary underline-offset-4 hover:underline">
+                          <Link
+                            href={containerLogsHref(logs, item)}
+                            className="text-primary underline-offset-4 hover:underline"
+                          >
                             Logs
                           </Link>
                         </TableCell>

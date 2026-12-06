@@ -11,6 +11,7 @@ export const PERMISSIONS = [
   "view_logs",
   "view_processes",
   "manage_processes",
+  "manage_services",
   "run_playbooks",
   "manage_playbooks",
 ] as const;
@@ -22,6 +23,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   view_logs: "View logs",
   view_processes: "View processes",
   manage_processes: "Manage processes",
+  manage_services: "Manage services and containers",
   run_playbooks: "Run playbooks",
   manage_playbooks: "Manage playbooks",
 };

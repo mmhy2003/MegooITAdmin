@@ -1,0 +1,6 @@
+cron.service                   enabled  enabled
+ssh.service                    enabled  enabled
+nginx.service                  enabled  enabled
+systemd-tmpfiles-clean.service static   -
+getty@.service                 enabled  enabled
+rsync.service                  disabled enabled

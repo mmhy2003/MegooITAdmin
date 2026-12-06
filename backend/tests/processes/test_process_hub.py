@@ -18,15 +18,19 @@ from app.logs.sources import JournalSource, source_key
 from app.logs.worker.hub import Hub
 from app.logs.worker.links import Links
 from app.processes.protocol import (
+    LISTING,
     ON_FEED,
     REQUESTS,
     TO_VIEWER,
     Ended,
+    ListingRequest,
     Refused,
     Table,
+    UnitsListed,
     WatchRequest,
     encode,
     feed_channel,
+    listing_channel,
     viewer_channel,
 )
 import app.processes.worker.hub as hub_module
@@ -275,3 +279,24 @@ async def test_a_feed_shares_the_connection_of_a_log_source(clean_auth, logs_ses
                 assert await asyncio.to_thread(fake_server.sign_ins) == before + 1
     finally:
         await logs.stop()
+
+
+async def test_a_listing_request_is_answered_by_the_hub_s_lister(clean_auth, logs_sessions, fake_server, valkey):
+    server = await pinned_server(fake_server, "phub-listing")
+    request = ListingRequest(type="listing", request_id=uuid4().hex, server_id=server.id, what="units")
+
+    async with hub_running(logs_sessions, valkey):
+        pubsub = valkey.pubsub()
+        try:
+            await pubsub.subscribe(listing_channel(request.request_id))
+            await eventually(lambda: counted(valkey, listing_channel(request.request_id)), timeout=5)
+            await valkey.publish(REQUESTS, encode(request))
+            async with asyncio.timeout(15):
+                while (message := await pubsub.get_message(ignore_subscribe_messages=True, timeout=1.0)) is None:
+                    pass
+        finally:
+            await pubsub.aclose()
+
+    answer = LISTING.validate_json(message["data"])
+    assert isinstance(answer, UnitsListed) and answer.request_id == request.request_id
+    assert "cron.service" in [unit.unit for unit in answer.units]

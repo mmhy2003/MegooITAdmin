@@ -106,3 +106,15 @@ def test_no_command_runs_per_process():
 
     assert "while read" not in code
     assert len(re.findall(r"\bps\b", code)) == 1
+
+
+async def test_once_prints_one_sample_and_exits(clean_auth, fake_server):
+    server = await pinned_server(fake_server, "feed-once")
+    async with open_connection(server, actor=Actor.system("test"), source=None) as conn:
+        result = await client.run_script(conn, FEED_SCRIPT, ["once"], timeout=15, max_output=8 * 1024 * 1024)
+
+    assert result.exit_status == 0
+    assert not result.truncated
+    [sample] = Samples().feed(result.output)
+    assert isinstance(sample, Sample)
+    assert next(proc for proc in sample.procs if proc.pid == 1).name == "sshd"

@@ -136,7 +136,7 @@ function PolicyForm({ group, onSaved }: { group: ServerGroup; onSaved: (group: S
             <Label htmlFor="policy-reason">Require a reason</Label>
           </div>
           <p id="policy-reason-hint" className="text-sm text-muted-foreground">
-            Also asked before End, Kill and STOP of a process.
+            Also asked before End, Kill and STOP of a process, Stop and Disable of a unit, and Stop of a container.
           </p>
         </div>
         <div className="space-y-1">

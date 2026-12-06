@@ -51,6 +51,11 @@ export type Server = {
   can_view_logs: boolean;
   can_view_processes: boolean;
   can_manage_processes: boolean;
+  /**
+   * Whether the person may act on its units and containers: a Linux server and Manage services and containers in its
+   * group.
+   */
+  can_manage_services: boolean;
   metrics_interval_seconds: number;
   monitoring: Monitoring | null;
   /** RDP for a Windows server, VNC for a Linux one with a VNC port, otherwise none. */

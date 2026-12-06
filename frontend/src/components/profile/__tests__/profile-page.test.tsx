@@ -25,6 +25,7 @@ const STAGING_ADMIN: GrantOut = {
   view_logs: true,
   view_processes: false,
   manage_processes: false,
+  manage_services: false,
   run_playbooks: false,
   manage_playbooks: false,
 };

@@ -60,6 +60,18 @@ def test_the_protected_process_routes_declare_their_events():
     assert declared[("DELETE", f"{names}/{{name_id}}")] == {"protected_processes.name_removed"}
 
 
+def test_the_workload_action_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("POST", "/api/servers/{server_id}/units/{unit}/actions")] == {"units.action_sent"}
+    assert declared[("POST", "/api/servers/{server_id}/containers/{container_id}/actions")] == {
+        "containers.action_sent"
+    }
+
+
 def sample_app() -> FastAPI:
     app = FastAPI()
 

@@ -1,8 +1,13 @@
-import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { server } from "@/components/dashboard/__tests__/fixtures";
 import { ContainersTab } from "@/components/servers/checks/containers-tab";
+import { apiFetch } from "@/lib/api";
 import type { Container, ServerCheck } from "@/lib/checks";
 import { encodeSource } from "@/lib/logs/sources";
+
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
+vi.mock("@/lib/auth/navigate");
 
 const now = new Date("2026-11-25T12:00:00Z");
 const SERVER = "6f1c2a8e-4b3d-4e5f-9a0b-1c2d3e4f5a6b";
@@ -151,5 +156,32 @@ describe("ContainersTab", () => {
   it("has no Logs link without View logs", () => {
     render(<ContainersTab check={CHECK} containers={CONTAINERS} now={now} serverId={SERVER} canViewLogs={false} />);
     expect(screen.queryByRole("link", { name: "Logs" })).not.toBeInTheDocument();
+  });
+
+  it("draws the live table with CPU and Memory for someone who holds View processes", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({
+      status: "ok",
+      read_at: "2026-11-25T12:00:00Z",
+      clock: 1000,
+      require_reason: false,
+      containers: [{ ...CONTAINERS[0], cpu_usec: 1000, memory_bytes: 2048 }],
+    });
+    const viewer = server("web-01", null, { id: SERVER, can_view_processes: true });
+    render(<ContainersTab check={CHECK} containers={CONTAINERS} now={now} server={viewer} />);
+    await act(async () => {});
+    expect(vi.mocked(apiFetch)).toHaveBeenCalledWith(`/servers/${SERVER}/containers/live`, { background: true });
+    expect(screen.getByRole("heading", { level: 3, name: "Containers" })).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "CPU" })).toBeInTheDocument();
+    expect(screen.queryByRole("columnheader", { name: "Last seen" })).not.toBeInTheDocument();
+    expect(within(rowOf("shop-web-1")).getByText("2.0 KiB")).toBeInTheDocument();
+  });
+
+  it("draws today's table for a server shown without View processes", () => {
+    vi.mocked(apiFetch).mockClear();
+    const other = server("web-01", null, { id: SERVER, can_view_processes: false });
+    render(<ContainersTab check={CHECK} containers={CONTAINERS} now={now} server={other} />);
+    expect(screen.getAllByRole("columnheader", { name: "Last seen" })).toHaveLength(3);
+    expect(screen.queryByRole("columnheader", { name: "CPU" })).not.toBeInTheDocument();
+    expect(vi.mocked(apiFetch)).not.toHaveBeenCalled();
   });
 });
