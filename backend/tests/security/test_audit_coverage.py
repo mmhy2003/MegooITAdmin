@@ -5,7 +5,9 @@ from routes import api_routes, declared_actions, unaudited_routes, unknown_route
 from test_socket_coverage import SOCKETS
 
 from app.audit import audited
+from app.executor.main import create_app as create_executor_app
 from app.main import create_app
+from app.vault.crypto import generate_master_key
 
 # A POST, PUT, PATCH or DELETE route that needs no audit event, with the reason. Adding one is a visible
 # change to the security suite.
@@ -29,6 +31,13 @@ def test_the_app_has_no_route_the_check_does_not_understand():
         f"{', '.join(unknown)}: the audit guard covers HTTP routes only. Pin a WebSocket route in SOCKETS of "
         "test_socket_coverage.py, and extend this check before adding a mount"
     )
+
+
+def test_the_executor_app_has_exactly_its_two_routes():
+    # The executor writes its own events in its own transactions, so audited() does not apply: this pins its routes.
+    app = create_executor_app(private_half=generate_master_key())
+    routes = {f"{method} {route.path}" for route in api_routes(app) for method in route.methods}
+    assert routes == {"POST /internal/executions", "GET /internal/health"}
 
 
 def test_exempt_lists_only_real_routes():
