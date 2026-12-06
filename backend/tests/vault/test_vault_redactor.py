@@ -2,6 +2,8 @@ import base64
 import copy
 import json
 import pickle
+import random
+import time
 from urllib.parse import quote, quote_plus
 
 import pytest
@@ -292,3 +294,126 @@ def test_a_neighbouring_escape_is_kept():
 def test_a_url_encoded_value_in_a_str_with_non_ascii_around_it():
     text = f"пароль={quote(URL_VALUE, safe='')} 🔑 ü"
     assert secrets(WEB=URL_VALUE).redact(text) == "пароль=[REDACTED:WEB] 🔑 ü"
+
+
+# The slow, obvious implementation. At each position, walk the value byte by byte, taking the byte itself, its %XX in
+# either case, or "+" for a space. No value holds "%", so at most one choice fits at each byte.
+SLOW_SECRETS_BYTES = {"ALPHA": b"abcdefgh", "BRAVO": b"efghijkl", "SPACED": b"a b c d e", "ZULU": b"zzzzzzzz",
+                      "UMLAUT": "pässwört".encode()}
+SLOW_SECRETS = {name: SecretValue(value) for name, value in SLOW_SECRETS_BYTES.items()}
+FILLER = b"xyz+ -.019"  # no "%": every "%" in a text starts an escape that a form planted
+
+
+def slow_finds(text: bytes) -> set[tuple[int, int, str]]:
+    finds = set()
+    for name, value in SLOW_SECRETS_BYTES.items():
+        for start in range(len(text)):
+            position = start
+            for byte in value:
+                if text[position:position + 1] == bytes((byte,)):
+                    position += 1
+                elif byte == 0x20 and text[position:position + 1] == b"+":
+                    position += 1
+                elif text[position:position + 3].lower() == f"%{byte:02x}".encode():
+                    position += 3
+                else:
+                    break
+            else:
+                finds.add((start, position, name))
+    return finds
+
+
+def slow_redact(text: bytes) -> bytes:
+    finds = slow_finds(text)
+    covered = [False] * len(text)
+    for start, end, _ in finds:
+        covered[start:end] = [True] * (end - start)
+    out, position = [], 0
+    while position < len(text):
+        if not covered[position]:
+            out.append(text[position:position + 1])
+            position += 1
+            continue
+        end = position
+        while end < len(text) and covered[end]:
+            end += 1
+        inside = [f for f in finds if position <= f[0] and f[1] <= end]
+        kept = [f for f in inside if not any(o != f and o[0] <= f[0] and f[1] <= o[1] for o in inside)]
+        names = []
+        for _, _, name in sorted(kept):
+            if name not in names:
+                names.append(name)
+        out.append(b"".join(MARKER(name) for name in names))
+        position = end
+    return b"".join(out)
+
+
+def encoded(value: bytes, rng: random.Random) -> bytes:
+    out = []
+    for byte in value:
+        choice = rng.randrange(4)
+        if byte == 0x20 and choice == 3:
+            out.append(b"+")
+        elif choice == 1:
+            out.append(f"%{byte:02X}".encode())
+        elif choice == 2:
+            out.append(f"%{byte:02x}".encode())
+        else:
+            out.append(bytes((byte,)))
+    return b"".join(out)
+
+
+def random_text(rng: random.Random) -> bytes:
+    """Chunks joined end to end, never inserted into one another, so a planted escape is never split."""
+    chunks = []
+    for _ in range(rng.randrange(1, 8)):
+        kind = rng.randrange(4)
+        if kind == 0:
+            chunks.append(bytes(rng.choice(FILLER) for _ in range(rng.randrange(6))))
+        elif kind == 1:
+            chunks.append(encoded(rng.choice(list(SLOW_SECRETS_BYTES.values())), rng))
+        elif kind == 2:
+            chunks.append(encoded(b"abcdefghijkl", rng))  # ALPHA and BRAVO overlap
+        else:
+            chunks.append(encoded(b"z" * rng.randrange(8, 14), rng))  # ZULU overlaps itself
+    return b"".join(chunks)
+
+
+def test_the_redactor_agrees_with_a_slow_implementation():
+    rng = random.Random(4141)
+    redactor = Redactor(SLOW_SECRETS)
+    for index in range(2000):
+        text = random_text(rng)
+        expected = slow_redact(text)
+        assert redactor.redact_bytes(text) == expected, f"text {index}: {text!r}"
+        try:
+            decoded = text.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        assert redactor.redact(decoded) == expected.decode(), f"text {index}: {text!r}"
+
+
+def test_one_mib_with_twenty_secrets():
+    rng = random.Random(41)
+    values = {f"S{index:02d}": rng.randbytes(16) for index in range(20)}
+    text = bytearray(rng.randbytes(2**20))
+    for value in values.values():
+        for _ in range(50):
+            start = rng.randrange(len(text) - len(value))
+            text[start:start + len(value)] = value
+    data = bytes(text)
+    redactor = Redactor({name: SecretValue(value) for name, value in values.items()})
+    started = time.monotonic()
+    result = redactor.redact_bytes(data)
+    elapsed = time.monotonic() - started
+    assert not [name for name, value in values.items() if value in result]
+    assert elapsed < 10
+
+
+def test_one_mib_of_one_letter():
+    redactor = secrets(A=b"aaaaaaaa")
+    started = time.monotonic()
+    result = redactor.redact_bytes(b"a" * 2**20)
+    elapsed = time.monotonic() - started
+    assert result == MARKER("A")
+    assert elapsed < 10
