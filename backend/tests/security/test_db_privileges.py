@@ -1,5 +1,5 @@
-"""The API role megooitadmin_api, the collector role megooitadmin_collector and the logs role megooitadmin_logs have
-only the grants declared here.
+"""The API role megooitadmin_api, the collector role megooitadmin_collector, the logs role megooitadmin_logs and the
+executor role megooitadmin_executor have only the grants declared here.
 A migration that creates a table grants the API role what the table needs, and adds the table to API_GRANTS (an empty
 set keeps a table closed on purpose)."""
 
@@ -57,9 +57,27 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "server_desktop_accounts": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
     # The Owner and a group's Admins add and remove protected process names; a name is never changed in place.
     "protected_process_names": frozenset({"SELECT", "INSERT", "DELETE"}),
+    # The Owner and a group's Admins add, change and delete secrets; a value is sealed, never read back.
+    "secrets": frozenset({"SELECT", "INSERT", "DELETE"}),
+    "secret_values": frozenset({"INSERT"}),
+    "secret_grants": frozenset({"SELECT", "INSERT", "DELETE"}),
+    # The usage log is written by the executor; the API only shows it.
+    "secret_usage": frozenset({"SELECT"}),
+    # The API seals with the active public half; only the executor registers a key.
+    "vault_keys": frozenset({"SELECT"}),
 }
 # The sender claims an event FOR UPDATE and sets its dispatched_at, and changes nothing else of it.
-API_COLUMN_GRANTS = {("alert_events", "dispatched_at", "UPDATE")}
+# A secret's fields are changed in place, never its id or group. A value is replaced in place (an upsert on its
+# secret_id), and the API never selects the encrypted columns.
+API_COLUMN_GRANTS = (
+    {("alert_events", "dispatched_at", "UPDATE")}
+    | {
+        ("secrets", column, "UPDATE")
+        for column in ("name", "description", "type", "env_var", "rotate_by", "value_set_at", "updated_at")
+    }
+    | {("secret_values", "secret_id", "SELECT")}
+    | {("secret_values", column, "UPDATE") for column in ("vault_key_id", "wrapped_key", "ciphertext")}
+)
 COLLECTOR_ROLE = "megooitadmin_collector"
 # The collector writes samples, its state table, the check results and the containers it finds, and flags a changed host key with its audit event.
 COLLECTOR_GRANTS: dict[str, frozenset[str]] = {
@@ -92,6 +110,18 @@ LOGS_GRANTS: dict[str, frozenset[str]] = {
 }
 LOGS_COLUMN_GRANTS = {
     ("servers", column, "UPDATE") for column in ("host_key_changed_at", "host_key_offered", "host_key_offered_at")
+}
+EXECUTOR_ROLE = "megooitadmin_executor"
+# The executor is the only role that selects the encrypted columns. It logs each use, registers the master key's
+# public half with its audit event, and reads nothing else.
+EXECUTOR_GRANTS: dict[str, frozenset[str]] = {
+    "secrets": frozenset({"SELECT"}),
+    "secret_values": frozenset({"SELECT"}),
+    "secret_grants": frozenset({"SELECT"}),
+    "secret_usage": frozenset({"INSERT"}),
+    "vault_keys": frozenset({"SELECT", "INSERT"}),
+    "audit_log": frozenset({"INSERT"}),
+    "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
 }
 ROLE_OID = "(SELECT oid FROM pg_roles WHERE rolname = :role)"
 TABLE_GRANTS_SQL = (
@@ -187,6 +217,7 @@ async def test_the_column_grants_are_the_declared_ones():
     assert set(await _rows(COLUMN_GRANTS_SQL, COLLECTOR_ROLE)) == COLLECTOR_COLUMN_GRANTS
     assert set(await _rows(COLUMN_GRANTS_SQL, LOGS_ROLE)) == LOGS_COLUMN_GRANTS
     assert set(await _rows(COLUMN_GRANTS_SQL)) == API_COLUMN_GRANTS
+    assert set(await _rows(COLUMN_GRANTS_SQL, EXECUTOR_ROLE)) == set()
 
 
 async def test_the_logs_role_is_not_a_superuser_and_owns_nothing():
@@ -202,6 +233,22 @@ async def test_the_logs_roles_table_grants_are_the_declared_ones():
     actual = _by_table(await _rows(TABLE_GRANTS_SQL, LOGS_ROLE))
     assert actual == {t: set(p) for t, p in LOGS_GRANTS.items()}, (
         f"{LOGS_ROLE}'s grants differ from LOGS_GRANTS: grant only what the logs worker needs"
+    )
+
+
+async def test_the_executor_role_is_not_a_superuser_and_owns_nothing():
+    rows = await _rows(
+        "SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = :role",
+        EXECUTOR_ROLE,
+    )
+    assert rows == [(False, False, False, False, False)]
+    assert await _rows(f"SELECT relname FROM pg_class WHERE relowner = {ROLE_OID}", EXECUTOR_ROLE) == []
+
+
+async def test_the_executor_roles_table_grants_are_the_declared_ones():
+    actual = _by_table(await _rows(TABLE_GRANTS_SQL, EXECUTOR_ROLE))
+    assert actual == {t: set(p) for t, p in EXECUTOR_GRANTS.items()}, (
+        f"{EXECUTOR_ROLE}'s grants differ from EXECUTOR_GRANTS: grant only what the executor needs"
     )
 
 

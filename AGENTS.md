@@ -97,6 +97,8 @@ that file. CI does not replace the checks above: run them before you push.
   (nothing more), and adds the table to `API_GRANTS` in `backend/tests/security/test_db_privileges.py`. A table
   without a grant stays closed to the backend. A table the collector needs is granted to `megooitadmin_collector`
   in its migration too, and declared in `COLLECTOR_GRANTS` (column grants in `COLLECTOR_COLUMN_GRANTS`).
+  A table the executor needs is granted to `megooitadmin_executor` in its migration and declared in
+  `EXECUTOR_GRANTS`.
 
 ## Safety
 

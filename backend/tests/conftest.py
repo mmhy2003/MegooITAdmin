@@ -162,10 +162,12 @@ async def clean_auth(empty_audit_log):
     from sqlalchemy import text
 
     # The owner deletes every account (their sessions, recovery codes, grants and invites cascade), every server
-    # (its tags cascade) before the server groups that hold them, and the setup code.
+    # (its tags cascade) before the server groups that hold them, and the setup code. Secrets go first: a group that
+    # still holds one cannot be deleted (their values, grants and usage cascade).
     async with owner_session() as session:
         await session.execute(text("DELETE FROM auth_setup"))
         await session.execute(text("DELETE FROM users"))
+        await session.execute(text("DELETE FROM secrets"))
         await session.execute(text("DELETE FROM servers"))
         await session.execute(text("DELETE FROM server_groups"))
         await session.commit()

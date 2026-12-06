@@ -1,0 +1,133 @@
+"""The vault's tables: secrets, their sealed values, where each is allowed, its usage log, and the master key's public
+half. Only the executor's role may select a value's encrypted columns (migration 0020)."""
+
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import (
+    CheckConstraint,
+    Date,
+    DateTime,
+    ForeignKeyConstraint,
+    Index,
+    LargeBinary,
+    PrimaryKeyConstraint,
+    Text,
+    UniqueConstraint,
+    Uuid,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base
+from app.vault.crypto import ALGORITHM
+
+SECRET_TYPES = ("ssh_key", "password", "api_token", "database_credential")
+_TYPES_SQL = ", ".join(f"'{t}'" for t in SECRET_TYPES)
+
+
+class VaultKey(Base):
+    """The public half of a master key. At most one is active (retired_at is NULL); the private half is never here."""
+
+    __tablename__ = "vault_keys"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="vault_keys_pkey"),
+        CheckConstraint(f"algorithm = '{ALGORITHM}'", name="vault_keys_algorithm_check"),
+        Index(
+            "vault_keys_one_active_idx",
+            text("(retired_at IS NULL)"),
+            unique=True,
+            postgresql_where=text("retired_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
+    algorithm: Mapped[str] = mapped_column(Text)
+    public_key: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    retired_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Secret(Base):
+    """A secret that agents name and never see: a group secret, or a platform secret without a group."""
+
+    __tablename__ = "secrets"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="secrets_pkey"),
+        ForeignKeyConstraint(["server_group_id"], ["server_groups.id"], name="secrets_server_group_id_fkey"),
+        CheckConstraint("name ~ '^[A-Za-z0-9_.-]{1,64}$'", name="secrets_name_check"),
+        CheckConstraint(f"type IN ({_TYPES_SQL})", name="secrets_type_check"),
+        CheckConstraint("env_var ~ '^[A-Za-z_][A-Za-z0-9_]{0,63}$'", name="secrets_env_var_check"),
+        Index("secrets_name_key", text("lower(name)"), unique=True),
+        Index("secrets_server_group_id_idx", "server_group_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
+    server_group_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    type: Mapped[str] = mapped_column(Text)
+    env_var: Mapped[str | None] = mapped_column(Text)
+    rotate_by: Mapped[date | None] = mapped_column(Date)
+    value_set_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SealedValue(Base):
+    """A secret's value: AES-256-GCM under its own data key, which is wrapped to the master key's public half."""
+
+    __tablename__ = "secret_values"
+    __table_args__ = (
+        PrimaryKeyConstraint("secret_id", name="secret_values_pkey"),
+        ForeignKeyConstraint(["secret_id"], ["secrets.id"], ondelete="CASCADE", name="secret_values_secret_id_fkey"),
+        ForeignKeyConstraint(["vault_key_id"], ["vault_keys.id"], name="secret_values_vault_key_id_fkey"),
+        Index("secret_values_vault_key_id_idx", "vault_key_id"),
+    )
+
+    secret_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    vault_key_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    wrapped_key: Mapped[bytes] = mapped_column(LargeBinary)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary)
+
+
+class SecretGrant(Base):
+    """Allows a secret on one server or for one tool."""
+
+    __tablename__ = "secret_grants"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="secret_grants_pkey"),
+        ForeignKeyConstraint(["secret_id"], ["secrets.id"], ondelete="CASCADE", name="secret_grants_secret_id_fkey"),
+        ForeignKeyConstraint(["server_id"], ["servers.id"], ondelete="CASCADE", name="secret_grants_server_id_fkey"),
+        CheckConstraint("tool ~ '^[a-z][a-z0-9_]{0,63}$'", name="secret_grants_tool_check"),
+        CheckConstraint("(server_id IS NULL) <> (tool IS NULL)", name="secret_grants_target_check"),
+        UniqueConstraint("secret_id", "server_id", name="secret_grants_secret_id_server_id_key"),
+        UniqueConstraint("secret_id", "tool", name="secret_grants_secret_id_tool_key"),
+        Index("secret_grants_server_id_idx", "server_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
+    secret_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    server_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    tool: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SecretUsage(Base):
+    """One use of a secret by the executor. The server's name stays after the server is gone."""
+
+    __tablename__ = "secret_usage"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="secret_usage_pkey"),
+        ForeignKeyConstraint(["secret_id"], ["secrets.id"], ondelete="CASCADE", name="secret_usage_secret_id_fkey"),
+        ForeignKeyConstraint(["server_id"], ["servers.id"], ondelete="SET NULL", name="secret_usage_server_id_fkey"),
+        Index("secret_usage_secret_id_used_at_idx", "secret_id", "used_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
+    secret_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    server_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    server_name: Mapped[str | None] = mapped_column(Text)
+    tool: Mapped[str | None] = mapped_column(Text)
+    used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
