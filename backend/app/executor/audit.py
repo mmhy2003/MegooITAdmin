@@ -13,6 +13,8 @@ EXECUTION_STARTED = "execution.started"
 EXECUTION_FINISHED = "execution.finished"
 EXECUTION_REFUSED = "execution.refused"
 ACCESS_DENIED = "executor.access_denied"
+SSH_KEY_CREATED = "platform.ssh_key.created"
+SSH_KEY_TAKEN_OVER = "platform.ssh_key.taken_over"
 
 
 def server_target(server_id: UUID, name: str | None) -> Target:
@@ -93,3 +95,23 @@ def finished_error(execution_id: UUID, server: Server, reason: str) -> Event:
 def access_denied(source: Source) -> Event:
     """A caller at the door with a wrong or missing token."""
     return Event(action=ACCESS_DENIED, actor=EXECUTOR, result=Result.FAILURE, source=source)
+
+
+def _ssh_key_event(action: str, row_id: UUID, fp: str) -> Event:
+    return Event(
+        action=action,
+        actor=EXECUTOR,
+        result=Result.SUCCESS,
+        target=Target(type="platform_ssh_key", id=str(row_id)),
+        result_detail={"fingerprint": fp},
+    )
+
+
+def ssh_key_created(row_id: UUID, fp: str) -> Event:
+    """A fresh install's platform SSH key was made and stored. The fingerprint only, never the key."""
+    return _ssh_key_event(SSH_KEY_CREATED, row_id, fp)
+
+
+def ssh_key_taken_over(row_id: UUID, fp: str) -> Event:
+    """The old key file was stored, its stored copy proven, and the file deleted. The fingerprint only."""
+    return _ssh_key_event(SSH_KEY_TAKEN_OVER, row_id, fp)
