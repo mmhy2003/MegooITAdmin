@@ -68,6 +68,9 @@ services:
       GUACD_PORT: 4822
       DESKTOP_RECORDING_MAX_MB: ${DESKTOP_RECORDING_MAX_MB:-1024}
       DESKTOP_DRIVE_DIR: /var/lib/megooitadmin/drive
+      # The backend's own token for the executor's vault door.
+      VAULT_TOKEN: ${VAULT_TOKEN_BACKEND:?VAULT_TOKEN_BACKEND is not set. Run make up or see .env.example}
+      VAULT_DOOR_URL: http://vault-door:8101
     volumes:
       # The platform's SSH private key. Back it up: a lost key means a new one on every server.
       - ssh_key:/var/lib/megooitadmin/ssh
@@ -93,6 +96,9 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://megooitadmin_collector:${POSTGRES_COLLECTOR_PASSWORD:?POSTGRES_COLLECTOR_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
       VALKEY_URL: valkey://valkey:6379/0
+      # The collector's own token for the executor's vault door.
+      VAULT_TOKEN: ${VAULT_TOKEN_COLLECTOR:?VAULT_TOKEN_COLLECTOR is not set. Run make up or see .env.example}
+      VAULT_DOOR_URL: http://vault-door:8101
     volumes:
       # The platform's SSH key, read-only: the backend makes it.
       - ssh_key:/var/lib/megooitadmin/ssh:ro
@@ -102,6 +108,9 @@ services:
       backend:
         condition: service_healthy
       valkey:
+        condition: service_healthy
+      # The executor's vault door hands out the platform's SSH key.
+      executor:
         condition: service_healthy
     healthcheck:
       # Passes while the collector read the servers within the last 30 seconds.
@@ -118,6 +127,9 @@ services:
       DATABASE_URL: postgresql+asyncpg://megooitadmin_logs:${POSTGRES_LOGS_PASSWORD:?POSTGRES_LOGS_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
       VALKEY_URL: valkey://valkey:6379/0
       LOG_STREAM_MAX_LINES_PER_SECOND: ${LOG_STREAM_MAX_LINES_PER_SECOND:-2000}
+      # The logs worker's own token for the executor's vault door.
+      VAULT_TOKEN: ${VAULT_TOKEN_LOGS:?VAULT_TOKEN_LOGS is not set. Run make up or see .env.example}
+      VAULT_DOOR_URL: http://vault-door:8101
     volumes:
       # The platform's SSH key, read-only: the backend makes it.
       - ssh_key:/var/lib/megooitadmin/ssh:ro
@@ -128,6 +140,9 @@ services:
         condition: service_healthy
       valkey:
         condition: service_healthy
+      # The executor's vault door hands out the platform's SSH key.
+      executor:
+        condition: service_healthy
     healthcheck:
       # Passes while the worker's hub beat within the last 30 seconds.
       test: ["CMD", "python", "-m", "app.logs.worker.health"]
@@ -135,9 +150,12 @@ services:
 
   executor:
     # The backend's image with another command: it opens stored secrets in memory and runs one command on one server
-    # over SSH, with the values written to the remote shell's stdin. Its door listens only on its exec address, where
-    # agent containers never are: on servers, the backend and the workers could reach it too. The door stays shut
-    # until EXECUTOR_TOKEN is set, which the gateway brings (Phase 4).
+    # over SSH, with the values written to the remote shell's stdin. Its execution door listens only on its exec
+    # address, where agent containers never are: on servers, the backend and the workers could reach it too. The door
+    # stays shut until EXECUTOR_TOKEN is set, which the gateway brings (Phase 4). Its second door, the vault door,
+    # listens only on its vault address (the alias vault-door, port 8101): the backend, the collector and the logs
+    # worker ask it to open their credentials, each with its own token, and it answers each only what that caller
+    # may have.
     image: ghcr.io/mmhy2003/megooitadmin-backend:${MEGOOITADMIN_VERSION:-latest}
     restart: unless-stopped
     entrypoint: ["python", "-m", "app.executor"]
@@ -147,11 +165,14 @@ services:
       EXECUTOR_TIMEOUT_SECONDS: ${EXECUTOR_TIMEOUT_SECONDS:-60}
       EXECUTOR_MAX_TIMEOUT_SECONDS: ${EXECUTOR_MAX_TIMEOUT_SECONDS:-3600}
       EXECUTOR_MAX_OUTPUT_KB: ${EXECUTOR_MAX_OUTPUT_KB:-1024}
+      VAULT_TOKEN_BACKEND: ${VAULT_TOKEN_BACKEND:?VAULT_TOKEN_BACKEND is not set. Run make up or see .env.example}
+      VAULT_TOKEN_COLLECTOR: ${VAULT_TOKEN_COLLECTOR:?VAULT_TOKEN_COLLECTOR is not set. Run make up or see .env.example}
+      VAULT_TOKEN_LOGS: ${VAULT_TOKEN_LOGS:?VAULT_TOKEN_LOGS is not set. Run make up or see .env.example}
     volumes:
       # The vault's master key, made at the first start. Back it up: a lost key loses every stored secret.
       - vault_key:/var/lib/megooitadmin/vault
-      # The platform's SSH key, read-only: the backend makes it.
-      - ssh_key:/var/lib/megooitadmin/ssh:ro
+      # The old key file, writable: the takeover reads it once into the vault, then deletes it.
+      - ssh_key:/var/lib/megooitadmin/ssh
     networks:
       exec: {}
       servers: {}
@@ -162,7 +183,7 @@ services:
       backend:
         condition: service_healthy
     healthcheck:
-      # Passes while the door answers on exec and the executor reaches the database.
+      # Passes while both doors answer, on exec and on vault, and the executor reaches the database.
       test: ["CMD", "python", "-m", "app.executor.health"]
       <<: *healthcheck-timing
 

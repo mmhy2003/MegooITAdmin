@@ -199,9 +199,10 @@ def test_vault_door_resolves_to_the_executors_address_on_vault():
         assert result.stdout.strip() == address, service
 
 
-def test_the_backend_mounts_the_ssh_key_volume_and_the_collector_the_logs_worker_and_the_executor_read_it():
+def test_the_backend_and_the_executor_mount_the_ssh_key_volume_and_the_collector_and_the_logs_worker_read_it():
+    # The executor's takeover deletes the old key file once the vault holds it.
     services = _model()["services"]
-    for name, read_only in (("backend", False), ("collector", True), ("logs", True), ("executor", True)):
+    for name, read_only in (("backend", False), ("collector", True), ("logs", True), ("executor", False)):
         volumes = [v for v in services[name]["volumes"] if v["source"] == "ssh_key"]
         assert [(v["type"], v["source"], v["target"]) for v in volumes] == [("volume", "ssh_key", "/var/lib/megooitadmin/ssh")], name
         assert volumes[0].get("read_only", False) is read_only, name
@@ -296,6 +297,7 @@ def test_the_collector_runs_the_backends_image_as_its_own_role():
     assert {name: d["condition"] for name, d in collector["depends_on"].items()} == {
         "backend": "service_healthy",
         "valkey": "service_healthy",
+        "executor": "service_healthy",
     }
     assert collector["healthcheck"]["test"] == ["CMD", "python", "-m", "app.collector.health"]
 
@@ -312,6 +314,7 @@ def test_the_logs_worker_runs_the_backends_image_as_its_own_role():
     assert {name: d["condition"] for name, d in logs["depends_on"].items()} == {
         "backend": "service_healthy",
         "valkey": "service_healthy",
+        "executor": "service_healthy",
     }
     assert logs["healthcheck"]["test"] == ["CMD", "python", "-m", "app.logs.worker.health"]
 
@@ -325,6 +328,46 @@ def test_the_executor_runs_the_backends_image_as_its_own_role():
         assert not set(variables) & {"AUTH_SECRET_KEY", "DATABASE_OWNER_URL", "DATABASE_EXECUTOR_URL"}
     assert {name: d["condition"] for name, d in executor["depends_on"].items()} == {"backend": "service_healthy"}
     assert executor["healthcheck"]["test"] == ["CMD", "python", "-m", "app.executor.health"]
+
+
+VAULT_TOKENS = {"backend": "VAULT_TOKEN_BACKEND", "collector": "VAULT_TOKEN_COLLECTOR", "logs": "VAULT_TOKEN_LOGS"}
+
+
+def test_each_caller_holds_only_its_own_vault_token():
+    # Names and booleans only, so a failure never prints a token.
+    for service, name in VAULT_TOKENS.items():
+        variables = _environ_of(service)
+        assert (variables.get("VAULT_TOKEN") == _env(name)) is True, service
+        assert variables.get("VAULT_DOOR_URL") == "http://vault-door:8101", service
+        assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN_")}, service
+
+
+def test_only_the_executor_holds_the_three_vault_tokens():
+    variables = _environ_of("executor")
+    for name in VAULT_TOKENS.values():
+        assert (variables.get(name) == _env(name)) is True, name
+    assert "VAULT_TOKEN" not in variables
+    holders = {
+        service for service, declared in _model()["services"].items()
+        if any(variable.startswith("VAULT_TOKEN_") for variable in declared.get("environment") or {})
+    }
+    assert holders == {"executor"}
+
+
+def test_the_collector_and_logs_worker_wait_for_a_healthy_executor():
+    for service in ("collector", "logs"):
+        assert _model()["services"][service]["depends_on"]["executor"]["condition"] == "service_healthy", service
+
+
+def test_the_executor_answers_health_on_both_doors():
+    assert _compose("exec", "-T", "executor", "python", "-m", "app.executor.health").returncode == 0
+    probe = (
+        "import urllib.request; "
+        "print(urllib.request.urlopen('http://vault-door:8101/internal/health', timeout=3).status)"
+    )
+    result = _compose("exec", "-T", "backend", "python", "-c", probe)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "200"
 
 
 def test_the_backend_waits_for_a_healthy_database():
