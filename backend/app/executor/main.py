@@ -29,6 +29,12 @@ def exec_address(database_url: str) -> str:
         return probe.getsockname()[0]
 
 
+def vault_address(host: str) -> str:
+    """The executor's own address on the vault network, the one the vault door listens on: its alias there resolved,
+    as the callers resolve it."""
+    return socket.gethostbyname(host)
+
+
 def create_app(
     settings: Settings | None = None,
     *,

@@ -156,30 +156,70 @@ def test_the_image_runs_the_logs_worker():
     assert "VALKEY_URL is not set" in output
 
 
+# The vault door's tokens of the executor tests. Throwaways, never a real installation's tokens.
+VAULT_TOKENS = {
+    "VAULT_TOKEN_BACKEND": "image-vault-backend-token-not-a-secret",
+    "VAULT_TOKEN_COLLECTOR": "image-vault-collector-token-not-a-secret",
+    "VAULT_TOKEN_LOGS": "image-vault-logs-token-not-a-secret-0001",
+}
+
+
 def test_the_image_runs_the_executor_which_makes_its_master_key_and_answers_health():
     name = f"{_env('MEGOO_SERVICES_PROJECT')}-executor-probe"
     url = _url("megooitadmin_executor:megooitadminexecutor")
+    tokens = [arg for variable, value in VAULT_TOKENS.items() for arg in ("-e", f"{variable}={value}")]
 
     def probe(*command: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["docker", "exec", name, *command], capture_output=True, text=True, timeout=30)
+
+    def logs() -> str:
+        result = subprocess.run(["docker", "logs", name], capture_output=True, text=True, timeout=30)
+        return result.stdout + result.stderr
 
     try:
         subprocess.run(
             [
                 "docker", "run", "-d", "--name", name, "--network", _env("BACKEND_NETWORK"),
-                "-e", f"DATABASE_URL={url}", "--entrypoint", "python", _env("BACKEND_IMAGE"), "-m", "app.executor",
+                # The alias the vault door's address is found from, as on the stack's vault network.
+                "--network-alias", "vault-door", "-e", f"DATABASE_URL={url}", *tokens,
+                "--entrypoint", "python", _env("BACKEND_IMAGE"), "-m", "app.executor",
             ],
             capture_output=True, text=True, timeout=60, check=True,
         )
         deadline = time.monotonic() + 60
         while probe("python", "-m", "app.executor.health").returncode != 0:
             if time.monotonic() > deadline:
-                logs = subprocess.run(["docker", "logs", name], capture_output=True, text=True, timeout=30)
-                pytest.fail(f"The executor never answered health:\n{logs.stdout}{logs.stderr}")
+                pytest.fail(f"The executor never answered health:\n{logs()}")
             time.sleep(1)
         assert probe("stat", "-c", "%a", "/var/lib/megooitadmin/vault/master.key").stdout.strip() == "600"
+        output = logs()
+        assert ":8100 (Press CTRL+C to quit)" in output, output
+        assert ":8101 (Press CTRL+C to quit)" in output, output
+        for value in VAULT_TOKENS.values():
+            assert value not in output
+        # A stop ends both doors well before Docker's 10 seconds run out and it kills the process (137).
+        began = time.monotonic()
+        subprocess.run(["docker", "stop", "-t", "10", name], capture_output=True, timeout=60, check=True)
+        assert time.monotonic() - began < 10
+        state = subprocess.run(
+            ["docker", "inspect", "-f", "{{.State.Running}} {{.State.ExitCode}}", name],
+            capture_output=True, text=True, timeout=30, check=True,
+        ).stdout.split()
+        assert state[0] == "false" and state[1] != "137", (state, logs())
     finally:
         subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+
+
+def test_the_executor_refuses_to_start_without_vault_tokens():
+    result = _run_once(
+        {"DATABASE_URL": _url("megooitadmin_executor:megooitadminexecutor")},
+        "--entrypoint", "python",
+        command=("-m", "app.executor"),
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "VAULT_TOKEN_BACKEND must be set, at least 32 characters" in output
+    assert "Uvicorn running" not in output
 
 
 def _container() -> str:

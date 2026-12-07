@@ -1,17 +1,22 @@
-"""python -m app.executor: the executor's process. It makes or checks the vault's master key, then serves the door on
-its address on the exec network only. A failed start exits with status 1, so that Compose restarts the executor."""
+"""python -m app.executor: the executor's process. It makes or checks the vault's master key, makes or takes over the
+platform's SSH key, then serves two doors: the execution door on its address on the exec network, and the vault door on
+its address on the vault network. When either door stops, the other is stopped too. A failed start exits with status
+1, so that Compose restarts the executor."""
 
 import asyncio
 import logging
 import sys
+from pathlib import Path
 
 import uvicorn
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.executor.auth import check_token_setting
-from app.executor.main import create_app, exec_address
-from app.vault import keys
+from app.executor.main import create_app, exec_address, vault_address
+from app.executor.vault_auth import check_vault_tokens
+from app.executor.vault_door import create_vault_app
+from app.vault import keys, platform_key
 from app.vault.cli import _MESSAGES
 from app.vault.crypto import VaultError
 
@@ -25,21 +30,43 @@ async def _start() -> None:
         await session.commit()
     logger.info(_MESSAGES[result].format(path=keys.key_path(), fp=fp))
     key = keys.load_key_file()
-    address = exec_address(settings.database_url)
-    config = uvicorn.Config(
+    outcome, fp = await platform_key.ensure(SessionLocal, key, Path(settings.ssh_key_file))
+    log = logger.warning if outcome is platform_key.Outcome.CONFLICT else logger.info
+    log("The platform SSH key %s: %s.", fp, outcome)
+    execution = uvicorn.Config(
         create_app(settings, private_half=key),
-        host=address,
+        host=exec_address(settings.database_url),
         port=settings.executor_port,
         proxy_headers=False,
         log_level="info",
     )
-    await uvicorn.Server(config).serve()
+    vault = uvicorn.Config(
+        create_vault_app(settings, private_half=key),
+        host=vault_address(settings.vault_door_host),
+        port=settings.vault_door_port,
+        proxy_headers=False,
+        log_level="info",
+    )
+    await _serve([uvicorn.Server(execution), uvicorn.Server(vault)])
+
+
+async def _serve(servers: list[uvicorn.Server]) -> None:
+    """Runs the servers until one of them ends, then stops the others and fails the start. On a stop signal uvicorn
+    re-raises the signal once its server is down, so the process ends by the signal before this raises."""
+    tasks = {asyncio.create_task(server.serve()) for server in servers}
+    _, running = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    for server in servers:
+        server.should_exit = True
+    await asyncio.gather(*running, return_exceptions=True)
+    raise RuntimeError("A door of the executor stopped, so the executor stopped.")
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
-        check_token_setting(get_settings())
+        settings = get_settings()
+        check_token_setting(settings)
+        check_vault_tokens(settings)
         asyncio.run(_start())
     except (VaultError, RuntimeError) as error:
         print(error, file=sys.stderr)
