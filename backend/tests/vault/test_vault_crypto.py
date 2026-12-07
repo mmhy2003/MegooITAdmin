@@ -3,6 +3,7 @@ master key. No database."""
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -12,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric import mlkem
 
 from app.vault.crypto import (
     ALGORITHM,
+    BLOB_MARKER,
     MAX_VALUE_SIZE,
     PRIVATE_HALF_SIZE,
     PUBLIC_HALF_SIZE,
@@ -19,17 +21,22 @@ from app.vault.crypto import (
     ValueUndecryptable,
     VaultError,
     VaultUnsupported,
+    blob_key_id,
     fingerprint,
     generate_master_key,
     load_private_half,
+    is_sealed_blob,
     load_public_half,
+    open_blob,
     open_sealed,
     private_half_bytes,
     public_half_bytes,
     seal,
+    seal_blob,
 )
 
 KAT = Path(__file__).resolve().parent.parent / "fixtures" / "vault_kat.json"
+BLOB_KAT = Path(__file__).resolve().parent.parent / "fixtures" / "vault_blob_kat.json"
 
 
 @pytest.fixture(scope="module")
@@ -166,3 +173,89 @@ def test_unsupported_ml_kem_is_one_clear_error(monkeypatch):
     monkeypatch.setattr(mlkem.MLKEM1024PrivateKey, "generate", unsupported)
     with pytest.raises(VaultUnsupported, match="cryptography 50.0.2"):
         generate_master_key()
+
+
+def seal_blob_with(key, vault_key_id, purpose, bound_to, value):
+    return seal_blob(load_public_half(key.public_half()), vault_key_id, purpose, bound_to, value)
+
+
+def test_a_sealed_blob_opens_to_the_same_value(key):
+    row = str(uuid4())
+    blob = seal_blob_with(key, uuid4(), "desktop-password", row, b"hunter2")
+    assert open_blob(key, "desktop-password", row, blob) == b"hunter2"
+    assert b"hunter2" not in blob
+
+
+def test_another_purpose_does_not_open_it(key):
+    row = str(uuid4())
+    blob = seal_blob_with(key, uuid4(), "desktop-password", row, b"hunter2")
+    with pytest.raises(ValueUndecryptable):
+        open_blob(key, "channel-secret", row, blob)
+
+
+def test_another_row_does_not_open_it(key):
+    blob = seal_blob_with(key, uuid4(), "ssh-key", str(uuid4()), b"hunter2")
+    with pytest.raises(ValueUndecryptable):
+        open_blob(key, "ssh-key", str(uuid4()), blob)
+
+
+def test_another_master_key_does_not_open_it(key):
+    row = str(uuid4())
+    blob = seal_blob_with(key, uuid4(), "recording-key", row, b"hunter2")
+    with pytest.raises(ValueUndecryptable):
+        open_blob(generate_master_key(), "recording-key", row, blob)
+
+
+def test_a_changed_byte_does_not_open_it(key):
+    row = str(uuid4())
+    blob = seal_blob_with(key, uuid4(), "totp-secret", row, b"hunter2")
+    for position in range(0, len(blob), 97):
+        changed = bytearray(blob)
+        changed[position] ^= 0x01
+        with pytest.raises(ValueUndecryptable) as raised:
+            open_blob(key, "totp-secret", row, bytes(changed))
+        assert str(raised.value) == "the value cannot be decrypted"
+        assert raised.value.__cause__ is None
+    with pytest.raises(ValueUndecryptable):
+        open_blob(key, "totp-secret", row, blob[:-1])
+
+
+def test_the_marker_and_key_id_are_read(key):
+    vault_key_id = uuid4()
+    blob = seal_blob_with(key, vault_key_id, "email-password", "notification_email", b"hunter2")
+    assert blob.startswith(BLOB_MARKER)
+    assert len(BLOB_MARKER) == 8
+    assert is_sealed_blob(blob)
+    assert blob_key_id(blob) == vault_key_id
+
+
+def test_an_old_blob_is_not_a_sealed_blob():
+    old = os.urandom(12) + os.urandom(40)
+    assert not is_sealed_blob(old)
+    assert not is_sealed_blob(None)
+    assert not is_sealed_blob(BLOB_MARKER + bytes(18))
+    with pytest.raises(ValueUndecryptable):
+        blob_key_id(old)
+
+
+def test_an_unknown_purpose_or_empty_row_is_refused(key):
+    with pytest.raises(ValueError):
+        seal_blob_with(key, uuid4(), "api-token", str(uuid4()), b"hunter2")
+    with pytest.raises(ValueError):
+        seal_blob_with(key, uuid4(), "ssh-key", "", b"hunter2")
+
+
+@pytest.mark.parametrize("size", [0, MAX_VALUE_SIZE + 1])
+def test_an_empty_or_too_large_value_is_refused(key, size):
+    with pytest.raises(ValueTooLarge):
+        seal_blob_with(key, uuid4(), "ssh-key", str(uuid4()), b"v" * size)
+
+
+def test_the_blob_known_answer_opens():
+    kat = json.loads(BLOB_KAT.read_text())
+    assert kat["purpose"] == "desktop-password"
+    key = load_private_half(bytes.fromhex(kat["private_half"]))
+    blob = bytes.fromhex(kat["blob"])
+    assert blob_key_id(blob) == UUID(kat["vault_key_id"])
+    opened = open_blob(key, kat["purpose"], str(UUID(kat["bound_to"])), blob)
+    assert opened == bytes.fromhex(kat["value"]) == b"megooitadmin blob known answer"
