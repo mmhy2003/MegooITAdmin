@@ -2,11 +2,13 @@
 and a health route. A second app of the executor's process, on the vault network. It serves no documentation, every
 answer carries Cache-Control: no-store, and its logs name the caller, the kind and the outcome, never a value."""
 
+import base64
 import logging
+from uuid import UUID
 
 import asyncssh
 from fastapi import Depends, FastAPI, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -27,7 +29,58 @@ class SshKeyOpened(BaseModel):
     public_key: str
 
 
-async def _open(request: Request, caller: str, kind: str, target_id=None) -> bytes:
+class DesktopPasswordAsked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: UUID
+
+
+class ChannelSecretAsked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channel_id: UUID
+
+
+class RecordingKeyAsked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: UUID
+
+
+class TotpCheckAsked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    user_id: UUID
+    code: str = Field(min_length=1, max_length=16)
+    pending: bool
+    last_step: int | None
+
+
+class PasswordOpened(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    password: str
+
+
+class ChannelSecretOpened(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    secret: str  # the channel's secret parts, as the JSON text they were sealed as
+
+
+class RecordingKeyOpened(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str  # base64
+
+
+class TotpChecked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    step: int | None
+
+
+async def _open(request: Request, caller: str, kind: str, target_id: UUID | None = None) -> bytes:
     openings: Openings = request.app.state.openings
     try:
         await openings.require(request, caller, kind)
@@ -62,6 +115,42 @@ def create_vault_app(
         private = await _open(request, caller, "ssh-key")
         public = asyncssh.import_private_key(private).export_public_key("openssh").decode().strip()
         return SshKeyOpened(private_key=private.decode(), public_key=public)
+
+    @app.post("/internal/openings/desktop-password")
+    async def desktop_password(
+        body: DesktopPasswordAsked, request: Request, caller: str = Depends(caller_of)
+    ) -> PasswordOpened:
+        password = await _open(request, caller, "desktop-password", body.account_id)
+        return PasswordOpened(password=password.decode())
+
+    @app.post("/internal/openings/channel-secret")
+    async def channel_secret(
+        body: ChannelSecretAsked, request: Request, caller: str = Depends(caller_of)
+    ) -> ChannelSecretOpened:
+        secret = await _open(request, caller, "channel-secret", body.channel_id)
+        return ChannelSecretOpened(secret=secret.decode())
+
+    @app.post("/internal/openings/email-password")
+    async def email_password(request: Request, caller: str = Depends(caller_of)) -> PasswordOpened:
+        password = await _open(request, caller, "email-password")
+        return PasswordOpened(password=password.decode())
+
+    @app.post("/internal/openings/recording-key")
+    async def recording_key(
+        body: RecordingKeyAsked, request: Request, caller: str = Depends(caller_of)
+    ) -> RecordingKeyOpened:
+        key = await _open(request, caller, "recording-key", body.session_id)
+        return RecordingKeyOpened(key=base64.b64encode(key).decode())
+
+    @app.post("/internal/openings/totp-check")
+    async def totp_check(body: TotpCheckAsked, request: Request, caller: str = Depends(caller_of)) -> TotpChecked:
+        openings: Openings = request.app.state.openings
+        try:
+            await openings.require(request, caller, "totp-check")
+            step = await openings.totp_check(body.user_id, body.code, body.pending, body.last_step)
+        except OpeningFailed as failed:
+            raise HTTPException(failed.status, failed.detail) from None
+        return TotpChecked(step=step)
 
     @app.get("/internal/health")
     async def health(request: Request) -> dict[str, str]:

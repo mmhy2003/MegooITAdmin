@@ -11,10 +11,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.audit import record, source_of
+from app.auth import clock, totp
+from app.auth.models import User
+from app.desktop.models import DesktopAccount
 from app.executor import audit
+from app.notify.models import NotificationChannel, NotificationEmail
+from app.remote.models import RemoteSession
 from app.vault import crypto
 from app.vault.crypto import MasterKey, ValueUndecryptable
 from app.vault.models import PlatformSshKey, VaultOpening
+from app.vault.sealing import EMAIL_ROW
 
 logger = logging.getLogger("app.executor.vault")
 
@@ -23,6 +29,13 @@ ALLOWED: dict[str, frozenset[str]] = {
     "backend": frozenset(KINDS | {"totp-check"}),
     "collector": frozenset({"ssh-key"}),
     "logs": frozenset({"ssh-key"}),
+}
+# Where each kind's blob is kept, besides the SSH key's single row and the email password's. Each is read with
+# select(Model.id, column) only: the executor's role has column grants.
+COLUMNS = {
+    "desktop-password": DesktopAccount.password,
+    "channel-secret": NotificationChannel.secret,
+    "recording-key": RemoteSession.recording_key,
 }
 
 
@@ -47,7 +60,17 @@ async def _read_blob(session: AsyncSession, kind: str, target_id: UUID | None) -
     if kind == "ssh-key":
         row = (await session.execute(select(PlatformSshKey.id, PlatformSshKey.sealed))).first()
         return None if row is None else (str(row.id), row.sealed)
-    raise ValueError(f"no opening of the kind {kind}")
+    if kind == "email-password":
+        blob = await session.scalar(select(NotificationEmail.password).where(NotificationEmail.id == 1))
+        return EMAIL_ROW, blob
+    column = COLUMNS[kind]
+    blob = await session.scalar(select(column).where(column.table.c.id == target_id))
+    return str(target_id), blob
+
+
+async def _read_totp_secret(session: AsyncSession, user_id: UUID, pending: bool) -> tuple[str, bytes | None]:
+    column = User.totp_pending_secret if pending else User.totp_secret
+    return str(user_id), await session.scalar(select(column).where(User.id == user_id))
 
 
 class Openings:
@@ -70,22 +93,45 @@ class Openings:
         """The opened value. The opening is committed before the blob is opened: if it cannot be, nothing is."""
         try:
             async with self._sessions() as session:
-                found = await _read_blob(session, kind, target_id)
-                if found is None or found[1] is None:
-                    raise self._failed(caller, kind, 404, "not_found")
-                bound_to, blob = found
-                if not crypto.is_sealed_blob(blob):
-                    raise self._failed(caller, kind, 409, "not_resealed")
+                bound_to, blob = self._checked(caller, kind, await _read_blob(session, kind, target_id))
                 await record_opening(session, caller, kind, target_id)
         except (SQLAlchemyError, OSError):
             logger.exception("vault door: %s %s %s", caller, kind, "database_unavailable")
             raise OpeningFailed(503, "database_unavailable") from None
-        try:
-            value = crypto.open_blob(self._master_key, kind, bound_to, blob)
-        except ValueUndecryptable:
-            raise self._failed(caller, kind, 409, "undecryptable") from None
+        value = self._open_blob(caller, kind, kind, bound_to, blob)
         logger.info("vault door: %s %s %s", caller, kind, "opened")
         return value
+
+    async def totp_check(self, user_id: UUID, code: str, pending: bool, last_step: int | None) -> int | None:
+        """The step the code matched, or None, checked against the person's active or pending secret. No value
+        leaves, so no opening is recorded: the backend records every code check."""
+        caller, kind = "backend", "totp-check"
+        try:
+            async with self._sessions() as session:
+                bound_to, blob = self._checked(caller, kind, await _read_totp_secret(session, user_id, pending))
+        except (SQLAlchemyError, OSError):
+            logger.exception("vault door: %s %s %s", caller, kind, "database_unavailable")
+            raise OpeningFailed(503, "database_unavailable") from None
+        secret = self._open_blob(caller, kind, "totp-secret", bound_to, blob)
+        step = totp.verify(secret.decode(), code, last_step, clock.now())
+        logger.info("vault door: %s %s %s", caller, kind, "checked")
+        return step
+
+    def _checked(self, caller: str, kind: str, found: tuple[str, bytes | None] | None) -> tuple[str, bytes]:
+        """The row the blob is bound to and the blob: 404 not_found for no row or no value, 409 not_resealed for a
+        blob of before the vault door."""
+        if found is None or found[1] is None:
+            raise self._failed(caller, kind, 404, "not_found")
+        bound_to, blob = found
+        if not crypto.is_sealed_blob(blob):
+            raise self._failed(caller, kind, 409, "not_resealed")
+        return bound_to, blob
+
+    def _open_blob(self, caller: str, kind: str, purpose: str, bound_to: str, blob: bytes) -> bytes:
+        try:
+            return crypto.open_blob(self._master_key, purpose, bound_to, blob)
+        except ValueUndecryptable:
+            raise self._failed(caller, kind, 409, "undecryptable") from None
 
     @staticmethod
     def _failed(caller: str, kind: str, status: int, detail: str) -> OpeningFailed:
