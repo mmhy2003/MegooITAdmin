@@ -99,9 +99,15 @@ async function choose(user: ReturnType<typeof userEvent.setup>, select: string, 
   await user.click(await screen.findByRole("option", { name: option }));
 }
 
+// Pasting rather than typing keeps the long fields quick when the whole suite runs in parallel.
+async function enter(user: ReturnType<typeof userEvent.setup>, field: HTMLElement, text: string) {
+  await user.click(field);
+  await user.paste(text);
+}
+
 async function fillNew(user: ReturnType<typeof userEvent.setup>, value = VALUE) {
-  await user.type(screen.getByRole("textbox", { name: "Name" }), "db-password");
-  await user.type(screen.getByLabelText("Value"), value);
+  await enter(user, screen.getByRole("textbox", { name: "Name" }), "db-password");
+  await enter(user, screen.getByLabelText("Value"), value);
 }
 
 describe("SecretDialog, new", () => {
@@ -116,7 +122,7 @@ describe("SecretDialog, new", () => {
     expect(screen.getByRole("combobox", { name: "Type" })).toHaveTextContent("Password");
 
     await fillNew(user);
-    await user.type(screen.getByRole("textbox", { name: "Environment variable" }), "DB_PASSWORD");
+    await enter(user, screen.getByRole("textbox", { name: "Environment variable" }), "DB_PASSWORD");
     await user.click(screen.getByRole("checkbox", { name: "web-01" }));
     await user.click(screen.getByRole("button", { name: "Create secret" }));
 
@@ -142,7 +148,7 @@ describe("SecretDialog, new", () => {
 
     await fillNew(user);
     await choose(user, "Type", "API token");
-    await user.type(screen.getByRole("textbox", { name: "Description" }), "The billing API");
+    await enter(user, screen.getByRole("textbox", { name: "Description" }), "The billing API");
     await user.type(screen.getByLabelText("Rotate by"), "2027-03-01");
     await user.click(screen.getByRole("button", { name: "Create secret" }));
 
