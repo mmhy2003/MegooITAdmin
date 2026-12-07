@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.ssh.client import MAX_STDIN_TIMEOUT
 
 URL = "postgresql+asyncpg://user:secret@localhost:5432/example_test"
 
@@ -169,6 +170,15 @@ def test_the_executor_token_is_never_in_a_repr(monkeypatch):
 @pytest.mark.parametrize("name", EXECUTOR_LIMITS)
 def test_the_executor_limits_must_be_positive(monkeypatch, name):
     monkeypatch.setenv(name, "0")
+    with pytest.raises(ValidationError):
+        Settings(database_url=URL)
+
+
+def test_the_executor_max_timeout_stays_within_what_the_ssh_client_runs(monkeypatch):
+    # run_stdin_script refuses a timeout above MAX_STDIN_TIMEOUT, so a longer maximum would pass the checks and fail.
+    monkeypatch.setenv("EXECUTOR_MAX_TIMEOUT_SECONDS", str(MAX_STDIN_TIMEOUT))
+    assert Settings(database_url=URL).executor_max_timeout_seconds == MAX_STDIN_TIMEOUT
+    monkeypatch.setenv("EXECUTOR_MAX_TIMEOUT_SECONDS", str(MAX_STDIN_TIMEOUT + 1))
     with pytest.raises(ValidationError):
         Settings(database_url=URL)
 

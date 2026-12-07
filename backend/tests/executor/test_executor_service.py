@@ -1,6 +1,7 @@
 """The executor's flow (PRD §10.3): the checks before anything is opened, the use recorded first, then the values,
 then the command on the fake server with its values on stdin and its output redacted."""
 
+import asyncio
 import hashlib
 import logging
 import socket
@@ -441,6 +442,25 @@ async def test_a_host_key_change_flags_the_server(executor, fake_server):
     assert mismatch.target_id == str(target.id)
     finished = await _finished()
     assert (finished.result, finished.result_detail) == ("error", {"reason": "host_key_changed"})
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"), [(ValueError("bad argument"), "internal_error"), (asyncio.CancelledError(), "cancelled")]
+)
+async def test_an_unexpected_end_after_the_record_still_writes_finished(
+    executor, fake_server, monkeypatch, error, reason
+):
+    target = await server(fake_server, "db-01")
+    secret = await stored_secret("TEST_SECRET", SECRET_VALUE, server_id=target.id)
+
+    async def fails(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(service.client, "run_stdin_script", fails)
+    with pytest.raises(type(error)):
+        await executor.execute(ask(target.id, 'echo "$TEST_SECRET"', secrets=["TEST_SECRET"]))
+
+    await _ended_with(reason, secret)
 
 
 def _closed_port() -> int:

@@ -6,6 +6,7 @@ export lines and the command, goes to a shell's stdin on the server, and the out
 
 No message, repr, exception, event or log line holds a value or anything computed from one: secrets are named."""
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -216,6 +217,13 @@ class Executor:
             raise await self._end(execution_id, server, refused.detail) from None
         except client.SshFailure as failure:
             raise await self._end(execution_id, server, _ssh_reason(failure), 502) from None
+        except asyncio.CancelledError:
+            # The caller went away: the started execution still gets its end, then the cancellation goes on.
+            await self._end(execution_id, server, "cancelled")
+            raise
+        except Exception:
+            await self._end(execution_id, server, "internal_error")
+            raise
         if result is None:
             raise await self._end(execution_id, server, "timeout_unavailable")
         duration_ms = int((time.monotonic() - started) * 1000)

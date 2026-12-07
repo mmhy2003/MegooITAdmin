@@ -124,11 +124,15 @@ async def test_samples_are_published_while_the_database_is_down(
 ):
     server = await pinned_server(fake_server, "stream-6")
     publisher, _, status = parts(collector_sessions, valkey)
-    writer = Writer(down_sessions)
+    # The test flushes itself: a flush holds its batch out of the buffer while it waits on the database, so pending
+    # read during the writer's own flush is 0. The sample is also published before it is buffered, hence eventually.
+    writer = Writer(down_sessions, every=3600)
     stream = stream_of(server, publisher, writer, status)
 
     async with subscribe(valkey, [server.id]) as samples, streaming(stream, writer):
         assert (await asyncio.wait_for(anext(samples), 10)).server_id == server.id
+        await eventually(lambda: writer.pending > 0)
+        assert await writer.flush() == 0
         assert writer.pending > 0
 
 

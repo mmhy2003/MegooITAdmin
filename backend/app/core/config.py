@@ -34,9 +34,10 @@ class Settings(BaseSettings):
     executor_token: str | None = Field(default=None, repr=False)
     # The executor's port on the exec network.
     executor_port: int = Field(default=8100, ge=1, le=65535)
-    # An execution's timeout when the caller names none, and the longest one a caller may ask for.
+    # An execution's timeout when the caller names none, and the longest one a caller may ask for: at most a day,
+    # the longest run_stdin_script (app/ssh/client.py MAX_STDIN_TIMEOUT) takes.
     executor_timeout_seconds: int = Field(default=60, ge=1)
-    executor_max_timeout_seconds: int = Field(default=3600, ge=1)
+    executor_max_timeout_seconds: int = Field(default=3600, ge=1, le=86400)
     # The most output an execution returns, in KiB; the rest is cut.
     executor_max_output_kb: int = Field(default=1024, ge=1)
     # Touched by the collector after each read of servers; its healthcheck reads its age.
