@@ -2,6 +2,7 @@
 half read from platform_ssh_keys."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from conftest import owner_session
@@ -45,6 +46,18 @@ async def test_an_unanswered_door_is_tried_again_next_time(no_held_key, platform
 
     assert door.asks == 2
     assert key.public_data == platform_ssh_key.key.public_data
+
+
+async def test_a_key_that_does_not_import_is_vault_unavailable(no_held_key, platform_ssh_key):
+    door = KeyDoor(SimpleNamespace(openssh=b"not a key", public_line="ssh-ed25519 AAAA"))
+    use_door(door)
+
+    with pytest.raises(VaultUnavailable) as raised:
+        await keys.client_key()
+    assert raised.value.__suppress_context__  # from None: asyncssh's error stays out of the traceback
+
+    use_door(KeyDoor(platform_ssh_key))
+    assert (await keys.client_key()).public_data == platform_ssh_key.key.public_data
 
 
 async def test_a_held_key_needs_no_door(no_held_key, platform_ssh_key):

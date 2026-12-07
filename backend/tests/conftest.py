@@ -284,10 +284,11 @@ async def executor_door(executor, executor_sessions):
 async def vault_door(clean_vault, executor_sessions, platform_ssh_key):
     """This run's master key made and registered, this run's platform key stored, and every caller's door() pointed at
     the vault door app in-process, with the backend's token. Put back to the settings' door afterwards."""
-    from sqlalchemy import text
+    from sqlalchemy import delete, text
     from vault_door_helpers import caller_door, vault_app
 
     from app.vault import keys, platform_key
+    from app.vault.models import PlatformSshKey
     from app.vault.crypto import ALGORITHM
     from app.vault.door import use_door
 
@@ -304,10 +305,12 @@ async def vault_door(clean_vault, executor_sessions, platform_ssh_key):
             {"alg": ALGORITHM, "key": key.public_half()},
         )
         await session.commit()
-    # A test that emptied platform_ssh_keys (the 0023 migration's, the takeover's) leaves the session's key out of the
-    # vault: put it back, sealed to the same master key.
+    # A test that emptied platform_ssh_keys (the 0023 migration's, the takeover's) or stored another key (the vault
+    # door's) leaves the session's key out of the vault: put it back, sealed to the same master key.
     async with executor_sessions() as session:
-        if await platform_key.read_sealed(session) is None:
+        row = await platform_key.read_sealed(session)
+        if row is None or row.public_key != platform_ssh_key.public_line:
+            await session.execute(delete(PlatformSshKey))
             await platform_key.store(session, platform_ssh_key.openssh, platform_ssh_key.public_line, "created")
             await session.commit()
     use_door(caller_door(vault_app(executor_sessions)))

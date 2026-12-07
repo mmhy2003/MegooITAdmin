@@ -8,7 +8,7 @@ import asyncssh
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.vault.door import door
+from app.vault.door import VaultUnavailable, door
 from app.vault.models import PlatformSshKey
 
 _held: asyncssh.SSHKey | None = None
@@ -41,13 +41,18 @@ def _lock() -> asyncio.Lock:
 
 async def client_key() -> asyncssh.SSHKey:
     """The held key, else the one the vault door hands over, then held. Callers at once make one ask. Raises the
-    door's VaultError, and holds nothing then."""
+    door's VaultError, or VaultUnavailable for an answer that is not a key, and holds nothing then."""
     if _held is not None:
         return _held
     async with _lock():
         if _held is None:
             private, _ = await door().ssh_key()
-            hold(asyncssh.import_private_key(private.reveal()))
+            try:
+                key = asyncssh.import_private_key(private.reveal())
+            except (asyncssh.KeyImportError, ValueError):
+                # An answer that is not a key is the door's failure; asyncssh's message stays out.
+                raise VaultUnavailable("the vault door handed over no usable ssh-key") from None
+            hold(key)
         return _held
 
 
