@@ -159,6 +159,7 @@ async def test_an_invite_records_the_account_and_each_grant(api, clock):
     assert by_group["staging"]["role"] == {"before": None, "after": "admin"}
     assert by_group["staging"]["connect_ssh"] == {"before": None, "after": True}
     assert by_group["production"]["manage_playbooks"] == {"before": None, "after": False}
+    assert by_group["production"]["manage_secrets"] == {"before": None, "after": False}
     assert len(by_group["production"]) == 1 + len(Permission)
     # No event holds the token.
     token = response.json()["token"]
@@ -193,7 +194,7 @@ async def test_an_invite_that_loses_the_race_for_an_email_gets_409(api, clock, m
     assert len(await events("user.invited")) == 1
 
 
-async def test_an_unknown_group_a_duplicate_group_or_an_operator_with_manage_playbooks_gets_422(api, clock):
+async def test_an_unknown_group_a_duplicate_group_or_an_operator_with_manage_playbooks_or_secrets_gets_422(api, clock):
     await owner(api, clock)
     staging = await make_group("staging")
 
@@ -202,10 +203,14 @@ async def test_an_unknown_group_a_duplicate_group_or_an_operator_with_manage_pla
     operator = await api.post(
         "/api/users", json=invite_body(grants=[grant(staging.id, "operator", manage_playbooks=True)])
     )
+    secrets = await api.post(
+        "/api/users", json=invite_body(grants=[grant(staging.id, "operator", manage_secrets=True)])
+    )
 
     assert (unknown.status_code, unknown.json()) == (422, {"detail": "unknown_group"})
     assert twice.status_code == 422
     assert operator.status_code == 422
+    assert secrets.status_code == 422
     assert len(await invites()) == 0
     assert await events("user.invited") == []
 

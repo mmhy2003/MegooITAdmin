@@ -153,16 +153,21 @@ class Event(_Frozen):
 
 
 def changes(
-    before: Mapping[str, Any], after: Mapping[str, Any], *, secret: Collection[str] = ()
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    *,
+    secret: Collection[str] = (),
+    public: Collection[str] = (),
 ) -> dict[str, Any] | None:
     """The fields that differ, as {"field": {"before": ..., "after": ...}}, with the values of secret fields
-    replaced by REDACTED. None when nothing differs."""
+    replaced by REDACTED. A `public` field is never a secret, even when its name holds a hint, such as the
+    manage_secrets switch. None when nothing differs."""
     diff = {}
     for key in sorted(before.keys() | after.keys()):
         old, new = before.get(key), after.get(key)
         if old == new:
             continue
-        if key in secret or any(hint in key.lower() for hint in SECRET_HINTS):
+        if key in secret or (key not in public and any(hint in key.lower() for hint in SECRET_HINTS)):
             old = new = REDACTED
         diff[key] = {"before": old, "after": new}
     return diff or None

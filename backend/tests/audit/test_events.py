@@ -125,6 +125,15 @@ def test_changes_redacts_named_and_password_like_fields():
     }
 
 
+def test_changes_keeps_a_public_field_whose_name_only_looks_secret():
+    before = {"manage_secrets": False, "client_secret": "c"}
+    after = {"manage_secrets": True, "client_secret": "C"}
+    assert changes(before, after, public={"manage_secrets"}) == {
+        "client_secret": {"before": "[redacted]", "after": "[redacted]"},
+        "manage_secrets": {"before": False, "after": True},
+    }
+
+
 def test_changes_returns_none_when_nothing_differs():
     assert changes({"name": "db-01"}, {"name": "db-01"}) is None
 

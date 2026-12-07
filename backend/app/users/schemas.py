@@ -16,7 +16,7 @@ Email = Annotated[
 
 
 class GrantIn(BaseModel):
-    """A person's role in one server group and its eight switches."""
+    """A person's role in one server group and its nine switches."""
 
     group_id: UUID
     role: GroupRole
@@ -28,6 +28,7 @@ class GrantIn(BaseModel):
     manage_services: bool = False
     run_playbooks: bool = False
     manage_playbooks: bool = False
+    manage_secrets: bool = False
 
     @model_validator(mode="after")
     def _only_allowed_switches(self) -> Self:
@@ -37,7 +38,7 @@ class GrantIn(BaseModel):
         return self
 
     def fields(self) -> dict[str, str | bool]:
-        """The role and the eight switches, as RoleGrant.fields() gives them."""
+        """The role and the nine switches, as RoleGrant.fields() gives them."""
         return {"role": self.role.value, **{p.value: getattr(self, p.value) for p in Permission}}
 
 

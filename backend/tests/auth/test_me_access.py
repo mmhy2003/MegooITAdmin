@@ -35,6 +35,7 @@ async def test_me_lists_the_persons_group_roles_with_their_switches(api, clock):
             "manage_services": False,
             "run_playbooks": True,
             "manage_playbooks": False,
+            "manage_secrets": False,
         },
         {
             "group_id": str(staging.id),
@@ -48,6 +49,7 @@ async def test_me_lists_the_persons_group_roles_with_their_switches(api, clock):
             "manage_services": True,
             "run_playbooks": True,
             "manage_playbooks": False,
+            "manage_secrets": True,
         },
     ]
 

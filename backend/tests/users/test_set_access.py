@@ -19,7 +19,7 @@ def grant(group_id, role="admin", **switches) -> dict:
 
 
 def fields_of(request_grant: dict) -> dict:
-    """A request's grant as RoleGrant.fields() gives it: the role and the eight switches."""
+    """A request's grant as RoleGrant.fields() gives it: the role and the nine switches."""
     return {k: v for k, v in request_grant.items() if k != "group_id"}
 
 
@@ -168,7 +168,7 @@ async def test_a_save_that_changes_nothing_gets_409_no_change(api, clock):
     assert await user_events() == []
 
 
-async def test_an_unknown_group_a_duplicate_group_or_an_operator_with_manage_playbooks_gets_422(api, clock):
+async def test_an_unknown_group_a_duplicate_group_or_an_operator_with_manage_playbooks_or_secrets_gets_422(api, clock):
     await owner(api, clock)
     pat = await person()
     staging = await make_group("staging")
@@ -180,10 +180,14 @@ async def test_an_unknown_group_a_duplicate_group_or_an_operator_with_manage_pla
     operator = await api.put(
         f"/api/users/{pat.id}/access", json=access(grants=[grant(staging.id, "operator", manage_playbooks=True)])
     )
+    secrets = await api.put(
+        f"/api/users/{pat.id}/access", json=access(grants=[grant(staging.id, "operator", manage_secrets=True)])
+    )
 
     assert (unknown.status_code, unknown.json()) == (422, {"detail": "unknown_group"})
     assert twice.status_code == 422
     assert operator.status_code == 422
+    assert secrets.status_code == 422
     assert await stored_grants(pat.id) == {}
     assert await user_events() == []
 

@@ -72,8 +72,9 @@ API_GRANTS: dict[str, frozenset[str]] = {
 API_COLUMN_GRANTS = (
     {("alert_events", "dispatched_at", "UPDATE")}
     | {
+        # A secret's name and type are fixed after creation (0022).
         ("secrets", column, "UPDATE")
-        for column in ("name", "description", "type", "env_var", "rotate_by", "value_set_at", "updated_at")
+        for column in ("description", "env_var", "rotate_by", "value_set_at", "updated_at")
     }
     | {("secret_values", "secret_id", "SELECT")}
     | {("secret_values", column, "UPDATE") for column in ("vault_key_id", "wrapped_key", "ciphertext")}

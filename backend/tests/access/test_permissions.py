@@ -34,7 +34,7 @@ def test_an_owner_is_allowed_everything_everywhere():
             assert owner.allows(permission, group_id) is True
 
 
-def test_an_auditor_sees_every_group_and_is_allowed_none_of_the_eight():
+def test_an_auditor_sees_every_group_and_is_allowed_none_of_the_nine():
     auditor = access(PlatformRole.AUDITOR)
 
     assert auditor.is_owner is False
@@ -104,8 +104,17 @@ def test_the_usual_switches_of_each_role():
 
 def test_an_operator_may_never_hold_manage_playbooks():
     assert Permission.MANAGE_PLAYBOOKS not in ALLOWED[GroupRole.OPERATOR]
-    assert ALLOWED[GroupRole.OPERATOR] == frozenset(Permission) - {Permission.MANAGE_PLAYBOOKS}
+    assert ALLOWED[GroupRole.OPERATOR] == frozenset(Permission) - {
+        Permission.MANAGE_PLAYBOOKS,
+        Permission.MANAGE_SECRETS,
+    }
     assert ALLOWED[GroupRole.ADMIN] == frozenset(Permission)
+
+
+def test_an_operator_may_never_hold_manage_secrets():
+    assert Permission.MANAGE_SECRETS not in ALLOWED[GroupRole.OPERATOR]
+    assert Permission.MANAGE_SECRETS in ALLOWED[GroupRole.ADMIN]
+    assert Permission.MANAGE_SECRETS in USUAL[GroupRole.ADMIN]
 
 
 def test_access_is_immutable():
