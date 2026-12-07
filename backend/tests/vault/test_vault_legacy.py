@@ -1,5 +1,6 @@
 """Old blobs, under a key derived from AUTH_SECRET_KEY, open only through app.vault.legacy: a desktop password as
-app/desktop/crypto.py sealed it before the vault held it."""
+app/desktop/crypto.py sealed it, and a channel secret or the email password as app/notify/crypto.py sealed it, before
+the vault held them."""
 
 import os
 from uuid import uuid4
@@ -10,9 +11,10 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from app.core.config import get_settings
-from app.notify.crypto import notification_key
 from app.remote.recording_crypto import master_key
-from app.vault.legacy import LegacyUndecryptable, legacy_key, open_desktop_password
+from app.vault.legacy import LegacyUndecryptable, legacy_key, open_channel_secret, open_desktop_password
+
+EMAIL_ROW = b"notification_email"
 
 
 @pytest.fixture
@@ -26,6 +28,19 @@ def desktop_key() -> bytes:
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"megooitadmin desktop passwords").derive(
         legacy_key()
     )
+
+
+def notification_key() -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"megooitadmin notification secrets").derive(
+        legacy_key()
+    )
+
+
+def old_channel_blob(plain: str, bound_to: bytes) -> bytes:
+    """A channel secret (bound to the channel's ID) or the email password (bound to EMAIL_ROW) as the platform sealed
+    it before the vault held it."""
+    nonce = os.urandom(12)
+    return nonce + AESGCM(notification_key()).encrypt(nonce, plain.encode(), bound_to)
 
 
 def old_blob(password: str, account_id) -> bytes:
@@ -78,3 +93,31 @@ def test_a_changed_auth_secret_key_makes_old_passwords_unreadable(monkeypatch, c
     get_settings.cache_clear()
     with pytest.raises(LegacyUndecryptable):
         open_desktop_password(blob, account_id)
+
+
+def test_an_old_channel_secret_and_email_password_open():
+    row = uuid4().bytes
+    blob = old_channel_blob('{"url": "https://hooks.example.com/abc"}', row)
+    assert b"hooks.example.com" not in blob
+    assert open_channel_secret(blob, row) == '{"url": "https://hooks.example.com/abc"}'
+    assert open_channel_secret(old_channel_blob("smtp-password", EMAIL_ROW), EMAIL_ROW) == "smtp-password"
+
+
+def test_a_channel_blob_moved_to_another_row_does_not_open():
+    blob = old_channel_blob("secret", uuid4().bytes)
+    with pytest.raises(LegacyUndecryptable):
+        open_channel_secret(blob, uuid4().bytes)
+    with pytest.raises(LegacyUndecryptable):
+        open_channel_secret(blob, EMAIL_ROW)
+
+
+def test_the_notification_key_is_its_own():
+    key = notification_key()
+    assert len(key) == 32
+    assert key != legacy_key()
+    assert key != desktop_key()
+
+
+def test_a_short_channel_blob_does_not_open():
+    with pytest.raises(LegacyUndecryptable):
+        open_channel_secret(b"\x00" * 12, EMAIL_ROW)

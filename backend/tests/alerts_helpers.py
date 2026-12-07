@@ -10,8 +10,8 @@ from typing import Any
 from sqlalchemy import select, update
 
 from app.alerts.models import Alert, AlertEvent, AlertRule
-from app.notify.crypto import EMAIL_ROW, seal
 from app.notify.models import NotificationChannel, NotificationEmail
+from app.vault.sealing import EMAIL_ROW, seal_value
 from conftest import owner_session
 
 RULE_DEFAULTS: dict[str, Any] = {
@@ -108,11 +108,12 @@ async def events_of(alert_id: uuid.UUID) -> list[AlertEvent]:
 
 
 async def make_channel(kind: str, secret: dict[str, str], **fields: Any) -> NotificationChannel:
-    """A channel with its secret ({"url": ...}, or {"bot_token": ..., "chat_id": ...}) sealed to its row."""
+    """A channel with its secret ({"url": ...}, or {"bot_token": ..., "chat_id": ...}) sealed to its row in the vault:
+    a master key must be registered (the vault_door fixture)."""
     channel_id = uuid.uuid4()
     values = {"name": f"{kind} {channel_id.hex[:6]}", "hint": "test", **fields}
     async with owner_session() as session:
-        secret_blob = seal(json.dumps(secret), channel_id.bytes)
+        secret_blob = await seal_value(session, "channel-secret", channel_id, json.dumps(secret).encode())
         channel = NotificationChannel(id=channel_id, kind=kind, secret=secret_blob, **values)
         session.add(channel)
         await session.commit()
@@ -120,9 +121,9 @@ async def make_channel(kind: str, secret: dict[str, str], **fields: Any) -> Noti
 
 
 async def set_email(**fields: Any) -> None:
-    """Changes the email settings. A plain `password` is sealed to the email row."""
-    if fields.get("password") is not None:
-        fields["password"] = seal(fields["password"], EMAIL_ROW)
+    """Changes the email settings. A plain `password` is sealed to the email row in the vault."""
     async with owner_session() as session:
+        if fields.get("password") is not None:
+            fields["password"] = await seal_value(session, "email-password", EMAIL_ROW, fields["password"].encode())
         await session.execute(update(NotificationEmail).where(NotificationEmail.id == 1).values(**fields))
         await session.commit()

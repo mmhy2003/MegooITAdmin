@@ -1,6 +1,7 @@
 """The email settings and the webhook and Telegram channels the Owner reads, changes and tests, between the routes
-and the tables. The password, URLs and tokens are sealed and never leave: answers say only whether a password is saved
-and a channel's hint, and events show a secret as [redacted]."""
+and the tables. The password, URLs and tokens are vault-held and never leave: only the executor's vault door opens them,
+for a test or an edit that keeps a part; answers say only whether a password is saved and a channel's hint, and events
+show a secret as [redacted]."""
 
 import json
 import re
@@ -15,13 +16,11 @@ from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import Result, Target, changes, record
-from app.auth.crypto import SecretUndecryptable
 from app.auth.models import User
 from app.auth.service import actor_of, auth_event
 from app.core.config import get_settings
 from app.core.db import flush_unique
 from app.notify import actions, transports
-from app.notify.crypto import EMAIL_ROW, seal, unseal
 from app.notify.messages import TEST_TEXT
 from app.notify.models import NotificationChannel, NotificationDelivery, NotificationEmail
 from app.notify.schemas import (
@@ -33,6 +32,10 @@ from app.notify.schemas import (
     EmailOut,
     TestResultOut,
 )
+from app.vault import keys
+from app.vault.crypto import VaultError
+from app.vault.door import door, reason_of
+from app.vault.sealing import EMAIL_ROW, seal_value
 
 EMAIL_FIELDS = (
     "enabled",
@@ -55,6 +58,14 @@ def delivery_out(delivery: NotificationDelivery | None) -> DeliveryOut | None:
     # A failed delivery keeps the time its last try was due.
     at = delivery.delivered_at if delivery.state == "delivered" else delivery.next_attempt_at
     return DeliveryOut(state=delivery.state, at=at, error=delivery.last_error)
+
+
+async def _seal(db: AsyncSession, purpose: str, bound_to: UUID | str, plain: str) -> bytes:
+    """The value sealed to the vault for its row. No master key registered: 503 vault_not_ready."""
+    try:
+        return await seal_value(db, purpose, bound_to, plain.encode())
+    except keys.NoMasterKey:
+        raise HTTPException(503, "vault_not_ready") from None
 
 
 async def _email(db: AsyncSession, *, for_update: bool = False) -> NotificationEmail:
@@ -96,7 +107,7 @@ async def put_email(db: AsyncSession, request: Request, owner: User, body: Email
     if body.password == "":
         email.password, password = None, None
     elif body.password is not None:
-        email.password, password = seal(body.password, EMAIL_ROW), "replaced"
+        email.password, password = await _seal(db, "email-password", EMAIL_ROW, body.password), "replaced"
     else:
         password = kept
     change = changes(before, _audited(email, password))
@@ -121,7 +132,7 @@ async def test_email(db: AsyncSession, request: Request, owner: User) -> TestRes
         raise HTTPException(409, "email_not_set_up")
     error = None
     try:
-        password = "" if email.password is None else unseal(email.password, EMAIL_ROW)
+        password = "" if email.password is None else (await door().email_password()).reveal().decode()
         config = transports.EmailConfig(
             host=email.host,
             port=email.port,
@@ -132,8 +143,8 @@ async def test_email(db: AsyncSession, request: Request, owner: User) -> TestRes
             from_address=email.from_address,
         )
         await transports.send_email(config, [owner.email], TEST_SUBJECT, TEST_TEXT)
-    except SecretUndecryptable:
-        error = "undecryptable"
+    except VaultError as failed:
+        error = reason_of(failed)
     except transports.DeliveryFailed as failed:
         error = failed.code
     out = TestResultOut(ok=error is None, error=error)
@@ -193,6 +204,17 @@ def _checked_secret(kind: str, secret: dict[str, str | None]) -> tuple[dict[str,
 
 def _sent_secret(kind: str, body: ChannelIn | ChannelPatch) -> dict[str, str]:
     return {key: getattr(body, key) for key in SECRET_KEYS[kind] if getattr(body, key) is not None}
+
+
+async def _saved_secret(channel: NotificationChannel) -> dict[str, str]:
+    """The channel's saved secret parts, which the vault door opens. A secret that does not open is none: the parts
+    sent must make a whole one. The vault not answering: 503 vault_unavailable."""
+    try:
+        return json.loads((await door().channel_secret(channel.id)).reveal())
+    except VaultError as error:
+        if reason_of(error) == "undecryptable":
+            return {}
+        raise HTTPException(503, "vault_unavailable") from None
 
 
 async def _check_channel_name(db: AsyncSession, name: str, channel_id: UUID | None = None) -> None:
@@ -258,7 +280,7 @@ async def create_channel(db: AsyncSession, request: Request, owner: User, body: 
     channel = NotificationChannel(
         id=channel_id,
         **body.model_dump(include=set(CHANNEL_FIELDS)),
-        secret=seal(json.dumps(secret), channel_id.bytes),
+        secret=await _seal(db, "channel-secret", channel_id, json.dumps(secret)),
         hint=hint,
     )
     db.add(channel)
@@ -284,16 +306,15 @@ async def update_channel(
     db: AsyncSession, request: Request, owner: User, channel_id: UUID, body: ChannelPatch
 ) -> ChannelOut:
     """Changes the fields sent. A secret part sent replaces that part; the others are kept, as far as the kind they
-    were saved for has them."""
+    were saved for has them. An edit that sends every part of the kind asks the vault for nothing, so it works while
+    the vault door is down."""
     channel = await _channel(db, channel_id, for_update=True)
     before = _channel_audited(channel, "saved")
     kind = body.kind or channel.kind
-    try:
-        saved = json.loads(unseal(channel.secret, channel.id.bytes))
-    except SecretUndecryptable:
-        saved = {}
-    kept = {key: saved[key] for key in SECRET_KEYS[kind] if key in saved}
-    secret, hint = _checked_secret(kind, kept | _sent_secret(kind, body))
+    sent = _sent_secret(kind, body)
+    saved = None if set(sent) == set(SECRET_KEYS[kind]) else await _saved_secret(channel)
+    kept = {key: saved[key] for key in SECRET_KEYS[kind] if key in saved} if saved else {}
+    secret, hint = _checked_secret(kind, kept | sent)
     if body.name is not None and body.name != channel.name:
         await _check_channel_name(db, body.name, channel.id)
     for field in CHANNEL_FIELDS:
@@ -301,7 +322,7 @@ async def update_channel(
             setattr(channel, field, getattr(body, field))
     marker = "saved"
     if secret != saved:
-        channel.secret, marker = seal(json.dumps(secret), channel.id.bytes), "replaced"
+        channel.secret, marker = await _seal(db, "channel-secret", channel.id, json.dumps(secret)), "replaced"
     channel.hint = hint
     change = changes(before, _channel_audited(channel, marker))
     channel.updated_at = func.now()
@@ -341,9 +362,9 @@ async def delete_channel(db: AsyncSession, request: Request, owner: User, channe
 
 async def _send_test(channel: NotificationChannel) -> None:
     try:
-        secret = json.loads(unseal(channel.secret, channel.id.bytes))
-    except SecretUndecryptable:
-        raise transports.DeliveryFailed("undecryptable") from None
+        secret = json.loads((await door().channel_secret(channel.id)).reveal())
+    except VaultError as error:
+        raise transports.DeliveryFailed(reason_of(error)) from None
     allow_http = get_settings().webhook_allow_http
     if channel.kind == "webhook_json":
         payload = {"version": 1, "event": "test", "text": TEST_TEXT}

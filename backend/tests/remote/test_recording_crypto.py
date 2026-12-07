@@ -1,9 +1,10 @@
 from uuid import uuid4
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from app.core.config import get_settings
-from app.notify.crypto import notification_key
 from app.remote.recording_crypto import (
     KEY_SIZE,
     NONCE_SIZE,
@@ -66,7 +67,8 @@ def test_the_master_key_is_not_auth_secret_key_nor_the_notification_key():
     key = master_key()
     assert len(key) == 32
     assert key != get_settings().auth_key()
-    assert key != notification_key()
+    info = b"megooitadmin notification secrets"
+    assert key != HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(get_settings().auth_key())
 
 
 def test_new_keys_differ():

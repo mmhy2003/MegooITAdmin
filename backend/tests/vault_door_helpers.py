@@ -3,7 +3,7 @@ that calls from 127.0.0.1, a caller's VaultDoor pointed at it in-process, the te
 stand-in door that hands over the platform's SSH key."""
 
 from conftest import owner_session
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, ConnectError, MockTransport, Request, Response
 from sqlalchemy import text
 
 from app.core.config import Settings, get_settings
@@ -46,6 +46,15 @@ def vault_client(app, token: str | None = None) -> AsyncClient:
 def caller_door(app, token: str | None = BACKEND_TOKEN) -> VaultDoor:
     """A caller's client of the vault door app, in-process, calling from 127.0.0.1: the backend's unless told."""
     return VaultDoor("http://vault-door", token, transport=ASGITransport(app, client=("127.0.0.1", 50000)))
+
+
+def refusing_door() -> VaultDoor:
+    """A caller's door to a vault door that is down: every connection is refused."""
+
+    def refuse(request: Request) -> Response:
+        raise ConnectError("connection refused", request=request)
+
+    return VaultDoor("http://vault-door:8101", BACKEND_TOKEN, transport=MockTransport(refuse))
 
 
 def open_column(purpose: str, bound_to, blob: bytes) -> bytes:

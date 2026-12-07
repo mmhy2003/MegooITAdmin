@@ -1,8 +1,9 @@
 """Old blobs: values encrypted under a key derived from AUTH_SECRET_KEY, before the vault held them. Only the re-seal
 opens them, once, to seal each again; this module is the only place that reads AUTH_SECRET_KEY's key.
 
-A desktop password's old blob is a 12-byte random nonce followed by the AES-256-GCM ciphertext and its tag, under an
-HKDF key of its own, with b"desktop-account:" and the account's ID as associated data."""
+Each old blob is a 12-byte random nonce followed by the AES-256-GCM ciphertext and its tag, under an HKDF key of its
+kind. A desktop password's associated data is b"desktop-account:" and the account's ID. A channel secret's is the
+channel's ID, and the email password's is b"notification_email"."""
 
 from uuid import UUID
 
@@ -16,6 +17,7 @@ from app.core.config import get_settings
 NONCE_SIZE = 12
 _DESKTOP_INFO = b"megooitadmin desktop passwords"
 _DESKTOP_AAD = b"desktop-account:"
+_NOTIFICATION_INFO = b"megooitadmin notification secrets"
 
 
 class LegacyUndecryptable(Exception):
@@ -31,13 +33,20 @@ def _derive(info: bytes) -> bytes:
     return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(legacy_key())
 
 
-def open_desktop_password(blob: bytes, account_id: UUID) -> str:
+def _open(info: bytes, blob: bytes, associated: bytes) -> str:
     if len(blob) <= NONCE_SIZE:
         raise LegacyUndecryptable
     try:
-        plain = AESGCM(_derive(_DESKTOP_INFO)).decrypt(
-            blob[:NONCE_SIZE], blob[NONCE_SIZE:], _DESKTOP_AAD + account_id.bytes
-        )
+        plain = AESGCM(_derive(info)).decrypt(blob[:NONCE_SIZE], blob[NONCE_SIZE:], associated)
     except InvalidTag:
         raise LegacyUndecryptable from None
     return plain.decode()
+
+
+def open_desktop_password(blob: bytes, account_id: UUID) -> str:
+    return _open(_DESKTOP_INFO, blob, _DESKTOP_AAD + account_id.bytes)
+
+
+def open_channel_secret(blob: bytes, bound_to: bytes) -> str:
+    """A channel's secret parts (bound_to is the channel's ID bytes) or the email password (b"notification_email")."""
+    return _open(_NOTIFICATION_INFO, blob, bound_to)
