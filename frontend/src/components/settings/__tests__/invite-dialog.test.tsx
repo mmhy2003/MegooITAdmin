@@ -58,6 +58,7 @@ describe("InviteDialog", () => {
             manage_services: false,
             run_playbooks: true,
             manage_playbooks: false,
+            manage_secrets: false,
           },
         ],
       },

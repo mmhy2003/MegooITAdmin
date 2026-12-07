@@ -28,6 +28,7 @@ const STAGING_ADMIN: GrantOut = {
   manage_services: false,
   run_playbooks: false,
   manage_playbooks: false,
+  manage_secrets: false,
 };
 
 const ENROLMENT = { secret: "ABCDEFGHIJKLMNOP", uri: "otpauth://totp/x?secret=ABCDEFGHIJKLMNOP" };
@@ -92,6 +93,17 @@ describe("ProfilePage", () => {
     expect(screen.getByText("Operator in production")).toBeInTheDocument();
     expect(screen.getByText("No grants")).toBeInTheDocument();
     expect(screen.queryByText("Owner")).not.toBeInTheDocument();
+  });
+
+  it("lists Manage secrets for an Admin who holds it", async () => {
+    mockApi(undefined, {
+      ...ME,
+      user: { ...ME.user, platform_role: null },
+      grants: [{ ...STAGING_ADMIN, manage_secrets: true }],
+    });
+    render(<ProfilePage />);
+
+    expect(await screen.findByText("Connect SSH, View logs, Manage secrets")).toBeInTheDocument();
   });
 
   it("says a person with no access to ask the Owner", async () => {

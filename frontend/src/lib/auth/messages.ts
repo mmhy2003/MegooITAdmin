@@ -52,6 +52,11 @@ const MESSAGES: Record<string, string> = {
   unknown_time_zone: "That time zone is not known.",
   file_transfer_off: "File transfer is off for this server's group.",
   not_live: "The session ended, and file access with it.",
+  secret_name_taken: "A secret with this name exists already.",
+  env_var_reserved: "The shell uses this environment variable name. Choose another.",
+  server_not_in_group: "A group secret can be allowed only on servers of its group.",
+  vault_not_ready: "The vault is not ready: the executor has not started yet. Nothing was saved.",
+  group_has_secrets: "This group still holds secrets. Delete them first.",
 };
 
 /** The text shown for an `ApiError` detail. */

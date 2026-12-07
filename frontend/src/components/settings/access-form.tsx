@@ -142,6 +142,10 @@ export function AccessForm({ value, groups, onChange }: Props) {
             Only Connect SSH and Connect desktop are checked by the app for now. The other switches are saved for
             the features that come later.
           </p>
+          <p className="text-sm text-muted-foreground">
+            Manage secrets lets an Admin create, rotate and delete the group&apos;s secrets and read their usage log. An
+            Operator cannot hold it.
+          </p>
         </div>
       )}
     </div>

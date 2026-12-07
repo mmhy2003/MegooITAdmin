@@ -43,7 +43,7 @@ async function chooseRole(group: string, role: "No access" | "Admin" | "Operator
 }
 
 describe("AccessForm", () => {
-  it("choosing Admin ticks all eight switches", async () => {
+  it("choosing Admin ticks all nine switches", async () => {
     const onChange = vi.fn();
     render(<Controlled onChange={onChange} />);
 
@@ -74,6 +74,28 @@ describe("AccessForm", () => {
     expect(box("manage_services", "production")).toBeEnabled();
     expect(box("manage_playbooks", "production")).not.toBeChecked();
     expect(box("manage_playbooks", "production")).toBeDisabled();
+  });
+
+  it("disables Manage secrets for an Operator and enables it for an Admin", async () => {
+    render(<Controlled />);
+
+    await chooseRole("staging", "Operator");
+    expect(screen.getByRole("checkbox", { name: "Manage secrets in staging" })).toBeDisabled();
+
+    await chooseRole("staging", "Admin");
+    expect(screen.getByRole("checkbox", { name: "Manage secrets in staging" })).toBeEnabled();
+    expect(screen.getByRole("checkbox", { name: "Manage secrets in staging" })).toBeChecked();
+  });
+
+  it("says what Manage secrets allows and that an Operator cannot hold it", () => {
+    render(<Controlled />);
+
+    expect(
+      screen.getByText(
+        "Manage secrets lets an Admin create, rotate and delete the group's secrets and read their usage log. " +
+          "An Operator cannot hold it.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("shows Manage services and containers, which an Operator may tick by hand", async () => {
