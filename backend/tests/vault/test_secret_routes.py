@@ -262,3 +262,190 @@ async def test_the_list_gives_the_last_use_and_the_servers_without_tools(secrets
         "2026-11-03T08:30:00Z",
     )
     assert (unused["name"], unused["server_ids"], unused["last_used_at"]) == ("unused-token", [], None)
+
+
+async def created_secret(client, name: str = "deploy-token", group_id: uuid.UUID | None = None, **fields) -> dict:
+    response = await client.post("/api/secrets", json=new_secret(name, group_id, **fields))
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+async def sealed_of(secret_id: str):
+    (row,) = await owner_rows(
+        "SELECT v.ciphertext, s.value_set_at FROM secret_values v JOIN secrets s ON s.id = v.secret_id"
+        " WHERE v.secret_id = :id",
+        id=secret_id,
+    )
+    return row
+
+
+async def test_a_patch_changes_the_details_and_records_only_what_differs(secrets_api, clock):
+    await register_test_key()
+    async with person(secrets_api, clock, "owner@example.com", "owner") as (_, owner):
+        secret = await created_secret(owner, description="The relay", env_var="SMTP_TOKEN")
+        response = await owner.patch(
+            f"/api/secrets/{secret['id']}",
+            json={"description": "The relay", "env_var": "RELAY_TOKEN", "rotate_by": "2027-05-01"},
+        )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == set(SecretOut.model_fields)
+    assert (body["description"], body["env_var"], body["rotate_by"]) == ("The relay", "RELAY_TOKEN", "2027-05-01")
+    assert VALUE not in response.text
+    (event,) = await events("secret.changed")
+    assert (event.target_type, event.target_id, event.target_name) == ("secret", secret["id"], "deploy-token")
+    assert event.context == {}
+    assert event.change == {
+        "env_var": {"before": "SMTP_TOKEN", "after": "RELAY_TOKEN"},
+        "rotate_by": {"before": None, "after": "2027-05-01"},
+    }
+
+
+async def test_a_patch_with_null_clears_a_field(secrets_api, clock):
+    await register_test_key()
+    staging = await make_group("staging")
+    async with person(secrets_api, clock, "owner@example.com", "owner") as (_, owner):
+        secret = await created_secret(owner, group_id=staging.id, env_var="DEPLOY_TOKEN", description="  ")
+        response = await owner.patch(f"/api/secrets/{secret['id']}", json={"env_var": None})
+    assert (response.status_code, response.json()["env_var"]) == (200, None)
+    (event,) = await events("secret.changed")
+    assert event.change == {"env_var": {"before": "DEPLOY_TOKEN", "after": None}}
+    assert event.context == {"server_group_id": str(staging.id)}
+
+
+async def test_a_patch_to_a_reserved_name_answers_422(secrets_api, clock):
+    await register_test_key()
+    async with person(secrets_api, clock, "owner@example.com", "owner") as (_, owner):
+        secret = await created_secret(owner)
+        response = await owner.patch(f"/api/secrets/{secret['id']}", json={"env_var": "LD_PRELOAD"})
+    assert (response.status_code, response.json()) == (422, {"detail": "env_var_reserved"})
+    assert await events("secret.changed") == []
+
+
+async def test_a_patch_that_changes_nothing_answers_409(secrets_api, clock):
+    await register_test_key()
+    async with person(secrets_api, clock, "owner@example.com", "owner") as (_, owner):
+        secret = await created_secret(owner, description="The relay", rotate_by="2027-03-01")
+        same = await owner.patch(
+            f"/api/secrets/{secret['id']}", json={"description": "  The relay ", "rotate_by": "2027-03-01"}
+        )
+        empty = await owner.patch(f"/api/secrets/{secret['id']}", json={})
+    for response in (same, empty):
+        assert (response.status_code, response.json()) == (409, {"detail": "no_change"})
+    assert await events("secret.changed") == []
+
+
+async def test_a_patch_ignores_the_name_and_the_type(secrets_api, clock):
+    await register_test_key()
+    async with person(secrets_api, clock, "owner@example.com", "owner") as (_, owner):
+        secret = await created_secret(owner)
+        response = await owner.patch(
+            f"/api/secrets/{secret['id']}", json={"name": "renamed", "type": "password", "description": "New"}
+        )
+    assert response.status_code == 200, response.text
+    assert (response.json()["name"], response.json()["type"], response.json()["description"]) == (
+        "deploy-token",
+        "api_token",
+        "New",
+    )
+    assert [(row.name, row.type) for row in await owner_rows("SELECT name, type FROM secrets")] == [
+        ("deploy-token", "api_token")
+    ]
+    (event,) = await events("secret.changed")
+    assert event.change == {"description": {"before": None, "after": "New"}}
+
+
+async def test_a_patch_of_a_deleted_secret_answers_404(secrets_api, clock):
+    await register_test_key()
+    async with person(secrets_api, clock, "owner@example.com", "owner") as (_, owner):
+        secret = await created_secret(owner)
+        async with owner_session() as session:
+            await session.execute(text("DELETE FROM secrets WHERE id = :id"), {"id": secret["id"]})
+            await session.commit()
+        response = await owner.patch(f"/api/secrets/{secret['id']}", json={"description": "Gone"})
+    assert (response.status_code, response.json()) == (404, {"detail": "not_found"})
+
+
+async def test_a_rotation_seals_the_new_value_and_records_it_redacted(secrets_api, clock):
+    await register_test_key()
+    async with person(secrets_api, clock, "owner@example.com", "owner") as (_, owner):
+        secret = await created_secret(owner)
+        before = await sealed_of(secret["id"])
+        rotated = await owner.put(
+            f"/api/secrets/{secret['id']}/value", json={"value": "a brand new value", "rotate_by": None}
+        )
+        middle = await sealed_of(secret["id"])
+        # The same value again is one more rotation, with a new date this time.
+        again = await owner.put(
+            f"/api/secrets/{secret['id']}/value", json={"value": "a brand new value", "rotate_by": "2027-06-30"}
+        )
+
+    assert rotated.status_code == 200, rotated.text
+    assert set(rotated.json()) == set(SecretOut.model_fields)
+    assert "a brand new value" not in rotated.text
+    assert middle.ciphertext != before.ciphertext
+    assert middle.value_set_at > before.value_set_at
+    assert rotated.json()["value_set_at"] != secret["value_set_at"]
+    assert (again.status_code, again.json()["rotate_by"]) == (200, "2027-06-30")
+
+    first, second = await events("secret.rotated")
+    for event in (first, second):
+        assert (event.target_type, event.target_id, event.target_name) == ("secret", secret["id"], "deploy-token")
+        assert event.context == {}
+    assert first.change == {"value": {"before": "[redacted]", "after": "[redacted]"}}
+    assert second.change == {
+        "value": {"before": "[redacted]", "after": "[redacted]"},
+        "rotate_by": {"before": None, "after": "2027-06-30"},
+    }
+    rows = await audit_rows()
+    assert all(VALUE not in row and "a brand new value" not in row for row in rows)
+
+
+async def test_a_rotation_without_a_master_key_changes_nothing(secrets_api, clock):
+    await register_test_key()
+    async with person(secrets_api, clock, "owner@example.com", "owner") as (_, owner):
+        secret = await created_secret(owner)
+        before = await sealed_of(secret["id"])
+        async with owner_session() as session:
+            await session.execute(text("UPDATE vault_keys SET retired_at = now()"))
+            await session.commit()
+        response = await owner.put(
+            f"/api/secrets/{secret['id']}/value", json={"value": "a brand new value", "rotate_by": "2027-06-30"}
+        )
+    assert (response.status_code, response.json()) == (503, {"detail": "vault_not_ready"})
+    after = await sealed_of(secret["id"])
+    assert (after.ciphertext, after.value_set_at) == (before.ciphertext, before.value_set_at)
+    assert [row.rotate_by for row in await owner_rows("SELECT rotate_by FROM secrets")] == [None]
+    assert await events("secret.rotated") == []
+
+
+async def test_a_short_rotated_value_is_not_repeated(secrets_api, clock):
+    await register_test_key()
+    async with person(secrets_api, clock, "owner@example.com", "owner") as (_, owner):
+        secret = await created_secret(owner)
+        response = await owner.put(f"/api/secrets/{secret['id']}/value", json={"value": "short-1", "rotate_by": None})
+    assert response.status_code == 422
+    assert "short-1" not in response.text
+
+
+async def test_only_the_group_manager_changes_or_rotates_a_group_secret(secrets_api, clock):
+    await register_test_key()
+    staging = await make_group("staging")
+    production = await make_group("production")
+    secret_id = await make_secret("staging-db", staging.id)
+    patch = {"description": "Theirs"}
+    rotation = {"value": "a brand new value", "rotate_by": None}
+    async with person(secrets_api, clock, "other@example.com") as (user, other):
+        await add_grant(user.id, production.id, "admin")
+        other_patch = await other.patch(f"/api/secrets/{secret_id}", json=patch)
+        other_rotation = await other.put(f"/api/secrets/{secret_id}/value", json=rotation)
+    async with person(secrets_api, clock, "admin@example.com") as (user, admin):
+        await add_grant(user.id, staging.id, "admin", manage_secrets=False)
+        admin_patch = await admin.patch(f"/api/secrets/{secret_id}", json=patch)
+        admin_rotation = await admin.put(f"/api/secrets/{secret_id}/value", json=rotation)
+    for response in (other_patch, other_rotation):
+        assert (response.status_code, response.json()) == (404, {"detail": "not_found"})
+    for response in (admin_patch, admin_rotation):
+        assert (response.status_code, response.json()) == (403, {"detail": "forbidden"})
+    assert await events("secret.changed") == [] and await events("secret.rotated") == []

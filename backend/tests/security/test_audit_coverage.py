@@ -65,6 +65,8 @@ def test_the_secret_routes_declare_their_events():
         for method in route.methods
     }
     assert declared[("POST", "/api/secrets")] == {"secret.created"}
+    assert declared[("PATCH", "/api/secrets/{secret_id}")] == {"secret.changed"}
+    assert declared[("PUT", "/api/secrets/{secret_id}/value")] == {"secret.rotated"}
 
 
 def test_the_protected_process_routes_declare_their_events():

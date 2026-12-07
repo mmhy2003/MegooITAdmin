@@ -2,6 +2,7 @@
 that group; platform secrets are for Owners only. No route returns a value, not even in a 422."""
 
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 
@@ -11,8 +12,8 @@ from app.auth.deps import CurrentUser
 from app.core.db import DbSession
 from app.core.routes import NoInputRoute
 from app.vault import actions, secrets
-from app.vault.deps import scope_of_new_secret, secret_in
-from app.vault.schemas import SecretIn, SecretOut
+from app.vault.deps import scope_of_new_secret, scope_of_secret, secret_in
+from app.vault.schemas import SecretIn, SecretOut, SecretPatch, ValueIn
 
 router = APIRouter(prefix="/secrets", tags=["secrets"], route_class=NoInputRoute)
 
@@ -36,3 +37,23 @@ async def create_secret(
     access: CurrentAccess,
 ) -> SecretOut:
     return await secrets.create_secret(db, request, user, access, body)
+
+
+@router.patch(
+    "/{secret_id}",
+    dependencies=[Depends(require_secret_manager(scope=scope_of_secret)), audited(actions.SECRET_CHANGED)],
+)
+async def update_secret(
+    secret_id: UUID, body: SecretPatch, request: Request, db: DbSession, user: CurrentUser
+) -> SecretOut:
+    return await secrets.update_secret(db, request, user, secret_id, body)
+
+
+@router.put(
+    "/{secret_id}/value",
+    dependencies=[Depends(require_secret_manager(scope=scope_of_secret)), audited(actions.SECRET_ROTATED)],
+)
+async def rotate_secret(
+    secret_id: UUID, body: ValueIn, request: Request, db: DbSession, user: CurrentUser
+) -> SecretOut:
+    return await secrets.rotate_secret(db, request, user, secret_id, body)

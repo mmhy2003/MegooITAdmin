@@ -9,8 +9,10 @@ from fastapi import HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.access.deps import NOT_FOUND
 from app.access.permissions import Access, Permission
 from app.audit import Target, changes, record
+from app.audit.events import REDACTED
 from app.auth.models import User
 from app.auth.service import actor_of, auth_event
 from app.core.db import flush_refusing
@@ -19,7 +21,7 @@ from app.vault import actions, keys
 from app.vault.backend import DatabaseSecretBackend
 from app.vault.env_names import is_reserved
 from app.vault.models import Secret, SecretGrant, SecretUsage
-from app.vault.schemas import SecretIn, SecretOut
+from app.vault.schemas import SecretIn, SecretOut, SecretPatch, ValueIn
 from app.vault.value import SecretValue
 
 # The constraints a request that won the race past a check would break, and their answers.
@@ -178,3 +180,96 @@ async def create_secret(db: AsyncSession, request: Request, user: User, access: 
         ),
     )
     return _out(secret, group_name, ids, None)
+
+
+async def _locked(db: AsyncSession, secret_id: UUID) -> tuple[Secret, str | None]:
+    """The secret, locked until the commit, and its group's name. A secret gone since the guard answers 404."""
+    row = (
+        await db.execute(
+            select(Secret, ServerGroup.name)
+            .outerjoin(ServerGroup, ServerGroup.id == Secret.server_group_id)
+            .where(Secret.id == secret_id)
+            .with_for_update(of=Secret)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(404, NOT_FOUND)
+    return row[0], row[1]
+
+
+async def _saved(db: AsyncSession, secret: Secret, group_name: str | None) -> SecretOut:
+    """The secret as it now stands, with its servers and its last use."""
+    await db.flush()
+    await db.refresh(secret)
+    ids, _ = await _server_names(db, secret.id)
+    last_used = await db.scalar(select(func.max(SecretUsage.used_at)).where(SecretUsage.secret_id == secret.id))
+    return _out(secret, group_name, ids, last_used)
+
+
+async def update_secret(
+    db: AsyncSession, request: Request, user: User, secret_id: UUID, body: SecretPatch
+) -> SecretOut:
+    """Changes the details sent; null clears one. The name, the group and the type never change."""
+    secret, group_name = await _locked(db, secret_id)
+    before = _fields(secret, group_name)
+    sent = body.model_fields_set
+    if "env_var" in sent and body.env_var is not None and is_reserved(body.env_var):
+        raise HTTPException(422, "env_var_reserved")
+    if "description" in sent:
+        secret.description = body.description or None
+    if "env_var" in sent:
+        secret.env_var = body.env_var
+    if "rotate_by" in sent:
+        secret.rotate_by = body.rotate_by
+    change = changes(before, _fields(secret, group_name))
+    if change is None:
+        raise HTTPException(409, "no_change")
+    secret.updated_at = func.now()
+    out = await _saved(db, secret, group_name)
+    # record() last: it holds the audit chain lock until the commit.
+    await record(
+        db,
+        auth_event(
+            request,
+            actions.SECRET_CHANGED,
+            actor_of(user),
+            mfa=True,
+            target=_target(secret),
+            change=change,
+            context=_context(secret),
+        ),
+    )
+    return out
+
+
+async def rotate_secret(db: AsyncSession, request: Request, user: User, secret_id: UUID, body: ValueIn) -> SecretOut:
+    """Seals the new value in place of the old one, which is gone at once. The same value again is still a
+    rotation."""
+    secret, group_name = await _locked(db, secret_id)
+    try:
+        await DatabaseSecretBackend(db).put(secret.id, SecretValue(body.value.get_secret_value().encode()))
+    except keys.NoMasterKey:
+        raise HTTPException(503, "vault_not_ready") from None
+    change: dict[str, Any] = {"value": {"before": REDACTED, "after": REDACTED}}
+    if body.rotate_by != secret.rotate_by:
+        change["rotate_by"] = {
+            "before": None if secret.rotate_by is None else secret.rotate_by.isoformat(),
+            "after": None if body.rotate_by is None else body.rotate_by.isoformat(),
+        }
+    secret.rotate_by = body.rotate_by
+    secret.value_set_at = secret.updated_at = func.now()
+    out = await _saved(db, secret, group_name)
+    # record() last: it holds the audit chain lock until the commit.
+    await record(
+        db,
+        auth_event(
+            request,
+            actions.SECRET_ROTATED,
+            actor_of(user),
+            mfa=True,
+            target=_target(secret),
+            change=change,
+            context=_context(secret),
+        ),
+    )
+    return out
