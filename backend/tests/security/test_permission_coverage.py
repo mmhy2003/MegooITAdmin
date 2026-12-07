@@ -34,6 +34,7 @@ ANY_SIGNED_IN: dict[str, str] = {
     "POST /api/log-views": "the list and the save filter and check by the person itself",
     "PUT /api/log-views/{view_id}": "the list and the save filter and check by the person itself",
     "DELETE /api/log-views/{view_id}": "the list and the save filter and check by the person itself",
+    "GET /api/secrets": "the list filters itself to the secrets the person manages",
 }
 
 
@@ -179,6 +180,19 @@ def test_the_desktop_account_routes_need_an_admin():
         ("DELETE", f"{collection}/{{account_id}}"),
     ):
         assert requirements.get((method, path)) == "admin", (method, path)
+
+
+def test_the_secret_routes_need_manage_secrets():
+    requirements = {
+        (method, context.path): access_requirement(context)
+        for context in api_routes(create_app())
+        for method in context.original_route.methods
+        if context.path.startswith("/api/secrets")
+    }
+    guarded = {key: value for key, value in requirements.items() if key != ("GET", "/api/secrets")}
+    assert ("POST", "/api/secrets") in guarded
+    for key, requirement in guarded.items():
+        assert requirement == "manage_secrets", key
 
 
 def test_the_desktop_access_route_needs_connect_desktop():

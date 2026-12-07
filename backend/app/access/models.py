@@ -1,4 +1,4 @@
-"""The roles and each person's role per server group, with its eight grant switches."""
+"""The roles and each person's role per server group, with its nine grant switches."""
 
 import uuid
 from datetime import datetime
@@ -43,7 +43,7 @@ def _switch() -> Mapped[bool]:
 
 
 class RoleGrant(Base):
-    """A person's role in one server group, and which of the eight grants it holds there."""
+    """A person's role in one server group, and which of the nine grants it holds there."""
 
     __tablename__ = "role_grants"
     __table_args__ = (
@@ -57,6 +57,8 @@ class RoleGrant(Base):
         CheckConstraint("role IN ('admin', 'operator')", name="role_grants_role_check"),
         # PRD §14.1: an Operator never manages playbooks.
         CheckConstraint("role = 'admin' OR NOT manage_playbooks", name="role_grants_manage_playbooks_check"),
+        # PRD §14.1: an Operator never manages secrets.
+        CheckConstraint("role = 'admin' OR NOT manage_secrets", name="role_grants_manage_secrets_check"),
         Index("role_grants_server_group_id_idx", "server_group_id"),
     )
 
@@ -72,9 +74,10 @@ class RoleGrant(Base):
     manage_services: Mapped[bool] = _switch()
     run_playbooks: Mapped[bool] = _switch()
     manage_playbooks: Mapped[bool] = _switch()
+    manage_secrets: Mapped[bool] = _switch()
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     def fields(self) -> dict[str, str | bool]:
-        """The role and the eight switches, as audit events compare them."""
+        """The role and the nine switches, as audit events compare them."""
         return {"role": self.role, **{p.value: getattr(self, p.value) for p in Permission}}

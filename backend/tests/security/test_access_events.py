@@ -1,7 +1,20 @@
 """One walk through every access and user flow: each action is audited, and no event holds a secret."""
 
-from auth_helpers import PASSWORD, actions, audit_rows, code_for, make_user, other_client, sign_in
+from auth_helpers import (
+    PASSWORD,
+    actions,
+    add_grant,
+    audit_rows,
+    code_for,
+    events,
+    make_group,
+    make_user,
+    other_client,
+    sign_in,
+)
 from httpx import AsyncClient, Response
+from secrets_helpers import person
+from vault_helpers import make_secret
 
 from app.access.actions import ACCESS_DENIED
 from app.access.permissions import Permission
@@ -201,3 +214,17 @@ async def test_one_walk_records_every_access_and_user_action_and_no_secret(api, 
         assert (await verify_chain(session)).ok
     leaks = [(secret, row) for row in await audit_rows() for secret in walk.secrets if secret in row]
     assert leaks == []
+
+
+async def test_a_refusal_on_a_platform_secret_is_recorded(api, clock, clean_vault):
+    staging = await make_group("staging")
+    secret = await make_secret("smtp-relay")
+    async with person(api, clock, "admin@example.com") as (admin, client):
+        await add_grant(admin.id, staging.id, "admin")
+        refused = await client.patch(f"/api/secrets/{secret}", json={"description": "Mine now"})
+
+    assert refused.status_code == 404, refused.text
+    denied = await events(ACCESS_DENIED)
+    assert [(e.actor_id, e.target_type, e.result_detail) for e in denied] == [
+        (str(admin.id), None, {"required": "manage_secrets", "route": "PATCH /api/secrets/{secret_id}"})
+    ]

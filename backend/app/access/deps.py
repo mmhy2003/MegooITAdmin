@@ -1,10 +1,11 @@
 """The route dependencies that say who may call a route: require_owner, require_owner_or_auditor, require_grant,
-require_any_grant, require_group_visible and require_group_admin.
+require_any_grant, require_group_visible, require_group_admin and require_secret_manager.
 
 Each refusal is recorded as access.denied in a transaction of its own, then raised, so the request's rollback
 keeps the event. Each guard carries an `access_requirement` attribute, read by tests/security/routes.py."""
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Annotated, NoReturn
 from uuid import UUID
@@ -154,3 +155,34 @@ def require_group_admin(*, group: GroupOf = group_from_path):
 
     admin_guard.access_requirement = "admin"
     return admin_guard
+
+
+@dataclass(frozen=True)
+class SecretScope:
+    """The group a secrets request acts in (None: a platform secret), and whether it names an existing secret."""
+
+    group_id: UUID | None
+    existing: bool
+
+
+def require_secret_manager(*, scope: Callable[..., Awaitable[SecretScope]]):
+    """A dependency: a group secret needs the group seen (else 404) and Manage secrets in it (else 403); a platform
+    secret needs an Owner: anyone else gets 404 for an existing one, which they do not see, and 403 to create one."""
+    required = Permission.MANAGE_SECRETS.value
+
+    async def secret_guard(
+        request: Request, user: CurrentUser, access: CurrentAccess, target: Annotated[SecretScope, Depends(scope)]
+    ) -> Access:
+        if target.group_id is None:
+            if not access.is_owner:
+                status, detail = (404, NOT_FOUND) if target.existing else (403, FORBIDDEN)
+                await deny(request, user, required=required, status=status, detail=detail)
+            return access
+        if not access.sees(target.group_id):
+            await deny(request, user, required=required, status=404, detail=NOT_FOUND, group_id=target.group_id)
+        if not access.allows(Permission.MANAGE_SECRETS, target.group_id):
+            await deny(request, user, required=required, status=403, detail=FORBIDDEN, group_id=target.group_id)
+        return access
+
+    secret_guard.access_requirement = required
+    return secret_guard

@@ -14,6 +14,7 @@ export const PERMISSIONS = [
   "manage_services",
   "run_playbooks",
   "manage_playbooks",
+  "manage_secrets",
 ] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
@@ -26,6 +27,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   manage_services: "Manage services and containers",
   run_playbooks: "Run playbooks",
   manage_playbooks: "Manage playbooks",
+  manage_secrets: "Manage secrets",
 };
 
 export const ROLE_LABELS: Record<GroupRole | PlatformRole, string> = {
@@ -77,9 +79,9 @@ export function withRole(grant: Grant, role: GroupRole): Grant {
   return { ...grant, role, ...switchesFor(role) };
 }
 
-/** Whether `role` may hold `permission`: an Operator never manages playbooks. */
+/** Whether `role` may hold `permission`: an Operator never manages playbooks or secrets. */
 export function canHold(role: GroupRole, permission: Permission): boolean {
-  return !(role === "operator" && permission === "manage_playbooks");
+  return !(role === "operator" && (permission === "manage_playbooks" || permission === "manage_secrets"));
 }
 
 function sameGrant(a: Grant, b: Grant): boolean {

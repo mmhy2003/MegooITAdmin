@@ -2,13 +2,9 @@
 add, change and remove the accounts a desktop signs in with. A person with Connect desktop reads what a server's
 desktop needs. No route returns a password, not even in a 422."""
 
-from collections.abc import Callable, Coroutine
-from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from fastapi.exceptions import RequestValidationError
-from fastapi.routing import APIRoute
 
 from app.access.deps import require_grant, require_group_admin
 from app.access.permissions import Permission
@@ -16,6 +12,7 @@ from app.audit import audited
 from app.auth import clock
 from app.auth.deps import CurrentSession, CurrentUser
 from app.core.db import DbSession
+from app.core.routes import NoInputRoute
 from app.desktop import accounts
 from app.desktop.params import desktop_protocol
 from app.desktop.schemas import (
@@ -32,24 +29,7 @@ from app.remote import verification
 from app.remote.policy import allowed_at, local_time, policy_of
 
 
-class _NoInputRoute(APIRoute):
-    """pydantic puts the value it refused in each error's input, and FastAPI answers it in the 422: a password too
-    long would come back in the response, and in a proxy's log. The errors keep everything else."""
-
-    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
-        handler = super().get_route_handler()
-
-        async def route(request: Request) -> Response:
-            try:
-                return await handler(request)
-            except RequestValidationError as exc:
-                errors = [{k: v for k, v in error.items() if k != "input"} for error in exc.errors()]
-                raise RequestValidationError(errors) from None
-
-        return route
-
-
-router = APIRouter(route_class=_NoInputRoute)
+router = APIRouter(route_class=NoInputRoute)
 
 admin = Depends(require_group_admin(group=group_of_server))
 

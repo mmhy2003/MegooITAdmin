@@ -30,21 +30,27 @@ describe("PERMISSION_LABELS", () => {
   it("calls the eighth switch Manage services and containers", () => {
     expect(PERMISSION_LABELS.manage_services).toBe("Manage services and containers");
   });
+
+  it("calls the ninth switch Manage secrets", () => {
+    expect(PERMISSION_LABELS.manage_secrets).toBe("Manage secrets");
+  });
 });
 
 describe("PERMISSIONS", () => {
-  it("has eight switches, Manage services and containers after Manage processes", () => {
-    expect(PERMISSIONS).toHaveLength(8);
+  it("has nine switches, Manage services and containers after Manage processes, Manage secrets last", () => {
+    expect(PERMISSIONS).toHaveLength(9);
     expect(PERMISSIONS.indexOf("manage_services")).toBe(PERMISSIONS.indexOf("manage_processes") + 1);
+    expect(PERMISSIONS.at(-1)).toBe("manage_secrets");
   });
 });
 
 describe("switchesFor", () => {
   it("ticks every switch for an Admin", () => {
     expect(switchesFor("admin")).toEqual(Object.fromEntries(PERMISSIONS.map((p) => [p, true])));
+    expect(switchesFor("admin").manage_secrets).toBe(true);
   });
 
-  it("ticks all but managing processes, services and playbooks for an Operator", () => {
+  it("ticks all but managing processes, services, playbooks and secrets for an Operator", () => {
     expect(switchesFor("operator")).toEqual({
       connect_ssh: true,
       connect_rdp: true,
@@ -54,13 +60,15 @@ describe("switchesFor", () => {
       manage_services: false,
       run_playbooks: true,
       manage_playbooks: false,
+      manage_secrets: false,
     });
   });
 });
 
 describe("canHold", () => {
-  it("lets an Operator hold everything but managing playbooks", () => {
+  it("lets an Operator hold everything but managing playbooks and secrets", () => {
     expect(canHold("operator", "manage_playbooks")).toBe(false);
+    expect(canHold("operator", "manage_secrets")).toBe(false);
     expect(canHold("operator", "manage_processes")).toBe(true);
     expect(canHold("operator", "manage_services")).toBe(true);
     for (const p of PERMISSIONS) expect(canHold("admin", p)).toBe(true);

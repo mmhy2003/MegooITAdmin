@@ -87,7 +87,8 @@ def grant_event(
     before: Mapping[str, str | bool] | None,
     after: Mapping[str, str | bool] | None,
 ) -> Event:
-    """A grant event of the Owner's change: an absent side has every field None."""
+    """A grant event of the Owner's change: an absent side has every field None. The role and the switches are
+    never secrets, though manage_secrets holds a hint."""
     absent = dict.fromkeys(GRANT_FIELDS)
     return auth_event(
         request,
@@ -97,7 +98,7 @@ def grant_event(
         target=target_of(user),
         context={"server_group_id": str(group.id)},
         detail={"server_group": group.name},
-        change=changes(absent if before is None else before, absent if after is None else after),
+        change=changes(absent if before is None else before, absent if after is None else after, public=GRANT_FIELDS),
     )
 
 

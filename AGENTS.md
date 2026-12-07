@@ -60,10 +60,13 @@ Run these before any merge:
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
-  socket-coverage, remote-access, vault-storage and secret-leak suites. The approval-bypass suite joins it with
-  Phase 4. The secret-leak suite runs commands through the executor's door and checks that an injected value stays
-  out of `ps`, `/proc/<pid>/cmdline`, the shell history and every file on the server, the returned output in any
-  common form, every table, the executor's logs, and a value cut across the cap. The vault-storage suite covers
+  socket-coverage, remote-access, vault-storage, secret-leak and secret-api suites. The approval-bypass suite
+  joins it with Phase 4. The secret-API suite sends a canary value through every secrets route and refusal and finds
+  it in no answer, event, log or table; no response model has a value field; and a secret created through the API is
+  injected by the executor and its use shows in the usage log.
+  The secret-leak suite runs commands through the executor's door and checks that an injected value stays out of
+  `ps`, `/proc/<pid>/cmdline`, the shell history and every file on the server, the returned output in any common
+  form, every table, the executor's logs, and a value cut across the cap. The vault-storage suite covers
   the vault's tables: only `megooitadmin_executor` selects `secret_values.wrapped_key` and `ciphertext`, the API
   seals a value but never opens it, a stored canary appears nowhere in the database, and a group secret stays on
   its group's servers. The remote-access suite covers the terminal (`WS /api/ws/terminal`), the Owner's watch

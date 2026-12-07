@@ -201,6 +201,20 @@ def test_an_operator_cannot_hold_manage_playbooks():
         _execute("DELETE FROM server_groups WHERE name = 'Migration probe group'")
 
 
+def test_an_operator_cannot_hold_manage_secrets():
+    _insert_user("operator-0022-check@example.com")
+    _execute("INSERT INTO server_groups (id, name) VALUES (gen_random_uuid(), 'Migration probe group 0022 check')")
+    try:
+        with pytest.raises(IntegrityError, match="role_grants_manage_secrets_check"):
+            _execute(
+                "INSERT INTO role_grants (id, user_id, server_group_id, role, manage_secrets)"
+                " SELECT gen_random_uuid(), u.id, g.id, 'operator', true FROM users u, server_groups g"
+                " WHERE u.email = 'operator-0022-check@example.com' AND g.name = 'Migration probe group 0022 check'"
+            )
+    finally:
+        _execute("DELETE FROM users WHERE email = 'operator-0022-check@example.com'")
+        _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0022 check'")
+
 def test_0006_goes_down_and_up_again():
     command.downgrade(_config(), "0005")
     try:
@@ -832,6 +846,50 @@ def test_0021_goes_down_and_up_again():
         upgrade_to_head()
     assert _fetch(reads_servers) == [(True,)]
 
+
+
+def _manage_secrets_column() -> list:
+    return _fetch(
+        "SELECT column_name FROM information_schema.columns"
+        " WHERE table_name = 'role_grants' AND column_name = 'manage_secrets'"
+    )
+
+
+def _api_updates_name_and_type() -> list:
+    return _fetch(
+        "SELECT has_column_privilege('megooitadmin_api', 'secrets', 'name', 'UPDATE'),"
+        " has_column_privilege('megooitadmin_api', 'secrets', 'type', 'UPDATE')"
+    )
+
+
+def test_0022_goes_down_and_up_again_and_turns_it_on_for_admins():
+    command.downgrade(_config(), "0021")
+    _insert_user("admin-0022@example.com")
+    _insert_user("operator-0022@example.com")
+    _execute("INSERT INTO server_groups (id, name) VALUES (gen_random_uuid(), 'Migration probe group 0022')")
+    try:
+        for who in ("admin", "operator"):
+            _execute(
+                "INSERT INTO role_grants (id, user_id, server_group_id, role)"
+                f" SELECT gen_random_uuid(), u.id, g.id, '{who}' FROM users u, server_groups g"
+                f" WHERE u.email = '{who}-0022@example.com' AND g.name = 'Migration probe group 0022'"
+            )
+        command.upgrade(_config(), "0022")
+        assert _fetch(
+            "SELECT u.email, r.manage_secrets FROM role_grants r JOIN users u ON u.id = r.user_id"
+            " WHERE u.email LIKE '%-0022@example.com' ORDER BY u.email"
+        ) == [("admin-0022@example.com", True), ("operator-0022@example.com", False)]
+        assert _api_updates_name_and_type() == [(False, False)]
+        command.downgrade(_config(), "0021")
+        assert _manage_secrets_column() == []
+        assert _api_updates_name_and_type() == [(True, True)]
+    finally:
+        # Their grants cascade.
+        _execute("DELETE FROM users WHERE email LIKE '%-0022@example.com'")
+        _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0022'")
+        upgrade_to_head()
+    assert _manage_secrets_column() == [("manage_secrets",)]
+    assert _api_updates_name_and_type() == [(False, False)]
 
 def test_the_models_match_the_migrations():
     command.check(_config())
