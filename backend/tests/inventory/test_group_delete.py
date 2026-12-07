@@ -4,6 +4,7 @@ import pytest
 from alerts_helpers import make_rule
 from auth_helpers import actions, add_grant, events, make_group, make_server, make_user, sign_in
 from sqlalchemy import func, select
+from vault_helpers import make_secret
 
 from app.access.models import RoleGrant
 from app.alerts.models import AlertRule
@@ -136,6 +137,18 @@ async def test_a_group_that_holds_a_server_cannot_be_deleted(api, clock):
     assert await role_grant_count() == 1
     async with SessionLocal() as session:
         assert await session.get(Server, server.id) is not None
+    assert await group_events() == []
+
+
+async def test_a_group_that_holds_a_secret_answers_409_and_stays(api, clock):
+    await owner(api, clock)
+    staging = await make_group("staging")
+    await make_secret("probe", staging.id)
+
+    response = await api.delete(f"/api/server-groups/{staging.id}")
+
+    assert (response.status_code, response.json()) == (409, {"detail": "group_has_secrets"})
+    assert await group_exists(staging.id)
     assert await group_events() == []
 
 

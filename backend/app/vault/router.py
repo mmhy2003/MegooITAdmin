@@ -4,7 +4,7 @@ that group; platform secrets are for Owners only. No route returns a value, not 
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.access.deps import CurrentAccess, require_secret_manager
 from app.audit import audited
@@ -67,6 +67,16 @@ async def set_servers(
     secret_id: UUID, body: ServersIn, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
 ) -> SecretOut:
     return await secrets.set_servers(db, request, user, access, secret_id, body)
+
+
+@router.delete(
+    "/{secret_id}",
+    status_code=204,
+    dependencies=[Depends(require_secret_manager(scope=scope_of_secret)), audited(actions.SECRET_DELETED)],
+)
+async def delete_secret(secret_id: UUID, request: Request, db: DbSession, user: CurrentUser) -> Response:
+    await secrets.delete_secret(db, request, user, secret_id)
+    return Response(status_code=204)
 
 
 @router.get("/{secret_id}/usage", dependencies=[Depends(require_secret_manager(scope=scope_of_secret))])

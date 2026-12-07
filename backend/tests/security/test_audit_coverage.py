@@ -69,6 +69,7 @@ def test_the_secret_routes_declare_their_events():
     assert declared[("PUT", "/api/secrets/{secret_id}/value")] == {"secret.rotated"}
     assert declared[("PUT", "/api/secrets/{secret_id}/servers")] == {"secret.grants_changed"}
     assert declared[("GET", "/api/secrets/{secret_id}/usage")] == set()
+    assert declared[("DELETE", "/api/secrets/{secret_id}")] == {"secret.deleted"}
 
 
 def test_the_protected_process_routes_declare_their_events():

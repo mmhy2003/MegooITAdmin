@@ -311,6 +311,36 @@ async def set_servers(
     return out
 
 
+async def delete_secret(db: AsyncSession, request: Request, user: User, secret_id: UUID) -> None:
+    """Deletes the secret with its value, its allowed servers and its usage log. The event keeps every field, the
+    servers, and how often and when it was last used."""
+    secret, group_name = await _locked(db, secret_id)
+    _, names = await _server_names(db, secret.id)
+    uses, last_used = (
+        await db.execute(
+            select(func.count(), func.max(SecretUsage.used_at)).where(SecretUsage.secret_id == secret.id)
+        )
+    ).one()
+    fields = _fields(secret, group_name) | {"servers": names}
+    target, context = _target(secret), _context(secret)
+    await db.delete(secret)
+    await db.flush()
+    # record() last: it holds the audit chain lock until the commit.
+    await record(
+        db,
+        auth_event(
+            request,
+            actions.SECRET_DELETED,
+            actor_of(user),
+            mfa=True,
+            target=target,
+            change=changes(fields, {}),
+            detail={"uses": uses, "last_used_at": None if last_used is None else last_used.isoformat()},
+            context=context,
+        ),
+    )
+
+
 async def usage_page(db: AsyncSession, secret_id: UUID, page: int) -> UsagePageOut:
     """One page of the secret's uses, newest first."""
     query = (

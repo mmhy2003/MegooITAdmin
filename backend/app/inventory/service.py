@@ -20,6 +20,7 @@ from app.logs.allowlist import STARTER_PATTERNS, patterns_of, starter_rows
 from app.remote.policy import policy_of
 from app.users import actions as user_actions
 from app.users.service import grant_event
+from app.vault.models import Secret
 
 
 def _out(group: ServerGroup, member_count: int | None, server_count: int, can_manage: bool) -> ServerGroupOut:
@@ -144,12 +145,14 @@ async def update_group(
 
 async def delete_group(db: AsyncSession, request: Request, owner: User, group_id: UUID) -> None:
     """Deletes the group and the roles in it: one grant_removed per person, by name, then the deletion.
-    A group that holds a server: 409."""
+    A group that holds a server or a secret: 409."""
     group = await db.scalar(select(ServerGroup).where(ServerGroup.id == group_id).with_for_update())
     if group is None:
         raise HTTPException(404, "not_found")
     if await _server_count(db, group.id) > 0:
         raise HTTPException(409, "group_has_servers")
+    if await db.scalar(select(func.count()).select_from(Secret).where(Secret.server_group_id == group.id)):
+        raise HTTPException(409, "group_has_secrets")
     query = (
         select(RoleGrant, User)
         .join(User, User.id == RoleGrant.user_id)
@@ -175,7 +178,13 @@ async def delete_group(db: AsyncSession, request: Request, owner: User, group_id
     for grant, _ in grants:
         await db.delete(grant)
     await db.delete(group)
-    # A server registered into the group meanwhile: only the foreign key sees it.
-    await flush_refusing(db, {"servers_server_group_id_fkey": (409, "group_has_servers")})
+    # A server registered or a secret created in the group meanwhile: only the foreign keys see it.
+    await flush_refusing(
+        db,
+        {
+            "servers_server_group_id_fkey": (409, "group_has_servers"),
+            "secrets_server_group_id_fkey": (409, "group_has_secrets"),
+        },
+    )
     for event in [*events, deleted]:
         await record(db, event)
