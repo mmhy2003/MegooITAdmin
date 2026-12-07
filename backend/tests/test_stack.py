@@ -33,11 +33,11 @@ RUN = "megoocolab-runner services run stack -- uv run pytest -m stack"
 NETWORKS = {
     "caddy": {"edge"},
     "frontend": {"edge"},
-    "backend": {"edge", "core", "servers", "desktop"},
-    "collector": {"core", "servers"},
-    "logs": {"core", "servers"},
-    # The door listens on exec only; servers reaches the managed servers.
-    "executor": {"exec", "servers"},
+    "backend": {"edge", "core", "servers", "desktop", "vault"},
+    "collector": {"core", "servers", "vault"},
+    "logs": {"core", "servers", "vault"},
+    # The execution door listens on exec only, the vault door on vault only; servers reaches the managed servers.
+    "executor": {"exec", "servers", "vault"},
     "db": {"core", "exec"},
     "valkey": {"core"},
     "guacd": {"desktop", "desktop_egress"},
@@ -169,11 +169,34 @@ def test_each_service_is_only_on_its_own_networks():
         assert set(_model()["services"][name]["networks"]) == networks, name
 
 
-def test_core_exec_sandbox_and_desktop_are_internal_and_edge_servers_and_desktop_egress_are_not():
+def test_core_exec_sandbox_desktop_and_vault_are_internal_and_edge_servers_and_desktop_egress_are_not():
     networks = _declared()["networks"]
-    assert set(networks) == {"edge", "core", "servers", "exec", "sandbox", "desktop", "desktop_egress"}
+    assert set(networks) == {"edge", "core", "servers", "exec", "sandbox", "desktop", "desktop_egress", "vault"}
     internal = {name for name, network in networks.items() if network.get("internal")}
-    assert internal == {"core", "exec", "sandbox", "desktop"}
+    assert internal == {"core", "exec", "sandbox", "desktop", "vault"}
+
+
+def test_the_vault_network_holds_exactly_the_executor_and_its_three_callers():
+    services = _model()["services"]
+    assert {name for name, service in services.items() if "vault" in service["networks"]} == {
+        "backend", "collector", "logs", "executor"
+    }
+
+
+def test_vault_door_resolves_to_the_executors_address_on_vault():
+    container = _compose("ps", "-q", "executor").stdout.strip()
+    inspected = subprocess.run(
+        ["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert inspected.returncode == 0, inspected.stderr
+    address = json.loads(inspected.stdout)[f"{_env('MEGOO_SERVICES_PROJECT')}_vault"]["IPAddress"]
+    assert address
+    resolve = "import socket; print(socket.gethostbyname('vault-door'))"
+    for service in ("executor", "backend"):
+        result = _compose("exec", "-T", service, "python", "-c", resolve)
+        assert result.returncode == 0, (service, result.stderr)
+        assert result.stdout.strip() == address, service
 
 
 def test_the_backend_mounts_the_ssh_key_volume_and_the_collector_the_logs_worker_and_the_executor_read_it():

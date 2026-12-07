@@ -73,7 +73,7 @@ services:
       - ssh_key:/var/lib/megooitadmin/ssh
       # The shared drive of desktop sessions, one folder per session, deleted when it ends. guacd mounts it too.
       - desktop_drive:/var/lib/megooitadmin/drive
-    networks: [edge, core, servers, desktop]
+    networks: [edge, core, servers, desktop, vault]
     depends_on:
       db:
         condition: service_healthy
@@ -96,7 +96,7 @@ services:
     volumes:
       # The platform's SSH key, read-only: the backend makes it.
       - ssh_key:/var/lib/megooitadmin/ssh:ro
-    networks: [core, servers]
+    networks: [core, servers, vault]
     depends_on:
       # A healthy backend has run the migrations and set this role's password.
       backend:
@@ -121,7 +121,7 @@ services:
     volumes:
       # The platform's SSH key, read-only: the backend makes it.
       - ssh_key:/var/lib/megooitadmin/ssh:ro
-    networks: [core, servers]
+    networks: [core, servers, vault]
     depends_on:
       # A healthy backend has run the migrations and set this role's password.
       backend:
@@ -152,7 +152,11 @@ services:
       - vault_key:/var/lib/megooitadmin/vault
       # The platform's SSH key, read-only: the backend makes it.
       - ssh_key:/var/lib/megooitadmin/ssh:ro
-    networks: [exec, servers]
+    networks:
+      exec: {}
+      servers: {}
+      vault:
+        aliases: [vault-door]
     depends_on:
       # A healthy backend has run the migrations and set this role's password.
       backend:
@@ -229,6 +233,9 @@ networks:
     internal: true
   # guacd only.
   desktop_egress: {}
+  # The vault door: only the backend, the collector and the logs worker reach the executor here.
+  vault:
+    internal: true
 
 volumes:
   db_data: {}
