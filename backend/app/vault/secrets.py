@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, Request
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.deps import NOT_FOUND
@@ -21,7 +21,7 @@ from app.vault import actions, keys
 from app.vault.backend import DatabaseSecretBackend
 from app.vault.env_names import is_reserved
 from app.vault.models import Secret, SecretGrant, SecretUsage
-from app.vault.schemas import SecretIn, SecretOut, SecretPatch, ValueIn
+from app.vault.schemas import SecretIn, SecretOut, SecretPatch, ServersIn, UsagePageOut, UseOut, ValueIn
 from app.vault.value import SecretValue
 
 # The constraints a request that won the race past a check would break, and their answers.
@@ -273,3 +273,56 @@ async def rotate_secret(db: AsyncSession, request: Request, user: User, secret_i
         ),
     )
     return out
+
+
+async def set_servers(
+    db: AsyncSession, request: Request, user: User, access: Access, secret_id: UUID, body: ServersIn
+) -> SecretOut:
+    """Allows the secret on exactly the servers sent, as one whole. A tool's grant is never touched."""
+    secret, group_name = await _locked(db, secret_id)
+    wanted = await _check_servers(db, access, secret.server_group_id, body.server_ids)
+    before_ids, before_names = await _server_names(db, secret.id)
+    added = [server_id for server_id in wanted if server_id not in before_ids]
+    removed = [server_id for server_id in before_ids if server_id not in wanted]
+    if not added and not removed:
+        raise HTTPException(409, "no_change")
+    if removed:
+        await db.execute(
+            delete(SecretGrant).where(SecretGrant.secret_id == secret.id, SecretGrant.server_id.in_(removed))
+        )
+    db.add_all(SecretGrant(secret_id=secret.id, server_id=server_id) for server_id in added)
+    await flush_refusing(db, REFUSALS)
+    _, after_names = await _server_names(db, secret.id)
+    out = await _saved(db, secret, group_name)
+    # record() last: it holds the audit chain lock until the commit.
+    await record(
+        db,
+        auth_event(
+            request,
+            actions.SECRET_GRANTS_CHANGED,
+            actor_of(user),
+            mfa=True,
+            target=_target(secret),
+            change={"servers": {"before": before_names, "after": after_names}},
+            detail={"added": sorted(map(str, added)), "removed": sorted(map(str, removed))},
+            context=_context(secret),
+        ),
+    )
+    return out
+
+
+async def usage_page(db: AsyncSession, secret_id: UUID, page: int) -> UsagePageOut:
+    """One page of the secret's uses, newest first."""
+    query = (
+        select(SecretUsage)
+        .where(SecretUsage.secret_id == secret_id)
+        .order_by(SecretUsage.used_at.desc(), SecretUsage.id.desc())
+        .limit(PAGE + 1)
+        .offset((page - 1) * PAGE)
+    )
+    rows = (await db.scalars(query)).all()
+    items = [
+        UseOut(id=row.id, used_at=row.used_at, server_id=row.server_id, server_name=row.server_name, tool=row.tool)
+        for row in rows[:PAGE]
+    ]
+    return UsagePageOut(items=items, has_more=len(rows) > PAGE)
