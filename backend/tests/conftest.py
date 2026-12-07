@@ -61,6 +61,8 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["NOTIFICATION_SENDER"] = "false"
     # The tests that need the recording sweeper call it themselves.
     os.environ["RECORDING_SWEEPER"] = "false"
+    # The tests that need the re-seal call it themselves.
+    os.environ["VAULT_RESEAL"] = "false"
     # Each run makes its own platform key in a fresh directory, never the image's path.
     os.environ["SSH_KEY_FILE"] = str(Path(tempfile.mkdtemp(prefix="megooitadmin-ssh-")) / "id_ed25519")
     # Each run makes its own vault master key in a fresh directory, never the image's path.

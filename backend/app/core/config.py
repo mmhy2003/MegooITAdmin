@@ -34,6 +34,18 @@ class Settings(BaseSettings):
     executor_token: str | None = Field(default=None, repr=False)
     # The executor's port on the exec network.
     executor_port: int = Field(default=8100, ge=1, le=65535)
+    # The executor only. The vault door's token for each caller (app/executor/vault_auth.py checks them at start).
+    vault_token_backend: str | None = Field(default=None, repr=False)
+    vault_token_collector: str | None = Field(default=None, repr=False)
+    vault_token_logs: str | None = Field(default=None, repr=False)
+    # The vault door's port and name on the vault network.
+    vault_door_port: int = Field(default=8101, ge=1, le=65535)
+    vault_door_host: str = "vault-door"
+    # A caller only (the backend, the collector, the logs worker): its own vault door token, and where the door is.
+    vault_token: str | None = Field(default=None, repr=False)
+    vault_door_url: str = "http://vault-door:8101"
+    # The backend's one-time re-seal of the old AUTH_SECRET_KEY blobs. The tests turn it off and call it themselves.
+    vault_reseal: bool = True
     # An execution's timeout when the caller names none, and the longest one a caller may ask for: at most a day,
     # the longest run_stdin_script (app/ssh/client.py MAX_STDIN_TIMEOUT) takes.
     executor_timeout_seconds: int = Field(default=60, ge=1)

@@ -132,13 +132,41 @@ def test_the_log_stream_settings_have_their_defaults(monkeypatch):
     assert settings.logs_heartbeat_file == "/tmp/megooitadmin-logs.heartbeat"
 
 
+VAULT_TOKENS = ("VAULT_TOKEN_BACKEND", "VAULT_TOKEN_COLLECTOR", "VAULT_TOKEN_LOGS", "VAULT_TOKEN")
+
 
 def test_the_vault_settings_have_their_defaults(monkeypatch):
-    for name in ("DATABASE_EXECUTOR_URL", "VAULT_MASTER_KEY_FILE"):
+    for name in (
+        "DATABASE_EXECUTOR_URL",
+        "VAULT_MASTER_KEY_FILE",
+        "VAULT_DOOR_PORT",
+        "VAULT_DOOR_HOST",
+        "VAULT_DOOR_URL",
+        "VAULT_RESEAL",
+        *VAULT_TOKENS,
+    ):
         monkeypatch.delenv(name, raising=False)
     settings = Settings(database_url=URL)
     assert settings.database_executor_url is None
     assert settings.vault_master_key_file == "/var/lib/megooitadmin/vault/master.key"
+    assert (settings.vault_door_port, settings.vault_door_host) == (8101, "vault-door")
+    assert settings.vault_door_url == "http://vault-door:8101"
+    assert settings.vault_reseal is True
+    assert settings.vault_token_backend is None
+    assert settings.vault_token_collector is None
+    assert settings.vault_token_logs is None
+    assert settings.vault_token is None
+
+
+def test_the_vault_tokens_are_never_in_a_repr(monkeypatch):
+    tokens = {name: f"{name.lower()}-{'v' * 32}" for name in VAULT_TOKENS}
+    for name, value in tokens.items():
+        monkeypatch.setenv(name, value)
+    settings = Settings(database_url=URL)
+    assert settings.vault_token_collector == tokens["VAULT_TOKEN_COLLECTOR"]
+    for name, value in tokens.items():
+        assert value not in repr(settings)
+        assert name.lower() not in repr(settings)
 
 
 EXECUTOR_LIMITS = (
