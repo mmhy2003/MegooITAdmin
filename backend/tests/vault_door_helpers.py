@@ -1,11 +1,15 @@
-"""Shared helpers of the vault door's tests: the three callers' tokens, the vault door app with them, and a client of
-it that calls from 127.0.0.1."""
+"""Shared helpers of the vault door's tests: the three callers' tokens, the vault door app with them, a client of it
+that calls from 127.0.0.1, a caller's VaultDoor pointed at it in-process, and the tests' own opening of a blob."""
 
+from conftest import owner_session
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import text
 
 from app.core.config import Settings, get_settings
 from app.executor.vault_door import create_vault_app
 from app.vault import keys
+from app.vault.crypto import open_blob
+from app.vault.door import VaultDoor
 
 # The callers' tokens in tests. Never a real installation's tokens.
 BACKEND_TOKEN = "b" * 40
@@ -35,3 +39,20 @@ def vault_client(app, token: str | None = None) -> AsyncClient:
     return AsyncClient(
         transport=ASGITransport(app, client=("127.0.0.1", 50000)), base_url="http://vault-door", headers=headers
     )
+
+
+def caller_door(app, token: str | None = BACKEND_TOKEN) -> VaultDoor:
+    """A caller's client of the vault door app, in-process, calling from 127.0.0.1: the backend's unless told."""
+    return VaultDoor("http://vault-door", token, transport=ASGITransport(app, client=("127.0.0.1", 50000)))
+
+
+def open_column(purpose: str, bound_to, blob: bytes) -> bytes:
+    """Opens a sealed blob with this run's master key, for a test's own asserts."""
+    return open_blob(keys.load_key_file(), purpose, str(bound_to), blob)
+
+
+async def forget_master_key() -> None:
+    """Deletes every registered master key as the owner, for a test that needs a vault without one."""
+    async with owner_session() as session:
+        await session.execute(text("DELETE FROM vault_keys"))
+        await session.commit()

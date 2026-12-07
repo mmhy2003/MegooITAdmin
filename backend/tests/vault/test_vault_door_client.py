@@ -1,0 +1,174 @@
+"""The callers' client of the vault door (MITA-44): each opening comes back wrapped in a SecretValue, and every way the
+door can fail is one of four errors. No log record holds a value or a token."""
+
+import logging
+import uuid
+
+import httpx
+import pyotp
+import pytest
+from auth_helpers import make_user
+from executor.test_vault_door import (  # noqa: F401 (fixtures)
+    _set_totp,
+    no_platform_key,
+    stored_key,
+    vault_rows,
+)
+from vault_door_helpers import COLLECTOR_TOKEN, caller_door, vault_app
+
+from app.vault import door as vault_door_client
+from app.vault.door import (
+    NotResealed,
+    OpeningNotFound,
+    OpeningUndecryptable,
+    VaultDoor,
+    VaultUnavailable,
+    door,
+    mark_resealed,
+    reason_of,
+    resealed,
+    unmark_resealed,
+    use_door,
+)
+from app.vault.value import SecretValue
+
+
+@pytest.fixture(autouse=True)
+def not_resealed():
+    unmark_resealed()
+    yield
+    unmark_resealed()
+
+
+def _wrapped(value) -> SecretValue:
+    assert isinstance(value, SecretValue)
+    assert repr(value) == "SecretValue(***)"
+    return value
+
+
+async def test_each_method_returns_the_value_wrapped(vault_door, stored_key, vault_rows, clock):
+    private, public_line = stored_key
+    totp_user, _ = await make_user(email="totp@example.com", enrolled=False)
+    secret = pyotp.random_base32()
+    await _set_totp(totp_user.id, "totp_secret", secret)
+
+    key, line = await door().ssh_key()
+    assert (_wrapped(key).reveal(), line) == (private, public_line)
+    for kind, method in (
+        ("desktop-password", door().desktop_password),
+        ("channel-secret", door().channel_secret),
+        ("recording-key", door().recording_key),
+    ):
+        target_id, value = vault_rows[kind]
+        assert _wrapped(await method(target_id)).reveal() == value, kind
+    assert _wrapped(await door().email_password()).reveal() == vault_rows["email-password"][1]
+
+    code = pyotp.TOTP(secret).at(clock.now)
+    step = int(clock.now.timestamp()) // 30
+    assert await door().totp_check(totp_user.id, code, pending=False, last_step=None) == step
+    assert await door().totp_check(totp_user.id, code, pending=False, last_step=step) is None
+
+
+async def test_a_wrong_token_is_vault_unavailable_and_logged(vault_door, executor_sessions, stored_key, caplog):
+    wrong = "w" * 40
+    with caplog.at_level(logging.DEBUG, logger="app.vault.door"):
+        with pytest.raises(VaultUnavailable) as refused:
+            await caller_door(vault_app(executor_sessions), wrong).ssh_key()
+
+    [error] = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert error.getMessage() == "the vault door refused this caller's token"
+    logged = caplog.text + "".join(str(record.args) for record in caplog.records)
+    assert wrong not in logged and wrong not in str(refused.value)
+    assert stored_key[0].decode() not in logged
+
+
+async def test_a_refused_kind_is_vault_unavailable(vault_door, executor_sessions, vault_rows, caplog):
+    target_id, _ = vault_rows["desktop-password"]
+    collector = caller_door(vault_app(executor_sessions), COLLECTOR_TOKEN)
+
+    with caplog.at_level(logging.DEBUG, logger="app.vault.door"):
+        with pytest.raises(VaultUnavailable):
+            await collector.desktop_password(target_id)
+
+    assert "desktop-password" in caplog.text
+    assert COLLECTOR_TOKEN not in caplog.text
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectTimeout, httpx.ConnectError])
+async def test_a_timeout_or_refused_connection_is_vault_unavailable(failure):
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise failure("the vault door is down", request=request)
+
+    unreachable = VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(fail))
+
+    with pytest.raises(VaultUnavailable):
+        await unreachable.ssh_key()
+
+
+@pytest.mark.parametrize("token", [None, ""])
+async def test_no_token_is_vault_unavailable_without_a_request(token):
+    asked = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append(request)
+        return httpx.Response(200, json={"private_key": "x", "public_key": "y"})
+
+    without = VaultDoor("http://vault-door:8101", token, transport=httpx.MockTransport(answer))
+
+    with pytest.raises(VaultUnavailable):
+        await without.ssh_key()
+    assert asked == []
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "error"),
+    [
+        (404, "not_found", OpeningNotFound),
+        (409, "not_resealed", NotResealed),
+        (409, "undecryptable", OpeningUndecryptable),
+        (409, "something_else", VaultUnavailable),
+        (422, "invalid", VaultUnavailable),
+        (500, "internal", VaultUnavailable),
+        (503, "database_unavailable", VaultUnavailable),
+    ],
+)
+async def test_404_and_409_map_to_their_errors(status, detail, error):
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"detail": detail})
+
+    answering = VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(answer))
+
+    with pytest.raises(error):
+        await answering.desktop_password(uuid.uuid4())
+
+
+async def test_the_door_answers_from_the_vault_app(vault_door, no_platform_key):
+    """The fixture's door asks the in-process vault app: no platform key there gives not_found."""
+    with pytest.raises(OpeningNotFound):
+        await door().ssh_key()
+
+
+def test_door_is_built_once_from_the_settings(monkeypatch):
+    monkeypatch.setattr(vault_door_client, "_door", None)
+    built = door()
+
+    assert door() is built
+    assert built.url == "http://vault-door:8101"
+    custom = VaultDoor("http://elsewhere:1", "t" * 40)
+    use_door(custom)
+    assert door() is custom
+    use_door(None)
+    assert door() is not custom
+
+
+def test_reason_of_follows_the_reseal_flag():
+    assert reason_of(VaultUnavailable()) == "vault_unavailable"
+    assert reason_of(OpeningUndecryptable()) == "undecryptable"
+    assert reason_of(OpeningNotFound()) == "not_found"
+    assert (resealed(), reason_of(NotResealed())) == (False, "vault_unavailable")
+
+    mark_resealed()
+
+    assert (resealed(), reason_of(NotResealed())) == (True, "undecryptable")
+    unmark_resealed()
+    assert reason_of(NotResealed()) == "vault_unavailable"

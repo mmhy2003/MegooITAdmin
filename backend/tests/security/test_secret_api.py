@@ -15,6 +15,7 @@ from secrets_helpers import person
 from sqlalchemy import text
 from sqlalchemy.exc import ProgrammingError
 from test_secret_leak import MARKER, assert_no_form
+from vault_door_helpers import forget_master_key
 from vault_helpers import make_secret, register_test_key
 
 from app.core.db import SessionLocal
@@ -45,6 +46,7 @@ async def test_a_canary_goes_nowhere_through_every_route_and_refusal(api, clock,
         answers.append((what, status, response))
         return response
 
+    await forget_master_key()
     async with person(api, clock, "owner@example.com", "owner") as (_, owner):
         await call(owner, "a create with no key", 503, "POST", "/api/secrets", body)
         await register_test_key()

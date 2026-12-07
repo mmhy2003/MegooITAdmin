@@ -9,6 +9,7 @@ from auth_helpers import add_grant, audit_rows, events, make_group, make_server
 from conftest import owner_session
 from secrets_helpers import person
 from sqlalchemy import text
+from vault_door_helpers import forget_master_key
 from vault_helpers import make_secret, register_test_key
 
 from app.vault.schemas import SecretOut
@@ -187,6 +188,7 @@ async def test_a_server_of_another_group_answers_server_not_in_group(secrets_api
 
 
 async def test_without_a_master_key_nothing_is_saved(secrets_api, clock):
+    await forget_master_key()
     staging = await make_group("staging")
     web = await make_server(staging.id, "web-01")
     async with person(secrets_api, clock, "owner@example.com", "owner") as (_, owner):

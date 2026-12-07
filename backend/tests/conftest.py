@@ -279,6 +279,35 @@ async def executor_door(executor, executor_sessions):
         yield client
 
 
+@pytest.fixture
+async def vault_door(clean_vault, executor_sessions):
+    """This run's master key made and registered, and every caller's door() pointed at the vault door app in-process,
+    with the backend's token. Put back to the settings' door afterwards."""
+    from sqlalchemy import text
+    from vault_door_helpers import caller_door, vault_app
+
+    from app.vault import keys
+    from app.vault.crypto import ALGORITHM
+    from app.vault.door import use_door
+
+    # As keys.init_key does, but as the owner and without its vault.key.registered event: the registration is the
+    # fixture's, not the test's. A key already registered (the executor fixture's, the same file) is kept.
+    path = keys.key_path()
+    key = keys.load_key_file(path) if path.exists() else keys.create_key_file(path)
+    async with owner_session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO vault_keys (id, algorithm, public_key) VALUES (gen_random_uuid(), :alg, :key)"
+                " ON CONFLICT DO NOTHING"
+            ),
+            {"alg": ALGORITHM, "key": key.public_half()},
+        )
+        await session.commit()
+    use_door(caller_door(vault_app(executor_sessions)))
+    yield
+    use_door(None)
+
+
 @pytest.fixture(scope="session")
 def fake_server():
     """The fake sshd of the test set, prepared by megoo-setup.sh, with this run's platform key."""
@@ -313,8 +342,9 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
 
 
 @pytest.fixture
-async def api(clean_auth, clock):
-    """An HTTP client for the real app, from a fixed client address, with no account and the fake clock."""
+async def api(clean_auth, clock, vault_door):
+    """An HTTP client for the real app, from a fixed client address, with no account, the fake clock and the vault door
+    in-process."""
     from httpx import ASGITransport, AsyncClient
 
     from app.main import create_app
