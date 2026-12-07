@@ -30,6 +30,7 @@ from app.inventory.server_schemas import (
     ServerPatch,
 )
 from app.ssh import hostkeys
+from app.vault.server_grants import release_server
 
 FIELDS = ("name", "address", "port", "os", "role", "connection_settings", "metrics_interval_seconds")
 
@@ -288,6 +289,10 @@ async def update_server(
         }
         server.host_key = server.host_key_pinned_at = server.host_key_changed_at = None
         server.host_key_offered = server.host_key_offered_at = None
+    # A move takes the server out of its old group's secrets; the trigger of migration 0020 is the backstop.
+    secret_events = []
+    if target is not group:
+        secret_events = await release_server(db, request, user, server, group_secrets_only=True)
     for field, value in after.items():
         setattr(server, field, value)
     server.server_group_id = target.id
@@ -304,6 +309,8 @@ async def update_server(
     # record() last: it holds the audit chain lock until the commit.
     if changed is not None:
         await record(db, _event(request, user, actions.SERVER_CHANGED, server, change=changed))
+    for each in secret_events:
+        await record(db, each)
     if moved is not None:
         detail = {"from_group_id": str(group.id), "to_group_id": str(target.id)}
         await record(db, _event(request, user, actions.SERVER_MOVED, server, change=moved, detail=detail))
@@ -324,6 +331,7 @@ async def delete_server(db: AsyncSession, request: Request, user: User, server_i
     change = changes(_fields(server) | {"group": group.name, "tags": tags, "host_key_fingerprint": fingerprint}, {})
     event = _event(request, user, actions.SERVER_DELETED, server, change=change)
     events = await delete_rules_of(db, request, user, server_id=server.id)
+    events += await release_server(db, request, user, server, group_secrets_only=False)
     await db.delete(server)
     await db.flush()
     # record() last: it holds the audit chain lock until the commit.
