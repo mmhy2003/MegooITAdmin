@@ -253,6 +253,30 @@ async def executor_sessions(database_at_head):
     await engine.dispose()
 
 
+@pytest.fixture
+async def executor(clean_vault, executor_sessions, fake_server, monkeypatch: pytest.MonkeyPatch):
+    """The executor as its process runs it: its role's sessions (open_connection flags a changed host key through them
+    too), this run's master key made and registered, and the settings."""
+    from app.core.config import get_settings
+    from app.executor.service import Executor
+    from app.vault import keys
+
+    monkeypatch.setattr("app.inventory.connection.SessionLocal", executor_sessions)
+    async with executor_sessions() as session:
+        await keys.init_key(session)
+        await session.commit()
+    return Executor(executor_sessions, keys.load_key_file(), get_settings())
+
+
+@pytest.fixture
+async def executor_door(executor, executor_sessions):
+    """A client of the executor's door, opened with the test token (executor_helpers.DOOR_TOKEN)."""
+    from executor_helpers import door_app, door_client
+
+    async with door_client(door_app(executor_sessions)) as client:
+        yield client
+
+
 @pytest.fixture(scope="session")
 def fake_server():
     """The fake sshd of the test set, prepared by megoo-setup.sh, with this run's platform key."""

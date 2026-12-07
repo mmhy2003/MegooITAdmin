@@ -15,3 +15,7 @@ services:
     # The same image again.
     image: megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}
     pull_policy: never
+  executor:
+    # And again.
+    image: megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}
+    pull_policy: never

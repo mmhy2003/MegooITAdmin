@@ -2,6 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.ssh.client import MAX_STDIN_TIMEOUT
 
 URL = "postgresql+asyncpg://user:secret@localhost:5432/example_test"
 
@@ -138,6 +139,49 @@ def test_the_vault_settings_have_their_defaults(monkeypatch):
     settings = Settings(database_url=URL)
     assert settings.database_executor_url is None
     assert settings.vault_master_key_file == "/var/lib/megooitadmin/vault/master.key"
+
+
+EXECUTOR_LIMITS = (
+    "EXECUTOR_PORT",
+    "EXECUTOR_TIMEOUT_SECONDS",
+    "EXECUTOR_MAX_TIMEOUT_SECONDS",
+    "EXECUTOR_MAX_OUTPUT_KB",
+)
+
+
+def test_the_executor_settings_have_their_defaults(monkeypatch):
+    for name in ("EXECUTOR_TOKEN", *EXECUTOR_LIMITS):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(database_url=URL)
+    assert settings.executor_token is None
+    assert (settings.executor_port, settings.executor_timeout_seconds) == (8100, 60)
+    assert (settings.executor_max_timeout_seconds, settings.executor_max_output_kb) == (3600, 1024)
+    assert settings.executor_max_output_bytes() == 1048576
+
+
+def test_the_executor_token_is_never_in_a_repr(monkeypatch):
+    token = "t" * 40
+    monkeypatch.setenv("EXECUTOR_TOKEN", token)
+    settings = Settings(database_url=URL)
+    assert settings.executor_token == token
+    assert token not in repr(settings)
+
+
+@pytest.mark.parametrize("name", EXECUTOR_LIMITS)
+def test_the_executor_limits_must_be_positive(monkeypatch, name):
+    monkeypatch.setenv(name, "0")
+    with pytest.raises(ValidationError):
+        Settings(database_url=URL)
+
+
+def test_the_executor_max_timeout_stays_within_what_the_ssh_client_runs(monkeypatch):
+    # run_stdin_script refuses a timeout above MAX_STDIN_TIMEOUT, so a longer maximum would pass the checks and fail.
+    monkeypatch.setenv("EXECUTOR_MAX_TIMEOUT_SECONDS", str(MAX_STDIN_TIMEOUT))
+    assert Settings(database_url=URL).executor_max_timeout_seconds == MAX_STDIN_TIMEOUT
+    monkeypatch.setenv("EXECUTOR_MAX_TIMEOUT_SECONDS", str(MAX_STDIN_TIMEOUT + 1))
+    with pytest.raises(ValidationError):
+        Settings(database_url=URL)
+
 
 def test_the_cap_must_be_positive(monkeypatch):
     monkeypatch.setenv("LOG_STREAM_MAX_LINES_PER_SECOND", "0")

@@ -5,6 +5,7 @@ import asyncio
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 import asyncpg
@@ -79,6 +80,12 @@ async def test_the_logs_role_logs_in_and_is_not_a_superuser():
     assert [tuple(row) for row in rows] == [("megooitadmin_logs", False)]
 
 
+async def test_the_executor_role_logs_in_and_is_not_a_superuser():
+    sql = "SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user"
+    rows = await _fetch(sql, variable="IMAGE_EXECUTOR_DATABASE_URL")
+    assert [tuple(row) for row in rows] == [("megooitadmin_executor", False)]
+
+
 def _url(credentials: str) -> str:
     return f"postgresql+asyncpg://{credentials}@db:5432/{_env('DB_NAME')}"
 
@@ -147,6 +154,32 @@ def test_the_image_runs_the_logs_worker():
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
     assert "VALKEY_URL is not set" in output
+
+
+def test_the_image_runs_the_executor_which_makes_its_master_key_and_answers_health():
+    name = f"{_env('MEGOO_SERVICES_PROJECT')}-executor-probe"
+    url = _url("megooitadmin_executor:megooitadminexecutor")
+
+    def probe(*command: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["docker", "exec", name, *command], capture_output=True, text=True, timeout=30)
+
+    try:
+        subprocess.run(
+            [
+                "docker", "run", "-d", "--name", name, "--network", _env("BACKEND_NETWORK"),
+                "-e", f"DATABASE_URL={url}", "--entrypoint", "python", _env("BACKEND_IMAGE"), "-m", "app.executor",
+            ],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        deadline = time.monotonic() + 60
+        while probe("python", "-m", "app.executor.health").returncode != 0:
+            if time.monotonic() > deadline:
+                logs = subprocess.run(["docker", "logs", name], capture_output=True, text=True, timeout=30)
+                pytest.fail(f"The executor never answered health:\n{logs.stdout}{logs.stderr}")
+            time.sleep(1)
+        assert probe("stat", "-c", "%a", "/var/lib/megooitadmin/vault/master.key").stdout.strip() == "600"
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
 
 
 def _container() -> str:

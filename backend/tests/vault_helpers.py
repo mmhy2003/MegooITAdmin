@@ -37,16 +37,18 @@ async def make_server(group_id: UUID, name: str) -> UUID:
     return server
 
 
-async def make_secret(name: str, group_id: UUID | None = None, type: str = "password") -> UUID:
+async def make_secret(
+    name: str, group_id: UUID | None = None, type: str = "password", env_var: str | None = None
+) -> UUID:
     """Inserts a secret without a value as the owner and returns its ID: a platform secret when group_id is None."""
     async with owner_session() as session:
         secret = (
             await session.execute(
                 text(
-                    "INSERT INTO secrets (id, server_group_id, name, type)"
-                    " VALUES (gen_random_uuid(), :group, :name, :type) RETURNING id"
+                    "INSERT INTO secrets (id, server_group_id, name, type, env_var)"
+                    " VALUES (gen_random_uuid(), :group, :name, :type, :env_var) RETURNING id"
                 ),
-                {"group": group_id, "name": name, "type": type},
+                {"group": group_id, "name": name, "type": type, "env_var": env_var},
             )
         ).scalar_one()
         await session.commit()

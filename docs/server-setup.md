@@ -325,6 +325,18 @@ them is protected, under the same rules as a process, or when they cannot be rea
 - A listing needs nothing installed and writes no file. A server without `systemctl` lists no units.
 - CPU and memory show a dash for a container whose cgroup is in none of the four places.
 
+## What the executor runs
+
+When a command that uses stored secrets is run on a server, the executor signs in as the server's account and runs
+`timeout -k 5 <seconds> bash --noprofile --norc -s`, or `timeout -k 5 <seconds> sh -s` on a server without bash.
+It writes the `export` lines and then the command to that shell's stdin, so the values never appear in a command
+line or in a shell history.
+
+- The server needs `timeout` (coreutils).
+- Nothing is installed and the executor writes no file. The command itself may.
+- A command that passes a value as an argument, such as `mysqldump -p"$DB_PASSWORD"`, shows the value in `ps` while
+  it runs. The executor cannot prevent that: the admin who approves the command is the control.
+
 ## Run it again
 
 Run the script again, with the same `--from` and `--key`:

@@ -36,6 +36,8 @@ NETWORKS = {
     "backend": {"edge", "core", "servers", "desktop"},
     "collector": {"core", "servers"},
     "logs": {"core", "servers"},
+    # The door listens on exec only; servers reaches the managed servers.
+    "executor": {"exec", "servers"},
     "db": {"core", "exec"},
     "valkey": {"core"},
     "guacd": {"desktop", "desktop_egress"},
@@ -152,7 +154,7 @@ def test_caddy_passes_the_upstream_proxys_forwarded_proto_on():
     assert response.headers["location"].startswith("https://")
 
 
-def test_the_stack_has_exactly_its_eight_services():
+def test_the_stack_has_exactly_its_nine_services():
     assert set(_model()["services"]) == set(NETWORKS)
 
 
@@ -174,13 +176,13 @@ def test_core_exec_sandbox_and_desktop_are_internal_and_edge_servers_and_desktop
     assert internal == {"core", "exec", "sandbox", "desktop"}
 
 
-def test_the_backend_mounts_the_ssh_key_volume_and_the_collector_and_the_logs_worker_read_it():
+def test_the_backend_mounts_the_ssh_key_volume_and_the_collector_the_logs_worker_and_the_executor_read_it():
     services = _model()["services"]
-    for name, read_only in (("backend", False), ("collector", True), ("logs", True)):
+    for name, read_only in (("backend", False), ("collector", True), ("logs", True), ("executor", True)):
         volumes = [v for v in services[name]["volumes"] if v["source"] == "ssh_key"]
         assert [(v["type"], v["source"], v["target"]) for v in volumes] == [("volume", "ssh_key", "/var/lib/megooitadmin/ssh")], name
         assert volumes[0].get("read_only", False) is read_only, name
-    mounting = {"backend", "collector", "logs"}
+    mounting = {"backend", "collector", "logs", "executor"}
     others = {name for name, service in services.items() if name not in mounting and any(v["source"] == "ssh_key" for v in service.get("volumes", []))}
     assert others == set()
     assert "ssh_key" in _model()["volumes"]
@@ -199,6 +201,18 @@ def test_the_backend_and_guacd_share_the_desktop_drive_volume_and_no_other_servi
     assert services["backend"]["environment"]["DESKTOP_DRIVE_DIR"] == "/var/lib/megooitadmin/drive"
 
 
+def test_only_the_executor_mounts_the_vault_key_volume():
+    services = _model()["services"]
+    vault = ("volume", "vault_key", "/var/lib/megooitadmin/vault")
+    assert vault in [(v["type"], v["source"], v["target"]) for v in services["executor"]["volumes"]]
+    mounting = {
+        name for name, service in services.items()
+        if any(v["source"] == "vault_key" for v in service.get("volumes", []))
+    }
+    assert mounting == {"executor"}
+    assert "vault_key" in _model()["volumes"]
+
+
 def test_guacd_runs_as_the_backends_user_id():
     assert _model()["services"]["guacd"]["user"] == "10001:10001"
 
@@ -215,16 +229,16 @@ def test_docker_compose_yml_pulls_the_two_release_images_and_builds_nothing():
     services = _written(COMPOSE_FILE)
     for name in ("backend", "frontend"):
         assert services[name]["image"] == f"{GHCR}{name}:${{MEGOOITADMIN_VERSION:-latest}}"
-    for name in ("collector", "logs"):
+    for name in ("collector", "logs", "executor"):
         assert services[name]["image"] == f"{GHCR}backend:${{MEGOOITADMIN_VERSION:-latest}}", name
     assert {name for name, service in services.items() if "build" in service} == set()
 
 
 def test_the_build_overlay_builds_exactly_the_two_images_under_local_names():
     services = _written(BUILD_FILE)
-    assert set(services) == {"backend", "frontend", "collector", "logs"}
-    # The collector and the logs worker run the image the backend service builds, and never pull it.
-    for name in ("collector", "logs"):
+    assert set(services) == {"backend", "frontend", "collector", "logs", "executor"}
+    # The collector, the logs worker and the executor run the image the backend service builds, and never pull it.
+    for name in ("collector", "logs", "executor"):
         assert services.pop(name) == {"image": "megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}", "pull_policy": "never"}, name
     for name, service in services.items():
         assert service["build"] == f"./{name}"
@@ -234,7 +248,8 @@ def test_the_build_overlay_builds_exactly_the_two_images_under_local_names():
 
 def test_the_stack_runs_the_images_it_built_under_its_own_tag():
     project = _env("MEGOO_SERVICES_PROJECT")
-    for name, image in (("backend", "backend"), ("frontend", "frontend"), ("collector", "backend"), ("logs", "backend")):
+    for name in ("backend", "frontend", "collector", "logs", "executor"):
+        image = "frontend" if name == "frontend" else "backend"
         container = _compose("ps", "-q", name).stdout.strip()
         inspected = subprocess.run(
             ["docker", "inspect", "--format", "{{.Config.Image}}", container], capture_output=True, text=True, timeout=30
@@ -276,6 +291,17 @@ def test_the_logs_worker_runs_the_backends_image_as_its_own_role():
         "valkey": "service_healthy",
     }
     assert logs["healthcheck"]["test"] == ["CMD", "python", "-m", "app.logs.worker.health"]
+
+
+def test_the_executor_runs_the_backends_image_as_its_own_role():
+    executor = _model()["services"]["executor"]
+    assert executor["entrypoint"] == ["python", "-m", "app.executor"]
+    # Names and booleans only, so a failure never prints a password or the token.
+    for variables in (executor["environment"], _environ_of("executor")):
+        assert variables.get("DATABASE_URL", "").startswith("postgresql+asyncpg://megooitadmin_executor:") is True
+        assert not set(variables) & {"AUTH_SECRET_KEY", "DATABASE_OWNER_URL", "DATABASE_EXECUTOR_URL"}
+    assert {name: d["condition"] for name, d in executor["depends_on"].items()} == {"backend": "service_healthy"}
+    assert executor["healthcheck"]["test"] == ["CMD", "python", "-m", "app.executor.health"]
 
 
 def test_the_backend_waits_for_a_healthy_database():
@@ -361,6 +387,7 @@ def _resolves(service: str, host: str) -> bool:
         "backend": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
         "collector": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
         "logs": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
+        "executor": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
     }
     return _compose("exec", "-T", service, *commands[service]).returncode == 0
 
@@ -383,6 +410,8 @@ def _resolves(service: str, host: str) -> bool:
         ("logs", "db", True),
         ("logs", "valkey", True),
         ("frontend", "logs", False),
+        ("executor", "db", True),
+        ("executor", "valkey", False),
     ],
 )
 def test_only_the_backend_and_the_workers_can_find_the_database_and_valkey(service, host, expected):
@@ -457,6 +486,31 @@ def test_the_backend_sets_the_logs_password_and_does_not_hold_it():
     assert login.returncode == 0, login.stderr
     assert login.stdout.strip() == "megooitadmin_logs"
     assert "DATABASE_LOGS_URL" not in _environ_of("backend")
+
+
+def _psql_as_executor_role(sql: str) -> subprocess.CompletedProcess[str]:
+    return _compose(
+        "exec", "-T", "-e", f"PGPASSWORD={_env('POSTGRES_EXECUTOR_PASSWORD')}", "db",
+        "psql", "-h", "127.0.0.1", "-U", "megooitadmin_executor", "-d", "megooitadmin", "-tAc", sql,
+    )
+
+
+def test_the_backend_sets_the_executor_password_and_does_not_hold_it():
+    login = _psql_as_executor_role("SELECT current_user")
+    assert login.returncode == 0, login.stderr
+    assert login.stdout.strip() == "megooitadmin_executor"
+    assert "DATABASE_EXECUTOR_URL" not in _environ_of("backend")
+
+
+def test_the_backend_holds_no_executor_token():
+    assert "EXECUTOR_TOKEN" not in _environ_of("backend")
+
+
+def test_the_backend_cannot_connect_to_the_executors_port():
+    # The backend shares servers with the executor and finds its name there, but the door listens on exec only.
+    assert _resolves("backend", "executor") is True
+    probe = "import socket; socket.create_connection(('executor', 8100), timeout=3)"
+    assert _compose("exec", "-T", "backend", "python", "-c", probe).returncode != 0
 
 
 def test_the_api_role_can_read_metrics_1m():

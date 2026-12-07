@@ -4,6 +4,7 @@ import time
 
 import asyncssh
 import pytest
+from executor_helpers import without_bash
 
 from app import collector
 from app.ssh.client import (
@@ -12,14 +13,17 @@ from app.ssh.client import (
     KeyRefused,
     ScriptTimeout,
     Setup,
+    ShellInfo,
     Unreachable,
     account_of,
     connect,
     fetch_host_key,
     run_command,
     run_script,
+    run_stdin_script,
     script_output,
     setup_of,
+    shell_of,
     sudo_commands,
 )
 from app.ssh.hostkeys import openssh_line
@@ -270,3 +274,85 @@ async def test_run_command_refuses_a_bad_argv(argv):
 
     with pytest.raises(ValueError):
         await run_command(NoConnection(), argv, timeout=5, max_output=100)
+
+
+async def test_shell_of_finds_bash_and_timeout(fake_server):
+    async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+        assert await shell_of(conn) == ShellInfo("bash", True)
+
+
+async def test_shell_of_falls_back_to_sh_without_bash(fake_server):
+    with without_bash(fake_server):
+        async with connect(fake_server.host, fake_server.port, "ops", fake_server.host_key()) as conn:
+            assert await shell_of(conn) == ShellInfo("sh", True)
+
+
+async def test_shell_of_reports_no_timeout(fake_server):
+    with fake_server.hidden("/usr/bin/timeout"):
+        async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+            info = await shell_of(conn)
+
+    assert info.has_timeout is False
+
+
+async def test_run_stdin_script_runs_the_script_and_reads_its_exit_status(fake_server):
+    async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+        result = await run_stdin_script(conn, "bash", b"echo hi\nexit 3\n", timeout=10, keep=1000)
+
+    assert result.kept == b"hi\n"
+    assert result.exit_status == 3
+    assert result.output_bytes == 3
+    assert result.clock_ran_out is False
+
+
+async def test_run_stdin_script_keeps_error_output_in_order_when_the_script_merges_it(fake_server):
+    script = b"{ echo one; echo two >&2; echo three; } 2>&1\n"
+    async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+        result = await run_stdin_script(conn, "bash", script, timeout=10, keep=1000)
+
+    assert result.kept == b"one\ntwo\nthree\n"
+    assert result.exit_status == 0
+
+
+async def test_run_stdin_script_runs_under_sh_without_bash(fake_server):
+    with without_bash(fake_server):
+        async with connect(fake_server.host, fake_server.port, "ops", fake_server.host_key()) as conn:
+            result = await run_stdin_script(conn, "sh", b"echo $0\n", timeout=10, keep=1000)
+
+    assert result.kept == b"sh\n"
+    assert result.exit_status == 0
+
+
+async def test_the_timeout_ends_a_sleeping_command_on_the_server(fake_server):
+    async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+        started = time.monotonic()
+        result = await run_stdin_script(conn, "bash", b"sleep 30\n", timeout=1, keep=1000)
+
+    assert time.monotonic() - started < 5
+    assert result.exit_status == 124
+    assert result.clock_ran_out is False
+    assert fake_server.exec("pgrep", "-f", "sleep 30").returncode == 1
+
+
+async def test_output_past_keep_is_counted_and_the_exit_status_still_read(fake_server):
+    script = b"head -c 200000 /dev/zero\nexit 4\n"
+    async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()) as conn:
+        result = await run_stdin_script(conn, "bash", script, timeout=10, keep=1000)
+
+    assert len(result.kept) == 1000
+    assert result.output_bytes == 200000
+    assert result.exit_status == 4
+
+
+@pytest.mark.parametrize(
+    "shell, timeout, keep",
+    [("zsh", 10, 1000), ("bash", 0, 1000), ("bash", 86401, 1000), ("bash", 1.5, 1000), ("bash", 10, 0)],
+    ids=["zsh", "timeout 0", "timeout 86401", "timeout 1.5", "keep 0"],
+)
+async def test_run_stdin_script_refuses_bad_arguments(shell, timeout, keep):
+    class NoConnection:
+        async def create_process(self, *args, **kwargs):
+            raise AssertionError("a channel was opened")
+
+    with pytest.raises(ValueError):
+        await run_stdin_script(NoConnection(), shell, b"true\n", timeout=timeout, keep=keep)

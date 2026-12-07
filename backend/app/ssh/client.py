@@ -1,7 +1,8 @@
 """The only module that opens SSH connections: a host key fetch for pinning, and a sign-in that trusts the pinned
 host key and nothing else, and what the signed-in account may do with sudo. shell() opens the account's login shell on a
 PTY (TERM=xterm-256color), as the browser terminal uses it. sftp() opens the SFTP subsystem of a connection, and
-file_sha256() hashes a file on the server."""
+file_sha256() hashes a file on the server. run_stdin_script() writes the executor's script to the stdin of bash, or of
+sh where shell_of() finds no bash, under the server's timeout, so nothing of the script is in a command line."""
 
 import asyncio
 import re
@@ -52,6 +53,14 @@ FOLLOW_WRAPPER = (
 )
 SFTP_CHUNK = 65536  # bytes a reader returns at most
 HASH_TIMEOUT = 300  # seconds sha256sum may take on the server
+ShellName = Literal["bash", "sh"]  # not "Shell": that name is the PTY class
+KILL_AFTER = 5  # seconds between timeout's TERM and its KILL on the server
+BACKSTOP_SLACK = 10  # seconds the executor's own clock waits past timeout + KILL_AFTER
+MAX_STDIN_TIMEOUT = 86400  # seconds
+SHELL_PROBE = (
+    "if command -v bash >/dev/null 2>&1; then echo bash; else echo sh; fi; "
+    "if command -v timeout >/dev/null 2>&1; then echo timeout; fi"
+)
 
 
 # A signed-in connection, the type other modules name so that only this one uses asyncssh's connection API.
@@ -391,6 +400,89 @@ async def _bounded(process: asyncssh.SSHClientProcess[bytes], *, timeout: float,
         # The server confirms the close only when the command holding the output ends: after a timeout, that is the
         # command that ran late, so the channel closes on its own later instead of making the caller wait.
         if not timed_out:
+            with suppress(asyncssh.Error, OSError, TimeoutError):
+                await asyncio.wait_for(process.wait_closed(), CLOSE_TIMEOUT)
+
+
+@dataclass(frozen=True)
+class ShellInfo:
+    shell: ShellName
+    has_timeout: bool
+
+
+async def shell_of(conn: Connection) -> ShellInfo:
+    """Whether the server has bash, else sh, and whether it has timeout, from SHELL_PROBE. SshError when the probe
+    fails or prints anything else."""
+    try:
+        result = await conn.run(SHELL_PROBE, timeout=COMMAND_TIMEOUT)
+    except (asyncssh.Error, TimeoutError) as error:
+        raise SshError() from error
+    lines = str(result.stdout).splitlines()
+    if result.exit_status != 0 or lines not in (["bash"], ["sh"], ["bash", "timeout"], ["sh", "timeout"]):
+        raise SshError()
+    shell: ShellName = "bash" if lines[0] == "bash" else "sh"
+    return ShellInfo(shell=shell, has_timeout=len(lines) == 2)
+
+
+@dataclass(frozen=True)
+class StdinScriptResult:
+    exit_status: int | None  # None: a signal, a broken channel, or the clock ran out
+    kept: bytes  # the first `keep` bytes of the output
+    output_bytes: int  # everything the command printed
+    clock_ran_out: bool  # the executor's own backstop fired
+
+
+async def run_stdin_script(
+    conn: Connection, shell: ShellName, script: bytes, *, timeout: int, keep: int
+) -> StdinScriptResult:
+    """Runs `timeout -k 5 <timeout> bash --noprofile --norc -s` (or `... sh -s`) on a channel of its own, with error
+    output discarded (the script merges what matters with 2>&1). Writes the script, then EOF. Reads the output to its
+    end: keeps the first `keep` bytes and counts the rest. Then waits for the exit status. All of it within timeout +
+    KILL_AFTER + BACKSTOP_SLACK seconds; otherwise it closes the channel without waiting for its close and returns
+    clock_ran_out=True. ValueError for a shell outside ShellName, a timeout that is not an int from 1 to 86400, or a
+    keep below 1. SshError when the channel cannot start or breaks."""
+    if shell not in ("bash", "sh"):
+        raise ValueError("the shell must be bash or sh")
+    if type(timeout) is not int or not 1 <= timeout <= MAX_STDIN_TIMEOUT:
+        raise ValueError(f"timeout must be an int from 1 to {MAX_STDIN_TIMEOUT}, not {timeout!r}")
+    if type(keep) is not int or keep < 1:
+        raise ValueError(f"keep must be an int of at least 1, not {keep!r}")
+    command = f"timeout -k {KILL_AFTER} {timeout} " + ("bash --noprofile --norc -s" if shell == "bash" else "sh -s")
+    try:
+        process = await conn.create_process(command, encoding=None, stderr=asyncssh.DEVNULL)
+    except asyncssh.Error as error:
+        raise SshError() from error
+    clock_ran_out = False
+    try:
+        try:
+            process.stdin.write(script)
+            process.stdin.write_eof()
+        except (asyncssh.Error, OSError) as error:
+            raise SshError() from error
+        kept = b""
+        total = 0
+        try:
+            async with asyncio.timeout(timeout + KILL_AFTER + BACKSTOP_SLACK):
+                while chunk := await process.stdout.read(SCRIPT_CHUNK):
+                    if len(kept) < keep:
+                        kept += chunk[: keep - len(kept)]
+                    total += len(chunk)
+                await process.wait()
+        except TimeoutError:
+            clock_ran_out = True
+        except (asyncssh.Error, OSError) as error:
+            raise SshError() from error
+        status = None if clock_ran_out else process.exit_status
+        return StdinScriptResult(
+            exit_status=None if status is None or status < 0 else status,
+            kept=kept,
+            output_bytes=total,
+            clock_ran_out=clock_ran_out,
+        )
+    finally:
+        process.close()
+        # As in _bounded: after the clock ran out, the channel closes on its own later.
+        if not clock_ran_out:
             with suppress(asyncssh.Error, OSError, TimeoutError):
                 await asyncio.wait_for(process.wait_closed(), CLOSE_TIMEOUT)
 
