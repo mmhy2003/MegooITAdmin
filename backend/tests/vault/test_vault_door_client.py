@@ -142,6 +142,34 @@ async def test_404_and_409_map_to_their_errors(status, detail, error):
         await answering.desktop_password(uuid.uuid4())
 
 
+@pytest.mark.parametrize(
+    ("kind", "answer"),
+    [
+        ("ssh-key", {"private_key": "x"}),
+        ("desktop-password", {}),
+        ("channel-secret", {"secret": 1}),
+        ("recording-key", {"key": "not base64!"}),
+        ("totp-check", {}),
+        ("totp-check", {"step": "12"}),
+    ],
+)
+async def test_an_answer_that_does_not_fit_is_vault_unavailable(kind, answer):
+    def answering(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=answer)
+
+    wrong = VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(answering))
+    calls = {
+        "ssh-key": wrong.ssh_key,
+        "desktop-password": lambda: wrong.desktop_password(uuid.uuid4()),
+        "channel-secret": lambda: wrong.channel_secret(uuid.uuid4()),
+        "recording-key": lambda: wrong.recording_key(uuid.uuid4()),
+        "totp-check": lambda: wrong.totp_check(uuid.uuid4(), "123456", pending=False, last_step=None),
+    }
+
+    with pytest.raises(VaultUnavailable):
+        await calls[kind]()
+
+
 async def test_the_door_answers_from_the_vault_app(vault_door, no_platform_key):
     """The fixture's door asks the in-process vault app: no platform key there gives not_found."""
     with pytest.raises(OpeningNotFound):

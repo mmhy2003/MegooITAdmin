@@ -7,6 +7,7 @@ It also holds the re-seal flag: until the backend's re-seal has run, a blob that
 not ready, not that the value is lost."""
 
 import base64
+import binascii
 import logging
 from typing import Any
 from uuid import UUID
@@ -74,8 +75,7 @@ class VaultDoor:
         except ValueError:
             answer = None
         if not isinstance(answer, dict):
-            logger.debug("vault door: %s answered no JSON object", kind)
-            raise VaultUnavailable(f"the vault door's answer for {kind} could not be read")
+            raise _unreadable(kind)
         logger.debug("vault door: %s opened", kind)
         return answer
 
@@ -104,32 +104,51 @@ class VaultDoor:
     async def ssh_key(self) -> tuple[SecretValue, str]:
         """The platform's private key (OpenSSH bytes) and its public line."""
         answer = await self._ask("ssh-key")
-        return SecretValue(answer["private_key"].encode()), answer["public_key"]
+        return SecretValue(_text(answer, "ssh-key", "private_key").encode()), _text(answer, "ssh-key", "public_key")
 
     async def desktop_password(self, account_id: UUID) -> SecretValue:
         answer = await self._ask("desktop-password", {"account_id": str(account_id)})
-        return SecretValue(answer["password"].encode())
+        return SecretValue(_text(answer, "desktop-password", "password").encode())
 
     async def channel_secret(self, channel_id: UUID) -> SecretValue:
         """The channel's secret parts, as the JSON text they were sealed as."""
         answer = await self._ask("channel-secret", {"channel_id": str(channel_id)})
-        return SecretValue(answer["secret"].encode())
+        return SecretValue(_text(answer, "channel-secret", "secret").encode())
 
     async def email_password(self) -> SecretValue:
         answer = await self._ask("email-password")
-        return SecretValue(answer["password"].encode())
+        return SecretValue(_text(answer, "email-password", "password").encode())
 
     async def recording_key(self, session_id: UUID) -> SecretValue:
         """The recording's raw 32-byte key."""
         answer = await self._ask("recording-key", {"session_id": str(session_id)})
-        return SecretValue(base64.b64decode(answer["key"]))
+        try:
+            return SecretValue(base64.b64decode(_text(answer, "recording-key", "key"), validate=True))
+        except binascii.Error:
+            raise _unreadable("recording-key") from None
 
     async def totp_check(self, user_id: UUID, code: str, *, pending: bool, last_step: int | None) -> int | None:
         """The code's time step if it is right and newer than last_step, else None."""
         answer = await self._ask(
             "totp-check", {"user_id": str(user_id), "code": code, "pending": pending, "last_step": last_step}
         )
-        return answer["step"]
+        step = answer.get("step", False)
+        if step is not None and (not isinstance(step, int) or isinstance(step, bool)):
+            raise _unreadable("totp-check")
+        return step
+
+
+def _unreadable(kind: str) -> VaultUnavailable:
+    logger.debug("vault door: %s answered a body that does not fit", kind)
+    return VaultUnavailable(f"the vault door's answer for {kind} could not be read")
+
+
+def _text(answer: dict[str, Any], kind: str, field: str) -> str:
+    """The answer's text field, or VaultUnavailable when it is missing or not text."""
+    value = answer.get(field)
+    if not isinstance(value, str):
+        raise _unreadable(kind)
+    return value
 
 
 _door: VaultDoor | None = None
