@@ -891,5 +891,21 @@ def test_0022_goes_down_and_up_again_and_turns_it_on_for_admins():
     assert _manage_secrets_column() == [("manage_secrets",)]
     assert _api_updates_name_and_type() == [(False, False)]
 
+def _vault_door_objects() -> list:
+    return _fetch(
+        "SELECT to_regclass('platform_ssh_keys') IS NOT NULL, to_regclass('vault_openings') IS NOT NULL,"
+        " has_column_privilege('megooitadmin_executor', 'users', 'totp_secret', 'SELECT')"
+    )
+
+
+def test_0023_goes_down_and_up_again():
+    command.downgrade(_config(), "0022")
+    try:
+        assert _vault_door_objects() == [(False, False, False)]
+    finally:
+        upgrade_to_head()
+    assert _vault_door_objects() == [(True, True, True)]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())
