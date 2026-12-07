@@ -5,16 +5,15 @@ from uuid import uuid4
 
 import pytest
 
-from app.ssh import hostkeys, keys
+from app.ssh import hostkeys
 
 FROM = "192.0.2.10,10.0.0.0/8"
 CTL = "/usr/local/sbin/megoo-ctl"
 
 
 @pytest.fixture(scope="module")
-def key() -> str:
-    keys.ensure_key()
-    return keys.public_key()
+def key(platform_ssh_key) -> str:
+    return platform_ssh_key.public_line
 
 
 @pytest.fixture

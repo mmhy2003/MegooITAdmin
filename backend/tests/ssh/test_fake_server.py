@@ -2,7 +2,6 @@ import json
 import socket
 
 from app.ssh.client import account_of, connect
-from app.ssh.keys import public_key
 
 
 def banner(host: str, port: int) -> str:
@@ -40,7 +39,7 @@ FROM = "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1,fc00::/7"
 
 
 def test_the_platform_key_is_authorized_for_every_account(fake_server):
-    key = " ".join(public_key().split()[:2])
+    key = " ".join(fake_server.public_line.split()[:2])
     for user in ("megoo", "megoo-nologs", "megoo-nosudo", "megoo-wide"):
         result = fake_server.exec("cat", f"/home/{user}/.ssh/authorized_keys")
         assert result.returncode == 0, result.stderr
@@ -119,7 +118,7 @@ def test_hidden_hides_a_tool(fake_server):
 def test_ops_holds_the_platform_key(fake_server):
     result = fake_server.exec("cat", "/home/ops/.ssh/authorized_keys")
     assert result.returncode == 0, result.stderr
-    assert result.stdout.split()[:2] == public_key().split()[:2]
+    assert result.stdout.split()[:2] == fake_server.public_line.split()[:2]
 
 
 def test_ops_is_a_plain_account_without_sudo(fake_server):

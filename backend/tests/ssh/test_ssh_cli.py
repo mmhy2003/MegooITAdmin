@@ -8,7 +8,7 @@ from app.ssh.cli import main
 @pytest.fixture
 def path(tmp_path: Path, monkeypatch) -> Path:
     path = tmp_path / "k" / "id_ed25519"
-    monkeypatch.setattr("app.ssh.keys.key_path", lambda: path)
+    monkeypatch.setattr("app.ssh.cli.key_path", lambda: path)
     return path
 
 

@@ -23,7 +23,6 @@ from app.auth import actions as auth_actions
 from app.auth import recovery, sessions
 from app.core.db import SessionLocal
 from app.inventory import actions as inventory_actions
-from app.ssh import keys
 from app.users import actions as user_actions
 
 PASSWORD_ADA = "ada chose this long passphrase"
@@ -38,7 +37,7 @@ def grant(group_id: str, role: str = "admin", **switches: bool) -> dict:
 class Walk:
     """The Owner's and Ada's clients, and every secret the walk typed or was shown."""
 
-    def __init__(self, api: AsyncClient, ada: AsyncClient, clock) -> None:
+    def __init__(self, api: AsyncClient, ada: AsyncClient, clock, private_openssh: bytes) -> None:
         self.api = api
         self.ada = ada
         self.clock = clock
@@ -46,7 +45,7 @@ class Walk:
         self.groups: dict[str, str] = {}
         self.ada_id = ""
         # Every base64 line of the platform's private key.
-        pem = keys.load_key().export_private_key().decode().splitlines()
+        pem = private_openssh.decode().splitlines()
         self.private_key = [line for line in pem if not line.startswith("-----")]
         self.secrets.update(self.private_key)
 
@@ -183,11 +182,11 @@ async def delete_staging(walk: Walk) -> None:
     await walk.owner("DELETE", f"/api/server-groups/{walk.groups['staging']}", status=204)
 
 
-async def test_one_walk_records_every_access_and_user_action_and_no_secret(api, clock, fake_server):
+async def test_one_walk_records_every_access_and_user_action_and_no_secret(api, clock, fake_server, platform_ssh_key):
     _, secret = await make_user()
     await sign_in(api, clock, secret)
     async with other_client(api) as ada:
-        walk = Walk(api, ada, clock)
+        walk = Walk(api, ada, clock, platform_ssh_key.openssh)
         walk.secrets.add(secret)
         walk.secrets.add(api.cookies.get(sessions.COOKIE))
 

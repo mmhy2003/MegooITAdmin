@@ -11,6 +11,7 @@ from app.ssh.client import (
     CTL,
     HostKeyChanged,
     KeyRefused,
+    KeyUnavailable,
     ScriptTimeout,
     Setup,
     ShellInfo,
@@ -27,8 +28,8 @@ from app.ssh.client import (
     sudo_commands,
 )
 from app.ssh.hostkeys import openssh_line
-from app.ssh.keys import KeyFileError
 from app.ssh.setup import ctl_version
+from app.vault.door import VaultUnavailable
 
 
 SUDO_LIST = """Matching Defaults entries for megoo on fake:
@@ -89,7 +90,12 @@ async def test_another_pinned_key_raises_host_key_changed_before_sign_in(fake_se
 
 
 async def test_a_key_the_server_does_not_know_raises_key_refused(fake_server, monkeypatch):
-    monkeypatch.setattr("app.ssh.client.load_key", lambda: asyncssh.generate_private_key("ssh-ed25519"))
+    stranger = asyncssh.generate_private_key("ssh-ed25519")
+
+    async def unknown_key():
+        return stranger
+
+    monkeypatch.setattr("app.ssh.keys.client_key", unknown_key)
 
     with pytest.raises(KeyRefused):
         async with connect(fake_server.host, fake_server.port, "megoo", fake_server.host_key()):
@@ -120,15 +126,18 @@ async def test_a_closed_port_raises_unreachable(fake_server):
             pass
 
 
-async def test_a_missing_key_file_is_not_reported_as_unreachable(fake_server, monkeypatch):
-    def missing():
-        raise KeyFileError("x")
+async def test_connect_turns_vault_unavailable_into_key_unavailable(fake_server, monkeypatch):
+    async def unanswered():
+        raise VaultUnavailable("the vault door did not answer for ssh-key")
 
-    monkeypatch.setattr("app.ssh.client.load_key", missing)
+    monkeypatch.setattr("app.ssh.keys.client_key", unanswered)
 
-    with pytest.raises(KeyFileError):
+    # A closed port: the key is asked for before any connection, so the failure is the key's, not "unreachable".
+    with pytest.raises(KeyUnavailable) as raised:
         async with connect("127.0.0.1", closed_port(), "megoo", fake_server.host_key()):
             pass
+    assert raised.value.reason == "vault_unavailable"
+    assert raised.value.__suppress_context__  # from None: the door's error stays out of the traceback
 
 
 def test_sudo_commands_of_the_megoo_account():

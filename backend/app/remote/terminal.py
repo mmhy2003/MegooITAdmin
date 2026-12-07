@@ -11,8 +11,8 @@ Backend to browser:
         host_key_not_pinned, host_key_changed, account_not_allowed, too_many_sessions, outside_allowed_hours,
         reason_required, second_factor_required or invalid_message.
     {"type":"accepted"}: the open is allowed and the backend connects.
-    {"type":"failed","detail"}: the connection or the shell did not open: unreachable, key_refused, ssh_error or
-        host_key_changed.
+    {"type":"failed","detail"}: the connection or the shell did not open: unreachable, key_refused, ssh_error,
+        host_key_changed or vault_unavailable (the vault door did not hand over the platform's SSH key).
     {"type":"opened","session_id","idle_seconds","file_transfer"}: the shell is up and its row recorded; bytes flow
         from now. file_transfer is the group's File transfer switch at open.
     Binary frames: the shell's output, each sent before the next is read, so a slow browser holds the SSH window back.

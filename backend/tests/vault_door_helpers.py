@@ -1,5 +1,6 @@
 """Shared helpers of the vault door's tests: the three callers' tokens, the vault door app with them, a client of it
-that calls from 127.0.0.1, a caller's VaultDoor pointed at it in-process, and the tests' own opening of a blob."""
+that calls from 127.0.0.1, a caller's VaultDoor pointed at it in-process, the tests' own opening of a blob, and a
+stand-in door that hands over the platform's SSH key."""
 
 from conftest import owner_session
 from httpx import ASGITransport, AsyncClient
@@ -9,7 +10,8 @@ from app.core.config import Settings, get_settings
 from app.executor.vault_door import create_vault_app
 from app.vault import keys
 from app.vault.crypto import open_blob
-from app.vault.door import VaultDoor
+from app.vault.door import VaultDoor, VaultUnavailable
+from app.vault.value import SecretValue
 
 # The callers' tokens in tests. Never a real installation's tokens.
 BACKEND_TOKEN = "b" * 40
@@ -56,3 +58,19 @@ async def forget_master_key() -> None:
     async with owner_session() as session:
         await session.execute(text("DELETE FROM vault_keys"))
         await session.commit()
+
+
+class KeyDoor:
+    """A stand-in for door() that answers ssh_key() with this run's platform key and counts the asks. Its first
+    `unanswered` asks raise VaultUnavailable, as a door that is down does; a test may change that number."""
+
+    def __init__(self, platform_ssh_key, *, unanswered: int = 0) -> None:
+        self.asks = 0
+        self.unanswered = unanswered
+        self._key = platform_ssh_key
+
+    async def ssh_key(self) -> tuple[SecretValue, str]:
+        self.asks += 1
+        if self.asks <= self.unanswered:
+            raise VaultUnavailable("the vault door did not answer for ssh-key")
+        return SecretValue(self._key.openssh), self._key.public_line

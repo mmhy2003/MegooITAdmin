@@ -22,6 +22,7 @@ from app.logs.protocol import (
     Alive,
     Ended,
     Lines,
+    ListFailed,
     Listed,
     Opened,
     OpenRequest,
@@ -33,12 +34,14 @@ from app.logs.protocol import (
 from app.logs.sources import source_key
 from app.logs.worker.hub import Hub, Timings
 from app.logs.worker.lister import Lister
+from app.vault.door import use_door
 from auth_helpers import make_group, make_server
 from collector_helpers import eventually, pinned_server
 from conftest import owner_session
 from logs_helpers import add_pattern, log_file
 from test_log_lister import SERVICES, published, request, subscribed
 from test_log_running import source_of
+from vault_door_helpers import KeyDoor
 
 FAST = Timings(count_every=0.1, close_after=0.5, alive_every=0.2, recheck_every=0.3)
 PATTERN = "/var/log/nginx/*.log"
@@ -386,6 +389,31 @@ async def test_a_list_request_is_answered_on_its_channel(clean_auth, logs_sessio
 
     assert isinstance(answer, Listed) and answer.request_id == req.request_id
     assert [unit.unit for unit in answer.units] == SERVICES
+
+
+async def test_a_key_unavailable_reaches_the_viewers_as_vault_unavailable_and_the_next_use_retries(
+    clean_auth, logs_sessions, fake_server, valkey, no_held_key, platform_ssh_key
+):
+    door = KeyDoor(platform_ssh_key, unanswered=1)
+    use_door(door)
+    server = await pinned_server(fake_server, "hub-list-vault")
+
+    async def listing():
+        req = request(server.id, "units")
+        pubsub = await subscribed(valkey, req)
+        try:
+            await valkey.publish(REQUESTS, encode(req))
+            return req, await published(pubsub, timeout=15)
+        finally:
+            await pubsub.aclose()
+
+    async with hub_running(logs_sessions, valkey):
+        first, failed = await listing()
+        second, listed = await listing()
+
+    assert failed == ListFailed(type="list_failed", request_id=first.request_id, reason="vault_unavailable")
+    assert isinstance(listed, Listed) and listed.request_id == second.request_id
+    assert door.asks == 2
 
 
 def blocked(monkeypatch) -> asyncio.Event:

@@ -32,7 +32,6 @@ from app.inventory.models import Server
 from app.metrics.fanout import publish
 from app.metrics.samples import Sample
 from app.ssh import client
-from app.ssh.keys import KeyFileError
 
 if TYPE_CHECKING:  # the book imports the supervisor, which imports this module
     from app.collector.alerts.book import AlertBook
@@ -173,12 +172,13 @@ class Stream:
                 await self._read(chunks)
         except client.HostKeyChanged:
             raise
-        except client.SshFailure as failure:
-            self.failure = failure.reason
-        except KeyFileError as error:
+        except client.KeyUnavailable:
+            # ssh_error: the server_status check allows no other reason. The next session asks the door again.
             self.failure = "ssh_error"
             if self._key():
-                logger.error("%s", error)
+                logger.error("the vault door did not hand over the platform's SSH key")
+        except client.SshFailure as failure:
+            self.failure = failure.reason
 
     async def _read(self, chunks: AsyncIterator[bytes]) -> None:
         lines, previous, got = Lines(), None, False

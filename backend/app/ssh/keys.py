@@ -1,63 +1,59 @@
-"""The platform's SSH private key: one Ed25519 key in a 0600 file, made at the first start (Phase 3 moves it into
-the vault)."""
+"""The platform's SSH key as a caller holds it: the executor seals it in platform_ssh_keys, and a caller asks the vault
+door for it at its first sign-in, then keeps it in memory for the life of the process. A door that does not answer is
+asked again at the next sign-in. Its public half is readable by the API role, for authorized_keys."""
 
-import os
-import stat
-from pathlib import Path
+import asyncio
 
 import asyncssh
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.vault.door import door
+from app.vault.models import PlatformSshKey
 
-KEY_COMMENT = "megooitadmin"
-
-
-class KeyFileError(RuntimeError):
-    """The key file is missing, not a file, or readable by others."""
-
-
-def key_path() -> Path:
-    return Path(get_settings().ssh_key_file)
+_held: asyncssh.SSHKey | None = None
+_asking: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
 
 
-def ensure_key(path: Path | None = None) -> bool:
-    """Creates the key once, readable by its owner only. Returns True when it made the key; an existing file is
-    checked and kept."""
-    path = path or key_path()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        _check_file(path)
-        return False
-    key = asyncssh.generate_private_key("ssh-ed25519", comment=KEY_COMMENT)
-    with os.fdopen(fd, "wb") as file:
-        file.write(key.export_private_key("openssh"))
-    return True
+class KeyNotReady(RuntimeError):
+    """No platform SSH key is stored yet: the executor makes it at its first start."""
 
 
-def _check_file(path: Path) -> None:
-    status = path.stat()
-    if not stat.S_ISREG(status.st_mode):
-        raise KeyFileError(f"{path} is not a file")
-    mode = stat.S_IMODE(status.st_mode)
-    if mode & 0o077:
-        raise KeyFileError(
-            f"The platform's SSH key {path} is readable by others (mode {mode:o}). Run chmod 600 on it."
-        )
+def hold(key: asyncssh.SSHKey) -> None:
+    """Keeps the key in memory: the executor holds the one it opened itself."""
+    global _held
+    _held = key
 
 
-def load_key(path: Path | None = None) -> asyncssh.SSHKey:
-    path = path or key_path()
-    if not path.exists():
-        raise KeyFileError(
-            f"The platform's SSH key {path} is missing. Restart the backend to make a new one, then put its public "
-            "key on every server."
-        )
-    _check_file(path)
-    return asyncssh.read_private_key(path)
+def forget() -> None:
+    global _held
+    _held = None
 
 
-def public_key(path: Path | None = None) -> str:
+def _lock() -> asyncio.Lock:
+    """The ask's lock, one per event loop: a lock that once waited stays bound to its loop."""
+    global _asking
+    loop = asyncio.get_running_loop()
+    if _asking is None or _asking[0] is not loop:
+        _asking = (loop, asyncio.Lock())
+    return _asking[1]
+
+
+async def client_key() -> asyncssh.SSHKey:
+    """The held key, else the one the vault door hands over, then held. Callers at once make one ask. Raises the
+    door's VaultError, and holds nothing then."""
+    if _held is not None:
+        return _held
+    async with _lock():
+        if _held is None:
+            private, _ = await door().ssh_key()
+            hold(asyncssh.import_private_key(private.reveal()))
+        return _held
+
+
+async def public_key(session: AsyncSession) -> str:
     """The public key as one authorized_keys line: "ssh-ed25519 AAAA… megooitadmin"."""
-    return load_key(path).export_public_key("openssh").decode().strip()
+    line = (await session.execute(select(PlatformSshKey.public_key))).scalar_one_or_none()
+    if line is None:
+        raise KeyNotReady("The platform's SSH key is not made yet: the executor makes it at its first start.")
+    return line

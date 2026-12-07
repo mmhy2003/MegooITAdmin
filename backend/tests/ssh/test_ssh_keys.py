@@ -1,48 +1,71 @@
-import os
-from pathlib import Path
+"""The platform's SSH key as a caller holds it: asked from the vault door once, then kept in memory; and its public
+half read from platform_ssh_keys."""
 
-import asyncssh
+import asyncio
+
 import pytest
+from conftest import owner_session
+from sqlalchemy import text
+from vault_door_helpers import KeyDoor
 
-from app.ssh.keys import KeyFileError, ensure_key, key_path, load_key, public_key
-
-
-@pytest.fixture
-def path(tmp_path: Path) -> Path:
-    return tmp_path / "ssh" / "id_ed25519"
-
-
-def test_the_first_call_creates_a_0600_key_and_the_second_keeps_it(path):
-    assert ensure_key(path) is True
-    first = path.read_bytes()
-    assert ensure_key(path) is False
-    assert path.read_bytes() == first
-    assert path.stat().st_mode & 0o777 == 0o600
-    assert path.parent.stat().st_mode & 0o777 == 0o700
+from app.core.db import SessionLocal
+from app.ssh import keys
+from app.vault.door import VaultUnavailable, use_door
 
 
-def test_a_key_readable_by_others_is_refused(path):
-    ensure_key(path)
-    path.chmod(0o640)
-    with pytest.raises(KeyFileError, match="readable by others"):
-        ensure_key(path)
-    with pytest.raises(KeyFileError, match="readable by others"):
-        load_key(path)
+async def test_client_key_asks_once_and_keeps_it(no_held_key, platform_ssh_key):
+    door = KeyDoor(platform_ssh_key)
+    use_door(door)
+
+    first = await keys.client_key()
+    second = await keys.client_key()
+
+    assert door.asks == 1
+    assert first is second
+    assert first.public_data == platform_ssh_key.key.public_data
 
 
-def test_a_missing_key_is_named_in_the_error(path):
-    with pytest.raises(KeyFileError) as error:
-        load_key(path)
-    assert str(path) in str(error.value)
+async def test_callers_at_once_make_one_ask(no_held_key, platform_ssh_key):
+    door = KeyDoor(platform_ssh_key)
+    use_door(door)
+
+    held = await asyncio.gather(*(keys.client_key() for _ in range(5)))
+
+    assert door.asks == 1
+    assert all(key is held[0] for key in held)
 
 
-def test_the_public_line_parses_back_to_the_same_key(path):
-    ensure_key(path)
-    line = public_key(path)
-    assert line.startswith("ssh-ed25519 ")
-    assert line.endswith(" megooitadmin")
-    assert asyncssh.import_public_key(line).public_data == load_key(path).public_data
+async def test_an_unanswered_door_is_tried_again_next_time(no_held_key, platform_ssh_key):
+    door = KeyDoor(platform_ssh_key, unanswered=1)
+    use_door(door)
+
+    with pytest.raises(VaultUnavailable):
+        await keys.client_key()
+    key = await keys.client_key()
+
+    assert door.asks == 2
+    assert key.public_data == platform_ssh_key.key.public_data
 
 
-def test_key_path_follows_the_setting():
-    assert key_path() == Path(os.environ["SSH_KEY_FILE"])
+async def test_a_held_key_needs_no_door(no_held_key, platform_ssh_key):
+    door = KeyDoor(platform_ssh_key, unanswered=1)
+    use_door(door)
+    keys.hold(platform_ssh_key.key)
+
+    assert await keys.client_key() is platform_ssh_key.key
+    assert door.asks == 0
+
+
+async def test_public_key_reads_the_stored_line(vault_door, platform_ssh_key):
+    async with SessionLocal() as session:
+        assert await keys.public_key(session) == platform_ssh_key.public_line
+
+
+async def test_no_stored_key_is_not_ready(vault_door):
+    async with owner_session() as session:
+        await session.execute(text("DELETE FROM platform_ssh_keys"))
+        await session.commit()
+
+    async with SessionLocal() as session:
+        with pytest.raises(keys.KeyNotReady):
+            await keys.public_key(session)

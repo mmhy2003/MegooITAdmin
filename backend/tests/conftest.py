@@ -9,6 +9,7 @@ VALKEY_URL.
 
 import os
 import tempfile
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -280,13 +281,13 @@ async def executor_door(executor, executor_sessions):
 
 
 @pytest.fixture
-async def vault_door(clean_vault, executor_sessions):
-    """This run's master key made and registered, and every caller's door() pointed at the vault door app in-process,
-    with the backend's token. Put back to the settings' door afterwards."""
+async def vault_door(clean_vault, executor_sessions, platform_ssh_key):
+    """This run's master key made and registered, this run's platform key stored, and every caller's door() pointed at
+    the vault door app in-process, with the backend's token. Put back to the settings' door afterwards."""
     from sqlalchemy import text
     from vault_door_helpers import caller_door, vault_app
 
-    from app.vault import keys
+    from app.vault import keys, platform_key
     from app.vault.crypto import ALGORITHM
     from app.vault.door import use_door
 
@@ -303,17 +304,86 @@ async def vault_door(clean_vault, executor_sessions):
             {"alg": ALGORITHM, "key": key.public_half()},
         )
         await session.commit()
+    # A test that emptied platform_ssh_keys (the 0023 migration's, the takeover's) leaves the session's key out of the
+    # vault: put it back, sealed to the same master key.
+    async with executor_sessions() as session:
+        if await platform_key.read_sealed(session) is None:
+            await platform_key.store(session, platform_ssh_key.openssh, platform_ssh_key.public_line, "created")
+            await session.commit()
     use_door(caller_door(vault_app(executor_sessions)))
     yield
     use_door(None)
 
 
+@dataclass(frozen=True)
+class TestPlatformKey:
+    __test__ = False  # not a test class, despite its name
+
+    key: object  # asyncssh.SSHKey
+    openssh: bytes
+    public_line: str
+
+
 @pytest.fixture(scope="session")
-def fake_server():
+def platform_ssh_key(database_at_head) -> TestPlatformKey:
+    """This run's platform SSH key, made through the executor's code and held in memory, as a caller holds it once the
+    vault door handed it over. The owner first empties the secrets, the master keys and the platform key."""
+    import asyncio
+
+    import asyncssh
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.ssh import keys as ssh_keys
+    from app.vault import keys, platform_key
+
+    async def make() -> tuple[bytes, str]:
+        owner = create_async_engine(os.environ["DATABASE_OWNER_URL"], poolclass=NullPool)
+        executor = create_async_engine(os.environ["DATABASE_EXECUTOR_URL"], poolclass=NullPool)
+        try:
+            async with AsyncSession(owner) as session:
+                for table in ("secrets", "vault_keys", "platform_ssh_keys"):
+                    await session.execute(text(f"DELETE FROM {table}"))
+                await session.commit()
+            sessions = async_sessionmaker(executor, expire_on_commit=False)
+            async with sessions() as session:
+                await keys.init_key(session)
+                await session.commit()
+            master_key = keys.load_key_file()
+            with tempfile.TemporaryDirectory() as folder:
+                await platform_key.ensure(sessions, master_key, Path(folder) / "no-key-file")
+            async with sessions() as session:
+                return await platform_key.open_key(session, master_key)
+        finally:
+            await owner.dispose()
+            await executor.dispose()
+
+    openssh, public_line = asyncio.run(make())
+    key = asyncssh.import_private_key(openssh)
+    ssh_keys.hold(key)
+    return TestPlatformKey(key=key, openssh=openssh, public_line=public_line)
+
+
+@pytest.fixture
+def no_held_key(platform_ssh_key):
+    """No key held in memory, so the next sign-in asks door(). The session's key is held again afterwards, and door()
+    built from the settings again."""
+    from app.ssh import keys
+    from app.vault.door import use_door
+
+    keys.forget()
+    yield
+    use_door(None)
+    keys.hold(platform_ssh_key.key)
+
+
+@pytest.fixture(scope="session")
+def fake_server(platform_ssh_key):
     """The fake sshd of the test set, prepared by megoo-setup.sh, with this run's platform key."""
     from fake_server import start
 
-    return start()
+    return start(platform_ssh_key.public_line)
 
 
 @pytest.fixture(scope="session")

@@ -20,6 +20,7 @@ Reason = Literal[
     "account_check_failed",
     "ssh_error",
     "rdp_error",
+    "vault_unavailable",
 ]
 CheckName = Literal[
     "host_key", "platform_key", "not_root", "not_in_docker_group", "in_log_groups", "sudo_checker", "sudo_limited"

@@ -20,7 +20,8 @@ HEX32 = r"^[0-9a-f]{32}$"
 REFUSALS = frozenset({"not_found", "not_allowed", "not_an_ssh_server", "host_key_not_pinned", "host_key_changed",
                       "too_many_sources"})
 LISTING_REASONS = frozenset({"not_found", "not_an_ssh_server", "host_key_not_pinned", "host_key_changed",
-                             "unreachable", "key_refused", "ssh_error", "timeout", "not_available", "failed"})
+                             "unreachable", "key_refused", "ssh_error", "timeout", "not_available", "failed",
+                             "vault_unavailable"})
 
 
 def viewer_channel(socket_id: str) -> str:

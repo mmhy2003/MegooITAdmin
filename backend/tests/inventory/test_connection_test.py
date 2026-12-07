@@ -1,6 +1,7 @@
 import pytest
 from auth_helpers import add_grant, events, make_group, make_server, pin_host_key, signed_in
 from sqlalchemy import select
+from vault_door_helpers import BACKEND_TOKEN
 
 from app.audit import Actor
 from app.auth.service import actor_of
@@ -9,6 +10,7 @@ from app.inventory.connection import _checks, _reason
 from app.inventory.models import Server
 from app.ssh.client import HostKeyChanged, Setup, account_of
 from app.ssh.hostkeys import fingerprint
+from app.vault.door import VaultDoor, use_door
 
 OWNER = "owner@example.com"
 ADMIN = "ada@example.com"
@@ -122,6 +124,21 @@ def test_an_unreadable_list_is_not_checked():
     (*_, last) = _checks(None, ROOM, Setup(1, None))
     assert last.status == N
     assert _reason(ROOM, Setup(1, None), bundled=1) == "account_check_failed"
+
+
+async def test_with_the_vault_door_down_the_test_answers_vault_unavailable(api, clock, fake_server, no_held_key):
+    server = await ssh_server(fake_server)
+    async with signed_in(api, clock, OWNER, "owner") as (_, client):
+        await pin_host_key(client, server.id)
+        use_door(VaultDoor("http://127.0.0.1:1", BACKEND_TOKEN))  # nothing listens there
+        sign_ins = fake_server.sign_ins()
+        response = await client.post(f"/api/servers/{server.id}/connection-test")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": False, "reason": "vault_unavailable", "checks": checks(*[N] * 7)}
+    assert fake_server.sign_ins() == sign_ins
+    (tested,) = await events("server.connection_tested")
+    assert (tested.result, tested.result_detail["reason"]) == ("failure", "vault_unavailable")
 
 
 async def test_409_before_a_key_is_pinned(api, clock, fake_server):

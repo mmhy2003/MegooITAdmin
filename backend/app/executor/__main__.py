@@ -8,6 +8,7 @@ import logging
 import sys
 from pathlib import Path
 
+import asyncssh
 import uvicorn
 
 from app.core.config import get_settings
@@ -16,6 +17,7 @@ from app.executor.auth import check_token_setting
 from app.executor.main import create_app, exec_address, vault_address
 from app.executor.vault_auth import check_vault_tokens
 from app.executor.vault_door import create_vault_app
+from app.ssh import keys as ssh_keys
 from app.vault import keys, platform_key
 from app.vault.cli import _MESSAGES
 from app.vault.crypto import VaultError
@@ -33,6 +35,10 @@ async def _start() -> None:
     outcome, fp = await platform_key.ensure(SessionLocal, key, Path(settings.ssh_key_file))
     log = logger.warning if outcome is platform_key.Outcome.CONFLICT else logger.info
     log("The platform SSH key %s: %s.", fp, outcome)
+    # The executor opens the key itself, and holds it for its own sign-ins: it never asks its own vault door.
+    async with SessionLocal() as session:
+        private, _ = await platform_key.open_key(session, key)
+    ssh_keys.hold(asyncssh.import_private_key(private))
     execution = uvicorn.Config(
         create_app(settings, private_half=key),
         host=exec_address(settings.database_url),

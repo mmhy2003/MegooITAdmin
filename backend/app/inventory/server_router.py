@@ -128,8 +128,8 @@ async def test_connection(server_id: UUID, request: Request, db: DbSession, user
 
 
 @router.get("/ssh/public-key")
-async def read_public_key(user: CurrentUser) -> PublicKeyOut:
-    return PublicKeyOut(public_key=keys.public_key())
+async def read_public_key(user: CurrentUser, db: DbSession) -> PublicKeyOut:
+    return PublicKeyOut(public_key=await keys.public_key(db))
 
 
 @router.get("/ssh/setup-script")

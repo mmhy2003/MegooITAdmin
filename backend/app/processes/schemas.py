@@ -97,7 +97,8 @@ class WorkloadActionOut(BaseModel):
 
 
 ListingStatus = Literal["ok", "not_available", "denied", "timeout", "failed", "worker_unavailable",
-                        "host_key_not_pinned", "host_key_changed", "unreachable", "key_refused", "ssh_error"]
+                        "host_key_not_pinned", "host_key_changed", "unreachable", "key_refused", "ssh_error",
+                        "vault_unavailable"]
 LISTING_STATUSES: tuple[str, ...] = get_args(ListingStatus)
 
 

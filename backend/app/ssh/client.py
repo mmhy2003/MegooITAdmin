@@ -15,8 +15,8 @@ from typing import Literal
 
 import asyncssh
 
-from app.ssh import hostkeys
-from app.ssh.keys import load_key
+from app.ssh import hostkeys, keys
+from app.vault.crypto import VaultError
 
 CONNECT_TIMEOUT = 10  # seconds: TCP and key exchange
 LOGIN_TIMEOUT = 10  # seconds: sign-in
@@ -95,6 +95,12 @@ class SftpUnavailable(SshFailure):
     reason = "sftp_unavailable"
 
 
+class KeyUnavailable(SshFailure):
+    """The vault door did not hand over the platform's key: nothing was connected."""
+
+    reason = "vault_unavailable"
+
+
 class HostKeyChanged(SshFailure):
     reason = "host_key_changed"
 
@@ -139,7 +145,11 @@ async def connect(
     """Signs in as `username` with the platform's key, only if the server presents the `pinned` host key. With
     `keepalive`, a keepalive goes every that many seconds, and KEEPALIVE_COUNT unanswered ones close the connection."""
     pinned_key = hostkeys.parse(pinned)
-    client_key = load_key()  # before the try: a missing key file is a 500, not "unreachable"
+    # Before the try: a key the vault door does not hand over is vault_unavailable, not "unreachable".
+    try:
+        client_key = await keys.client_key()
+    except VaultError:
+        raise KeyUnavailable() from None
     client = _PinnedClient()
     try:
         conn = await asyncssh.connect(

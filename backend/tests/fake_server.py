@@ -16,8 +16,6 @@ from dataclasses import dataclass
 import pytest
 from conftest import RUN_TESTS
 
-from app.ssh import keys
-
 SETUP = "/usr/local/lib/megoo-setup.sh"
 CTL = "/usr/local/sbin/megoo-ctl"
 # Where the stubs (docker, systemctl, journalctl, apt-get and dnf) log each call, one line per call: the name, then each
@@ -35,6 +33,7 @@ class FakeServer:
     host: str
     port: int
     container: str
+    public_line: str  # this run's platform key, as one authorized_keys line
 
     def exec(self, *args: str, input: str | None = None, user: str | None = None) -> subprocess.CompletedProcess[str]:
         """Runs a command in the container, as root unless a user is given."""
@@ -50,7 +49,7 @@ class FakeServer:
     def authorize(self, addresses: str | None = None) -> None:
         """Prepares the accounts with this run's platform key, accepted from these addresses (default: loopback and the
         private ranges)."""
-        result = self.exec("authorize-key", *([addresses] if addresses else []), input=keys.public_key() + "\n")
+        result = self.exec("authorize-key", *([addresses] if addresses else []), input=self.public_line + "\n")
         assert result.returncode == 0, result.stdout + result.stderr
 
     def setup(self, *args: str) -> subprocess.CompletedProcess[str]:
@@ -175,8 +174,9 @@ class FakeServer:
         return (logs.stdout + logs.stderr).count("Accepted publickey")
 
 
-def start() -> FakeServer:
-    """Finds the fake server of this run's test set and prepares its accounts with this run's platform key."""
+def start(public_line: str) -> FakeServer:
+    """Finds the fake server of this run's test set and prepares its accounts with this run's platform key, given as
+    its authorized_keys line."""
     port = os.environ.get("SSH_PORT")
     project = os.environ.get("MEGOO_SERVICES_PROJECT")
     for name, value in (("SSH_PORT", port), ("MEGOO_SERVICES_PROJECT", project)):
@@ -201,7 +201,6 @@ def start() -> FakeServer:
         pytest.fail(
             f"The fake server of {project} is not running ({found.stderr.strip()}). Run the suite as: {RUN_TESTS}"
         )
-    server = FakeServer(host="127.0.0.1", port=int(port), container=container)
-    keys.ensure_key()
+    server = FakeServer(host="127.0.0.1", port=int(port), container=container, public_line=public_line)
     server.authorize()
     return server

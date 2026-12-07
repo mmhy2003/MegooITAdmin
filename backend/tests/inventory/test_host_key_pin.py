@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.core.db import SessionLocal
 from app.desktop.certs import certificate_info
 from app.inventory.models import Server
-from app.ssh import hostkeys, keys
+from app.ssh import hostkeys
 
 OWNER = "owner@example.com"
 ADMIN = "ada@example.com"
@@ -233,11 +233,11 @@ async def test_an_ssh_server_has_no_certificate(api, clock, fake_server):
     assert (pinned["host_key_type"], pinned["certificate"]) == ("ssh-ed25519", None)
 
 
-async def test_any_signed_in_person_reads_the_public_key(api, clock):
+async def test_any_signed_in_person_reads_the_public_key(api, clock, platform_ssh_key):
     signed_out = await api.get("/api/ssh/public-key")
     async with signed_in(api, clock, OPERATOR) as (_, client):
         response = await client.get("/api/ssh/public-key")
 
     assert signed_out.status_code == 401
     assert response.status_code == 200, response.text
-    assert response.json() == {"public_key": keys.public_key()}
+    assert response.json() == {"public_key": platform_ssh_key.public_line}

@@ -275,6 +275,7 @@ async def open_connection(
 _SIGN_IN_CHECKS: dict[str, tuple[CheckStatus, CheckStatus]] = {
     "unreachable": ("not_run", "not_run"),
     "ssh_error": ("not_run", "not_run"),
+    "vault_unavailable": ("not_run", "not_run"),  # no key, so nothing was connected
     "host_key_changed": ("failed", "not_run"),
     "key_refused": ("passed", "failed"),
 }
