@@ -1,5 +1,5 @@
 """A server's desktop accounts, between the routes and the table: up to MAX_ACCOUNTS user names, each with a domain
-and a password sealed under the desktop key. Each change is an event of the server that names the account and never
+and a vault-held password, which only the executor opens. Each change is an event of the server that names the account and never
 holds its password: a new password shows only that it changed."""
 
 from collections.abc import Iterable
@@ -14,11 +14,12 @@ from app.audit import Event, Target, changes, record
 from app.auth.models import User
 from app.auth.service import actor_of, auth_event
 from app.core.db import flush_refusing
-from app.desktop.crypto import seal
 from app.desktop.models import DesktopAccount
 from app.desktop.schemas import DesktopAccountIn, DesktopAccountOut, DesktopAccountPatch
 from app.inventory import actions
 from app.inventory.models import Server
+from app.vault import keys
+from app.vault.sealing import seal_value
 
 MAX_ACCOUNTS = 8
 
@@ -70,6 +71,14 @@ def _check_username(server: Server, username: str | None) -> None:
         raise HTTPException(422, "username_required")
 
 
+async def _seal(db: AsyncSession, account_id: UUID, password: str) -> bytes:
+    """The password sealed to the vault for this account. No master key registered: 503 vault_not_ready."""
+    try:
+        return await seal_value(db, "desktop-password", account_id, password.encode())
+    except keys.NoMasterKey:
+        raise HTTPException(503, "vault_not_ready") from None
+
+
 async def locked_server(db: AsyncSession, server_id: UUID) -> Server:
     """The server, locked until the commit, so two requests cannot both add the eighth account."""
     server = await db.scalar(select(Server).where(Server.id == server_id).with_for_update())
@@ -117,7 +126,7 @@ async def add_account(
         server_id=server.id,
         username=body.username,
         domain=body.domain,
-        password=seal(body.password.get_secret_value(), account_id),
+        password=await _seal(db, account_id, body.password.get_secret_value()),
     )
     db.add(account)
     await flush_refusing(db, REFUSALS)
@@ -144,7 +153,7 @@ async def change_account(
 
     account.username, account.domain = after["username"], after["domain"]
     if body.password is not None:
-        account.password = seal(body.password.get_secret_value(), account.id)
+        account.password = await _seal(db, account.id, body.password.get_secret_value())
     account.updated_at = func.now()
     await flush_refusing(db, REFUSALS)
     await db.refresh(account)

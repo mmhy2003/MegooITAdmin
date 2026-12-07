@@ -1,0 +1,80 @@
+"""Old blobs, under a key derived from AUTH_SECRET_KEY, open only through app.vault.legacy: a desktop password as
+app/desktop/crypto.py sealed it before the vault held it."""
+
+import os
+from uuid import uuid4
+
+import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from app.core.config import get_settings
+from app.notify.crypto import notification_key
+from app.remote.recording_crypto import master_key
+from app.vault.legacy import LegacyUndecryptable, legacy_key, open_desktop_password
+
+
+@pytest.fixture
+def clear_settings():
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def desktop_key() -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"megooitadmin desktop passwords").derive(
+        legacy_key()
+    )
+
+
+def old_blob(password: str, account_id) -> bytes:
+    """A desktop password as the platform sealed it before the vault held it."""
+    nonce = os.urandom(12)
+    return nonce + AESGCM(desktop_key()).encrypt(nonce, password.encode(), b"desktop-account:" + account_id.bytes)
+
+
+def test_the_legacy_key_is_auth_secret_key():
+    assert legacy_key() == bytes.fromhex(get_settings().auth_secret_key)
+
+
+def test_an_old_password_opens():
+    account_id = uuid4()
+    blob = old_blob("Correct horse 1!", account_id)
+    assert b"Correct horse" not in blob
+    assert open_desktop_password(blob, account_id) == "Correct horse 1!"
+
+
+def test_a_blob_moved_to_another_account_does_not_open():
+    blob = old_blob("secret", uuid4())
+    with pytest.raises(LegacyUndecryptable):
+        open_desktop_password(blob, uuid4())
+
+
+def test_the_desktop_key_is_its_own():
+    key = desktop_key()
+    assert len(key) == 32
+    assert key != legacy_key()
+    assert key != notification_key()
+    assert key != master_key()
+
+
+def test_a_truncated_or_altered_blob_does_not_open():
+    account_id = uuid4()
+    blob = old_blob("secret", account_id)
+    with pytest.raises(LegacyUndecryptable):
+        open_desktop_password(blob[:12], account_id)
+    with pytest.raises(LegacyUndecryptable):
+        open_desktop_password(blob[:-1], account_id)
+    flipped = blob[:-1] + bytes([blob[-1] ^ 0x01])
+    with pytest.raises(LegacyUndecryptable):
+        open_desktop_password(flipped, account_id)
+
+
+def test_a_changed_auth_secret_key_makes_old_passwords_unreadable(monkeypatch, clear_settings):
+    account_id = uuid4()
+    blob = old_blob("secret", account_id)
+    monkeypatch.setenv("AUTH_SECRET_KEY", "ff" * 32)
+    get_settings.cache_clear()
+    with pytest.raises(LegacyUndecryptable):
+        open_desktop_password(blob, account_id)

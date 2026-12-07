@@ -17,7 +17,8 @@ Backend to browser:
     {"type":"accepted"}: the open is allowed and the backend connects.
     {"type":"failed","detail"}: the desktop did not open: unreachable, sign_in_refused, host_key_changed (an RDP
         server presented another certificate: the server is flagged), undecryptable (the account's password cannot
-        be read), guacd_unavailable or desktop_error.
+        be read), vault_unavailable (the vault door did not hand over the password), guacd_unavailable or
+        desktop_error.
     {"type":"opened","session_id","protocol","idle_seconds","clipboard","drive"}: the remote screen is up and its row
         recorded; instructions flow from now, those guacd sent before it first.
     Binary frames: guacd's instructions the person may get (app.desktop.filter.GuacdFilter), each sent before the next
@@ -101,7 +102,6 @@ from app.desktop import guac
 from app.desktop.access import first_desktop_refusal
 from app.desktop.accounts import account_count, label_of
 from app.desktop.certs import CertificateUnavailable, fetch_certificate
-from app.desktop.crypto import PasswordUndecryptable, unseal
 from app.desktop.drive import SessionDrive
 from app.desktop.filter import (
     CLIPBOARD_MAX,
@@ -144,6 +144,8 @@ from app.remote.terminal import (
     idle_seconds,
 )
 from app.ssh import hostkeys
+from app.vault.crypto import VaultError
+from app.vault.door import door, reason_of
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -323,13 +325,15 @@ def _new_drive(admitted: _Admitted) -> SessionDrive | None:
 
 
 async def _connect(asked: OpenIn, admitted: _Admitted, drive: SessionDrive | None) -> GuacdConnection:
-    """guacd's connection to the desktop, signed in with the account's password, with the drive folder when there is
-    one."""
+    """guacd's connection to the desktop, signed in with the account's password, which the vault door hands over just
+    before the handshake, with the drive folder when there is one."""
     account = admitted.account
     try:
-        password = unseal(account.password, account.id)
-    except PasswordUndecryptable:
-        raise _Failed("undecryptable") from None
+        password = (await door().desktop_password(account.id)).reveal().decode()
+    except VaultError as error:
+        # An account removed since the admission is a password that cannot be read either.
+        reason = reason_of(error)
+        raise _Failed("undecryptable" if reason == "not_found" else reason) from None
     size = ScreenSize(asked.width, asked.height, asked.dpi)
     params = connection_params(
         protocol=admitted.protocol,
