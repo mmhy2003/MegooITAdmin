@@ -1,41 +1,24 @@
-from pathlib import Path
-
 import pytest
+from conftest import owner_call
 
-from app.ssh.cli import main
-
-
-@pytest.fixture
-def path(tmp_path: Path, monkeypatch) -> Path:
-    path = tmp_path / "k" / "id_ed25519"
-    monkeypatch.setattr("app.ssh.cli.key_path", lambda: path)
-    return path
+from app.ssh import cli
 
 
-def test_ensure_key_makes_the_key_once(path, capsys):
-    assert main(["ensure-key"]) == 0
-    assert "Created the platform's SSH key in" in capsys.readouterr().out
-    assert main(["ensure-key"]) == 0
-    assert "The platform's SSH key is in" in capsys.readouterr().out
+async def test_public_key_prints_the_stored_line(vault_door, platform_ssh_key, capsys):
+    assert await cli.public_key() == 0
+    assert capsys.readouterr().out == platform_ssh_key.public_line + "\n"
 
 
-def test_public_key_prints_one_ed25519_line(path, capsys):
-    main(["ensure-key"])
-    capsys.readouterr()
-    assert main(["public-key"]) == 0
-    lines = capsys.readouterr().out.splitlines()
-    assert len(lines) == 1
-    assert lines[0].startswith("ssh-ed25519 ")
+async def test_public_key_without_a_stored_key_says_the_executor_makes_it(vault_door, capsys):
+    # The vault_door fixture puts the session's key row back for the next test.
+    await owner_call("DELETE FROM platform_ssh_keys")
+    assert await cli.public_key() == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "The platform's SSH key is not made yet: the executor makes it at its first start.\n"
 
 
-def test_ensure_key_refuses_a_key_readable_by_others(path, capsys):
-    path.parent.mkdir()
-    path.write_text("not a key")
-    path.chmod(0o644)
-    assert main(["ensure-key"]) == 1
-    assert "readable by others" in capsys.readouterr().err
-
-
-def test_public_key_without_a_key_names_it_missing(path, capsys):
-    assert main(["public-key"]) == 1
-    assert "is missing" in capsys.readouterr().err
+def test_ensure_key_is_gone(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["ensure-key"])
+    assert "invalid choice: 'ensure-key'" in capsys.readouterr().err

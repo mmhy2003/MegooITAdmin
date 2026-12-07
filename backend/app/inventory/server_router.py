@@ -6,7 +6,7 @@ signed-in person the platform's public SSH key, and GET /api/ssh/setup-script th
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.access.deps import CurrentAccess, require_grant, require_group_admin, require_group_visible
 from app.access.permissions import Permission
@@ -129,7 +129,10 @@ async def test_connection(server_id: UUID, request: Request, db: DbSession, user
 
 @router.get("/ssh/public-key")
 async def read_public_key(user: CurrentUser, db: DbSession) -> PublicKeyOut:
-    return PublicKeyOut(public_key=await keys.public_key(db))
+    try:
+        return PublicKeyOut(public_key=await keys.public_key(db))
+    except keys.KeyNotReady:
+        raise HTTPException(503, "vault_not_ready") from None
 
 
 @router.get("/ssh/setup-script")

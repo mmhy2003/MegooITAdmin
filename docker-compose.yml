@@ -72,8 +72,6 @@ services:
       VAULT_TOKEN: ${VAULT_TOKEN_BACKEND:?VAULT_TOKEN_BACKEND is not set. Run make up or see .env.example}
       VAULT_DOOR_URL: http://vault-door:8101
     volumes:
-      # The platform's SSH private key. Back it up: a lost key means a new one on every server.
-      - ssh_key:/var/lib/megooitadmin/ssh
       # The shared drive of desktop sessions, one folder per session, deleted when it ends. guacd mounts it too.
       - desktop_drive:/var/lib/megooitadmin/drive
     networks: [edge, core, servers, desktop, vault]
@@ -99,9 +97,6 @@ services:
       # The collector's own token for the executor's vault door.
       VAULT_TOKEN: ${VAULT_TOKEN_COLLECTOR:?VAULT_TOKEN_COLLECTOR is not set. Run make up or see .env.example}
       VAULT_DOOR_URL: http://vault-door:8101
-    volumes:
-      # The platform's SSH key, read-only: the backend makes it.
-      - ssh_key:/var/lib/megooitadmin/ssh:ro
     networks: [core, servers, vault]
     depends_on:
       # A healthy backend has run the migrations and set this role's password.
@@ -130,9 +125,6 @@ services:
       # The logs worker's own token for the executor's vault door.
       VAULT_TOKEN: ${VAULT_TOKEN_LOGS:?VAULT_TOKEN_LOGS is not set. Run make up or see .env.example}
       VAULT_DOOR_URL: http://vault-door:8101
-    volumes:
-      # The platform's SSH key, read-only: the backend makes it.
-      - ssh_key:/var/lib/megooitadmin/ssh:ro
     networks: [core, servers, vault]
     depends_on:
       # A healthy backend has run the migrations and set this role's password.
@@ -171,7 +163,7 @@ services:
     volumes:
       # The vault's master key, made at the first start. Back it up: a lost key loses every stored secret.
       - vault_key:/var/lib/megooitadmin/vault
-      # The old key file, writable: the takeover reads it once into the vault, then deletes it.
+      # The old key file, read once by the takeover, then deleted. Writable for the delete.
       - ssh_key:/var/lib/megooitadmin/ssh
     networks:
       exec: {}

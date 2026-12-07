@@ -199,17 +199,21 @@ def test_vault_door_resolves_to_the_executors_address_on_vault():
         assert result.stdout.strip() == address, service
 
 
-def test_the_backend_and_the_executor_mount_the_ssh_key_volume_and_the_collector_and_the_logs_worker_read_it():
-    # The executor's takeover deletes the old key file once the vault holds it.
+def test_only_the_executor_mounts_the_ssh_key_volume_writable():
+    # The executor's takeover reads the old key file once into the vault, then deletes it.
     services = _model()["services"]
-    for name, read_only in (("backend", False), ("collector", True), ("logs", True), ("executor", False)):
-        volumes = [v for v in services[name]["volumes"] if v["source"] == "ssh_key"]
-        assert [(v["type"], v["source"], v["target"]) for v in volumes] == [("volume", "ssh_key", "/var/lib/megooitadmin/ssh")], name
-        assert volumes[0].get("read_only", False) is read_only, name
-    mounting = {"backend", "collector", "logs", "executor"}
-    others = {name for name, service in services.items() if name not in mounting and any(v["source"] == "ssh_key" for v in service.get("volumes", []))}
+    volumes = [v for v in services["executor"]["volumes"] if v["source"] == "ssh_key"]
+    assert [(v["type"], v["source"], v["target"]) for v in volumes] == [("volume", "ssh_key", "/var/lib/megooitadmin/ssh")]
+    assert volumes[0].get("read_only", False) is False
+    others = {name for name, service in services.items() if name != "executor" and any(v["source"] == "ssh_key" for v in service.get("volumes", []))}
     assert others == set()
     assert "ssh_key" in _model()["volumes"]
+
+
+def test_the_old_key_folder_is_empty():
+    result = _compose("exec", "-T", "executor", "ls", "-A", "/var/lib/megooitadmin/ssh")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
 
 
 def test_the_backend_and_guacd_share_the_desktop_drive_volume_and_no_other_service_mounts_it():

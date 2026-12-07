@@ -6,6 +6,8 @@ import os
 import re
 import subprocess
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import asyncpg
@@ -164,10 +166,39 @@ VAULT_TOKENS = {
 }
 
 
-def test_the_image_runs_the_executor_which_makes_its_master_key_and_answers_health():
-    name = f"{_env('MEGOO_SERVICES_PROJECT')}-executor-probe"
+@pytest.fixture(scope="module")
+def vault_key_volume():
+    """One master key for every executor this module starts: a second start without the first one's file would find a
+    registered key and refuse. Removed at the end."""
+    name = f"{_env('MEGOO_SERVICES_PROJECT')}-vault-key"
+    subprocess.run(["docker", "volume", "create", name], capture_output=True, timeout=60, check=True)
+    yield name
+    subprocess.run(["docker", "volume", "rm", "-f", name], capture_output=True, timeout=60)
+
+
+def _executor_args(volume: str) -> list[str]:
+    """docker run's arguments for the executor on the image set's network, before the image."""
     url = _url("megooitadmin_executor:megooitadminexecutor")
     tokens = [arg for variable, value in VAULT_TOKENS.items() for arg in ("-e", f"{variable}={value}")]
+    return [
+        "--network", _env("BACKEND_NETWORK"),
+        # The alias the vault door's address is found from, as on the stack's vault network.
+        "--network-alias", "vault-door", "-e", f"DATABASE_URL={url}", *tokens,
+        "-v", f"{volume}:/var/lib/megooitadmin/vault", "--entrypoint", "python",
+    ]
+
+
+def _executor_name() -> str:
+    return f"{_env('MEGOO_SERVICES_PROJECT')}-executor-probe"
+
+
+Probe = Callable[..., subprocess.CompletedProcess[str]]
+
+
+@contextmanager
+def _running_executor(volume: str) -> Iterator[tuple[Probe, Callable[[], str]]]:
+    """Starts the executor, waits until it answers health and yields (probe, logs). Removed afterwards."""
+    name = _executor_name()
 
     def probe(*command: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["docker", "exec", name, *command], capture_output=True, text=True, timeout=30)
@@ -179,10 +210,8 @@ def test_the_image_runs_the_executor_which_makes_its_master_key_and_answers_heal
     try:
         subprocess.run(
             [
-                "docker", "run", "-d", "--name", name, "--network", _env("BACKEND_NETWORK"),
-                # The alias the vault door's address is found from, as on the stack's vault network.
-                "--network-alias", "vault-door", "-e", f"DATABASE_URL={url}", *tokens,
-                "--entrypoint", "python", _env("BACKEND_IMAGE"), "-m", "app.executor",
+                "docker", "run", "-d", "--name", name, *_executor_args(volume),
+                _env("BACKEND_IMAGE"), "-m", "app.executor",
             ],
             capture_output=True, text=True, timeout=60, check=True,
         )
@@ -191,6 +220,14 @@ def test_the_image_runs_the_executor_which_makes_its_master_key_and_answers_heal
             if time.monotonic() > deadline:
                 pytest.fail(f"The executor never answered health:\n{logs()}")
             time.sleep(1)
+        yield probe, logs
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+
+
+def test_the_image_runs_the_executor_which_makes_its_master_key_and_answers_health(vault_key_volume):
+    with _running_executor(vault_key_volume) as (probe, logs):
+        name = _executor_name()
         assert probe("stat", "-c", "%a", "/var/lib/megooitadmin/vault/master.key").stdout.strip() == "600"
         output = logs()
         assert ":8100 (Press CTRL+C to quit)" in output, output
@@ -206,8 +243,6 @@ def test_the_image_runs_the_executor_which_makes_its_master_key_and_answers_heal
             capture_output=True, text=True, timeout=30, check=True,
         ).stdout.split()
         assert state[0] == "false" and state[1] != "137", (state, logs())
-    finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
 
 
 def test_the_executor_refuses_to_start_without_vault_tokens():
@@ -230,6 +265,9 @@ def _container() -> str:
             "docker", "ps", "-q",
             "--filter", f"label=com.docker.compose.project={project}",
             "--filter", "label=com.docker.compose.service=backend",
+            # The image carries the two labels above, so a container docker run starts from it has them too; only
+            # Compose's own containers are numbered.
+            "--filter", "label=com.docker.compose.container-number",
         ],
         capture_output=True, text=True, timeout=30, check=True,
     ).stdout.strip()
@@ -254,14 +292,18 @@ def test_the_log_of_a_fresh_install_holds_a_setup_code():
     assert re.search(r"Setup code: [A-Z2-7]{4}(-[A-Z2-7]{4}){3}", logs.stdout + logs.stderr), logs.stdout + logs.stderr
 
 
-def test_the_backend_made_its_ssh_key_with_mode_0600():
-    assert _exec("stat", "-c", "%a", "/var/lib/megooitadmin/ssh/id_ed25519") == "600"
-    assert _exec("stat", "-c", "%a", "/var/lib/megooitadmin/ssh") == "700"
+def test_the_backend_starts_without_a_key_file():
+    assert _exec("ls", "-A", "/var/lib/megooitadmin/ssh") == ""
+    logs = subprocess.run(["docker", "logs", _container()], capture_output=True, text=True, timeout=30, check=True)
+    assert "Checking the platform's SSH key" not in logs.stdout + logs.stderr
 
 
-def test_public_key_prints_an_ed25519_line():
-    line = _exec("python", "-m", "app.ssh.cli", "public-key")
+def test_public_key_prints_the_executors_key_after_its_start(vault_key_volume):
+    with _running_executor(vault_key_volume):
+        line = _exec("python", "-m", "app.ssh.cli", "public-key")
     assert re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+ megooitadmin", line), line
+    rows = asyncio.run(_fetch("SELECT public_key FROM platform_ssh_keys"))
+    assert [row["public_key"] for row in rows] == [line]
 
 
 def test_the_image_holds_the_setup_script():
@@ -269,19 +311,18 @@ def test_the_image_holds_the_setup_script():
     assert _exec("python", "-c", code) == "2 #!/bin/sh"
 
 
-def test_it_refuses_to_start_with_a_key_readable_by_others(tmp_path):
+def test_the_executor_refuses_a_key_file_readable_by_others(tmp_path, vault_key_volume):
     key = tmp_path / "id_ed25519"
     key.write_text("not a key")
     key.chmod(0o644)
-    result = _run_once(
-        {
-            "DATABASE_URL": _url("megooitadmin_api:megooitadminapi"),
-            "DATABASE_OWNER_URL": _url("megooitadmin:megooitadmin"),
-            "AUTH_SECRET_KEY": TEST_KEY,
-        },
-        "-v", f"{key}:/var/lib/megooitadmin/ssh/id_ed25519:ro",
+    result = subprocess.run(
+        [
+            "docker", "run", "--rm", *_executor_args(vault_key_volume),
+            "-v", f"{key}:/var/lib/megooitadmin/ssh/id_ed25519:ro", _env("BACKEND_IMAGE"), "-m", "app.executor",
+        ],
+        capture_output=True, text=True, timeout=180,
     )
     output = result.stdout + result.stderr
-    assert result.returncode != 0, output
+    assert result.returncode == 1, output
     assert "readable by others" in output
     assert "Uvicorn running" not in output
