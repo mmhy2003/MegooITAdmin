@@ -178,10 +178,19 @@ async def clean_auth(empty_audit_log):
     # The owner deletes every account (their sessions, recovery codes, grants and invites cascade), every server
     # (its tags cascade) before the server groups that hold them, and the setup code. Secrets go first: a group that
     # still holds one cannot be deleted (their values, grants and usage cascade). The agent tables go before users:
-    # a person's conversations, and the tool calls and messages in them, do not cascade.
+    # a person's conversations, the tool calls and messages in them, and the approvals, executions and allowlist
+    # entries, do not cascade.
     async with owner_session() as session:
         await session.execute(text("DELETE FROM auth_setup"))
-        for table in ("agent_messages", "tool_calls", "agent_sessions", "agent_profiles"):
+        for table in (
+            "executions",
+            "approvals",
+            "command_allowlist",
+            "agent_messages",
+            "tool_calls",
+            "agent_sessions",
+            "agent_profiles",
+        ):
             await session.execute(text(f"DELETE FROM {table}"))
         await session.execute(text("DELETE FROM users"))
         await session.execute(text("DELETE FROM secrets"))

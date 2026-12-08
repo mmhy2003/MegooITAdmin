@@ -3,6 +3,7 @@
 import app.access.models  # noqa: F401
 import app.agents.models  # noqa: F401
 import app.alerts.models  # noqa: F401
+import app.approvals.models  # noqa: F401
 import app.audit.models  # noqa: F401
 import app.auth.models  # noqa: F401
 import app.checks.models  # noqa: F401

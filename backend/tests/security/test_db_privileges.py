@@ -77,7 +77,38 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "agent_messages": frozenset({"SELECT", "INSERT"}),
     # The gateway writes tool calls; the API only shows them.
     "tool_calls": frozenset({"SELECT"}),
+    # A person decides an approval in place, or edits its command into a new one that replaces it. The API shows the
+    # executions and never makes one.
+    "approvals": frozenset({"SELECT", "INSERT"}),
+    "executions": frozenset({"SELECT"}),
+    # An allowlist entry is added and removed by a person, and kept as the record.
+    "command_allowlist": frozenset({"SELECT", "INSERT"}),
 }
+# An approval's decision is set in place, never what it asks to run.
+DECISION_COLUMNS = (
+    "state",
+    "approver_id",
+    "approved_at",
+    "second_approver_id",
+    "second_approved_at",
+    "second_factor_at",
+    "rejected_by_id",
+    "reason",
+    "decided_at",
+    "expires_at",
+)
+# An execution's result is recorded in place, never what it ran.
+RESULT_COLUMNS = (
+    "finished_at",
+    "exit_status",
+    "timed_out",
+    "error",
+    "output",
+    "output_bytes",
+    "truncated",
+    "duration_ms",
+    "shell",
+)
 # The sender claims an event FOR UPDATE and sets its dispatched_at, and changes nothing else of it.
 # A secret's fields are changed in place, never its id or group. A value is replaced in place (an upsert on its
 # secret_id), and the API never selects the encrypted columns.
@@ -93,6 +124,9 @@ API_COLUMN_GRANTS = (
     | {("platform_ssh_keys", column, "SELECT") for column in ("id", "public_key", "origin", "created_at")}
     # A conversation is renamed and ended in place, nothing else of it.
     | {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at")}
+    | {("approvals", column, "UPDATE") for column in DECISION_COLUMNS}
+    # An allowlist entry is removed in place, nothing else of it.
+    | {("command_allowlist", column, "UPDATE") for column in ("removed_at", "removed_by_id")}
 )
 COLLECTOR_ROLE = "megooitadmin_collector"
 # The collector writes samples, its state table, the check results and the containers it finds, and flags a changed host key with its audit event.
@@ -128,8 +162,8 @@ LOGS_COLUMN_GRANTS = {
     ("servers", column, "UPDATE") for column in ("host_key_changed_at", "host_key_offered", "host_key_offered_at")
 }
 # The executor is the only role that selects the encrypted columns. It logs each use, registers the master key's
-# public half with its audit event, reads the server it runs a command on and flags a changed host key, and reads
-# nothing else.
+# public half with its audit event, reads the server it runs a command on and flags a changed host key, reads the
+# approval or allowlist entry its execution names and records the execution, and reads nothing else.
 EXECUTOR_GRANTS: dict[str, frozenset[str]] = {
     "servers": frozenset({"SELECT"}),
     "secrets": frozenset({"SELECT"}),
@@ -142,6 +176,9 @@ EXECUTOR_GRANTS: dict[str, frozenset[str]] = {
     # It makes or takes over the platform's SSH key, and deletes it again when a takeover's proof fails (MITA-44).
     "platform_ssh_keys": frozenset({"SELECT", "INSERT", "DELETE"}),
     "vault_openings": frozenset({"INSERT"}),
+    "approvals": frozenset({"SELECT"}),
+    "executions": frozenset({"SELECT", "INSERT"}),
+    "command_allowlist": frozenset({"SELECT"}),
 }
 # Behind the vault door it reads each sealed blob by its row's ID, and nothing else of those rows.
 EXECUTOR_COLUMN_GRANTS = (
@@ -151,6 +188,7 @@ EXECUTOR_COLUMN_GRANTS = (
     | {("notification_email", column, "SELECT") for column in ("id", "password")}
     | {("remote_sessions", column, "SELECT") for column in ("id", "recording_key")}
     | {("users", column, "SELECT") for column in ("id", "totp_secret", "totp_pending_secret")}
+    | {("executions", column, "UPDATE") for column in RESULT_COLUMNS}
 )
 # The agent worker reads its profile, renames and ends its conversation, and writes the transcript. It writes no tool
 # call and no approval.
@@ -164,6 +202,9 @@ AGENT_COLUMN_GRANTS = {("agent_sessions", column, "UPDATE") for column in ("titl
 GATEWAY_GRANTS: dict[str, frozenset[str]] = {
     "agent_sessions": frozenset({"SELECT"}),
     "tool_calls": frozenset({"SELECT", "INSERT"}),
+    # It asks for an approval of each command a tool call would run, and checks the allowlist; it decides none.
+    "approvals": frozenset({"SELECT", "INSERT"}),
+    "command_allowlist": frozenset({"SELECT"}),
 }
 # A tool call's outcome is set in place, never its tool, arguments or risk class.
 GATEWAY_COLUMN_GRANTS = {("tool_calls", column, "UPDATE") for column in ("state", "detail", "finished_at")}

@@ -907,7 +907,15 @@ def test_0023_goes_down_and_up_again():
     assert _vault_door_objects() == [(True, True, True)]
 
 
-AGENT_TABLES = ("agent_profiles", "agent_sessions", "tool_calls", "agent_messages")
+AGENT_TABLES = (
+    "agent_profiles",
+    "agent_sessions",
+    "tool_calls",
+    "agent_messages",
+    "command_allowlist",
+    "approvals",
+    "executions",
+)
 
 
 def _agent_objects() -> list:
@@ -921,7 +929,7 @@ def _agent_objects() -> list:
 def test_0024_goes_down_and_up_again():
     command.downgrade(_config(), "0023")
     try:
-        assert _agent_objects() == [(None,) * 4 + (False, False)]
+        assert _agent_objects() == [(None,) * len(AGENT_TABLES) + (False, False)]
     finally:
         upgrade_to_head()
     assert _agent_objects() == [(*AGENT_TABLES, True, True)]
