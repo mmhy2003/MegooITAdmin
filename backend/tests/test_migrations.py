@@ -935,8 +935,19 @@ def test_0024_goes_down_and_up_again():
     assert _agent_objects() == [(*AGENT_TABLES, True, True)]
 
 
-GATE_FUNCTIONS = ("approval_request_hash", "approvals_check_state", "executions_check_approval")
-GATE_TRIGGERS = ("approvals_state_check", "executions_approval_check")
+GATE_FUNCTIONS = (
+    "approval_request_hash",
+    "approvals_check_state",
+    "executions_check_approval",
+    "executions_refuse_change",
+    "command_allowlist_refuse_change",
+)
+GATE_TRIGGERS = (
+    "approvals_state_check",
+    "executions_approval_check",
+    "executions_immutable_check",
+    "command_allowlist_immutable_check",
+)
 
 
 def _gate_objects() -> list:

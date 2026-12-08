@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from approvals_helpers import (
     CHECK_VIOLATION,
+    INSUFFICIENT_PRIVILEGE,
     UNIQUE_VIOLATION,
     approve,
     as_role,
@@ -26,7 +27,7 @@ from conftest import owner_session
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
-from app.core.db_roles import API_ROLE, EXECUTOR_ROLE
+from app.core.db_roles import AGENT_ROLE, API_ROLE, EXECUTOR_ROLE, GATEWAY_ROLE
 
 pytestmark = pytest.mark.usefixtures("clean_auth")
 
@@ -442,3 +443,162 @@ async def test_an_execution_on_a_live_matching_allowlist_entry_is_let_in(world: 
     execution = await insert_execution(server_id=world.server, command=RUN, allowlist_id=entry)
 
     assert await execution_exists(execution) is True
+
+
+async def executed(world: World) -> UUID:
+    """An execution on an approved approval of the first server, made by the executor's role."""
+    return await insert_execution(server_id=world.server, command=RUN, approval_id=await approved(world))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "command = 'echo other'",
+        "approval_id = :other_approval",
+        "allowlist_id = :entry",
+        "secret_names = '{DB_PASS}'",
+        "server_name = 'web-02'",
+        "started_at = now() - interval '1 hour'",
+    ],
+    ids=["command", "approval_id", "allowlist_id", "secret_names", "server_name", "started_at"],
+)
+async def test_an_executions_basis_and_command_cannot_change(world: World, change: str):
+    execution = await executed(world)
+
+    params = {"id": execution}
+    if ":other_approval" in change:
+        params["other_approval"] = await approved(world, command="uptime")
+    if ":entry" in change:
+        params["entry"] = await make_allowlist_entry(world.server, RUN, world.admin)
+    await refused("executions_immutable_check", f"UPDATE executions SET {change} WHERE id = :id", params)
+
+
+async def test_the_executor_records_an_executions_result(world: World):
+    execution = await executed(world)
+
+    await as_role(
+        "UPDATE executions SET finished_at = now(), exit_status = 0, timed_out = false, output = 'ok',"
+        " output_bytes = 2, truncated = false, duration_ms = 5, shell = 'bash' WHERE id = :id",
+        {"id": execution},
+        EXECUTOR_ROLE,
+    )
+
+    assert await as_role("SELECT output FROM executions WHERE id = :id", {"id": execution}) == "ok"
+
+
+async def test_a_result_without_finished_at_is_refused(world: World):
+    execution = await executed(world)
+
+    await refused(
+        "executions_result_check",
+        "UPDATE executions SET exit_status = 0, output = 'ok' WHERE id = :id",
+        {"id": execution},
+        EXECUTOR_ROLE,
+    )
+
+
+async def test_a_removed_server_leaves_its_execution(world: World):
+    execution = await executed(world)
+
+    await as_role("DELETE FROM servers WHERE id = :id", {"id": world.server})
+
+    assert await as_role("SELECT server_id IS NULL FROM executions WHERE id = :id", {"id": execution}) is True
+    assert await as_role("SELECT command FROM executions WHERE id = :id", {"id": execution}) == RUN
+
+
+async def test_an_allowlist_entrys_command_cannot_change(world: World):
+    entry = await make_allowlist_entry(world.server, RUN, world.admin)
+
+    await refused(
+        "command_allowlist_immutable_check",
+        "UPDATE command_allowlist SET command = 'echo other' WHERE id = :id",
+        {"id": entry},
+    )
+
+
+async def test_a_removed_allowlist_entry_cannot_be_restored(world: World):
+    entry = await make_allowlist_entry(world.server, RUN, world.admin)
+    await as_role(
+        "UPDATE command_allowlist SET removed_at = now(), removed_by_id = :by WHERE id = :id",
+        {"id": entry, "by": world.admin},
+        API_ROLE,
+    )
+
+    await refused(
+        "command_allowlist_immutable_check",
+        "UPDATE command_allowlist SET removed_at = NULL, removed_by_id = NULL WHERE id = :id",
+        {"id": entry},
+        API_ROLE,
+    )
+
+
+async def denied(sql: str, params: dict, role: str) -> None:
+    """Asserts that the role lacks the privilege for the statement. Nothing is committed."""
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {role}"))
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(text(sql), params)
+        assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+        await session.rollback()
+
+
+INSERT_APPROVAL = (
+    "INSERT INTO approvals (id, tool_call_id, server_id, server_name, command, risk_class, request_hash, expires_at)"
+    " VALUES (gen_random_uuid(), :tool_call, :server, 'probe', :command, 'change', '\\x'::bytea,"
+    " now() + interval '15 minutes')"
+)
+
+
+@pytest.mark.parametrize("role", [API_ROLE, AGENT_ROLE, GATEWAY_ROLE], ids=["api", "worker", "gateway"])
+async def test_only_the_executor_role_inserts_an_execution(world: World, role: str):
+    approval = await approved(world)
+
+    await denied(
+        "INSERT INTO executions (id, approval_id, server_id, server_name, command)"
+        " VALUES (gen_random_uuid(), :approval, :server, 'probe', :command)",
+        {"approval": approval, "server": world.server, "command": RUN},
+        role,
+    )
+
+
+@pytest.mark.parametrize("role", [GATEWAY_ROLE, EXECUTOR_ROLE], ids=["gateway", "executor"])
+async def test_the_gateway_and_executor_roles_cannot_decide_an_approval(world: World, role: str):
+    approval = await make_approval(world.tool_call, world.server, RUN)
+
+    await denied("UPDATE approvals SET state = 'approved' WHERE id = :id", {"id": approval}, role)
+
+
+async def test_the_worker_role_cannot_insert_a_tool_call_or_an_approval(world: World):
+    session_id = await as_role("SELECT session_id FROM tool_calls WHERE id = :id", {"id": world.tool_call})
+
+    await denied(
+        "INSERT INTO tool_calls (id, session_id, tool, arguments, risk_class, state)"
+        " VALUES (gen_random_uuid(), :session, 'run_command', '{}', 'change', 'pending')",
+        {"session": session_id},
+        AGENT_ROLE,
+    )
+    await denied(INSERT_APPROVAL, {"tool_call": world.tool_call, "server": world.server, "command": RUN}, AGENT_ROLE)
+
+
+async def test_the_gateway_role_cannot_read_agent_messages(world: World):
+    await denied("SELECT * FROM agent_messages", {}, GATEWAY_ROLE)
+
+
+async def test_the_executor_role_cannot_insert_an_approval_or_an_allowlist_entry(world: World):
+    await denied(
+        INSERT_APPROVAL, {"tool_call": world.tool_call, "server": world.server, "command": RUN}, EXECUTOR_ROLE
+    )
+    await denied(
+        "INSERT INTO command_allowlist (id, server_id, server_name, command, created_by_id)"
+        " VALUES (gen_random_uuid(), :server, 'probe', :command, :by)",
+        {"server": world.server, "command": RUN, "by": world.admin},
+        EXECUTOR_ROLE,
+    )
+
+
+@pytest.mark.parametrize("table", ["approvals", "executions", "command_allowlist"])
+@pytest.mark.parametrize(
+    "role", [API_ROLE, AGENT_ROLE, GATEWAY_ROLE, EXECUTOR_ROLE], ids=["api", "worker", "gateway", "executor"]
+)
+async def test_no_role_can_delete_approvals_executions_or_allowlist_entries(role: str, table: str):
+    await denied(f"DELETE FROM {table}", {}, role)

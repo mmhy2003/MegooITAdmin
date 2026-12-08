@@ -125,8 +125,62 @@ def upgrade() -> None:
         " FOR EACH ROW EXECUTE FUNCTION executions_check_approval()"
     )
 
+    # An execution keeps what it ran and on what basis; only its result is written later. The SET NULL of a removed
+    # server only nulls server_id, so it passes.
+    op.execute(
+        """
+        CREATE FUNCTION executions_refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF (NEW.id, NEW.approval_id, NEW.allowlist_id, NEW.server_name, NEW.command, NEW.secret_names,
+                NEW.started_at)
+               IS DISTINCT FROM (OLD.id, OLD.approval_id, OLD.allowlist_id, OLD.server_name, OLD.command,
+               OLD.secret_names, OLD.started_at)
+               OR (NEW.server_id IS DISTINCT FROM OLD.server_id AND NEW.server_id IS NOT NULL) THEN
+                RAISE EXCEPTION
+                    'new row for relation "executions" violates check constraint "executions_immutable_check"'
+                    USING ERRCODE = 'check_violation', CONSTRAINT = 'executions_immutable_check', TABLE = 'executions',
+                          DETAIL = 'Only an execution''s result changes.';
+            END IF;
+            RETURN NEW;
+        END $$
+        """
+    )
+    op.execute(
+        "CREATE TRIGGER executions_immutable_check BEFORE UPDATE ON executions"
+        " FOR EACH ROW EXECUTE FUNCTION executions_refuse_change()"
+    )
+
+    # An allowlist entry keeps its command and server; it is only ever removed, once, and never restored.
+    op.execute(
+        """
+        CREATE FUNCTION command_allowlist_refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF (NEW.id, NEW.server_name, NEW.command, NEW.created_by_id, NEW.created_at)
+               IS DISTINCT FROM (OLD.id, OLD.server_name, OLD.command, OLD.created_by_id, OLD.created_at)
+               OR (NEW.server_id IS DISTINCT FROM OLD.server_id AND NEW.server_id IS NOT NULL)
+               OR (OLD.removed_at IS NOT NULL AND (NEW.removed_at, NEW.removed_by_id)
+                   IS DISTINCT FROM (OLD.removed_at, OLD.removed_by_id)) THEN
+                RAISE EXCEPTION
+                    'new row for relation "command_allowlist" violates check constraint '
+                    '"command_allowlist_immutable_check"'
+                    USING ERRCODE = 'check_violation', CONSTRAINT = 'command_allowlist_immutable_check',
+                          TABLE = 'command_allowlist', DETAIL = 'An allowlist entry is only ever removed, once.';
+            END IF;
+            RETURN NEW;
+        END $$
+        """
+    )
+    op.execute(
+        "CREATE TRIGGER command_allowlist_immutable_check BEFORE UPDATE ON command_allowlist"
+        " FOR EACH ROW EXECUTE FUNCTION command_allowlist_refuse_change()"
+    )
+
 
 def downgrade() -> None:
+    op.execute("DROP TRIGGER command_allowlist_immutable_check ON command_allowlist")
+    op.execute("DROP FUNCTION command_allowlist_refuse_change()")
+    op.execute("DROP TRIGGER executions_immutable_check ON executions")
+    op.execute("DROP FUNCTION executions_refuse_change()")
     op.execute("DROP TRIGGER executions_approval_check ON executions")
     op.execute("DROP FUNCTION executions_check_approval()")
     op.execute("DROP TRIGGER approvals_state_check ON approvals")
