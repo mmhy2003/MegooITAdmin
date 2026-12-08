@@ -54,6 +54,40 @@ def test_wrappers_are_looked_through(command, argv):
     assert part.raw == command
 
 
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        "sudo --user root",
+        "sudo --user=root",
+        "sudo --group adm --host h --prompt p --chdir /tmp",
+        "sudo --role r --type t --other-user u --close-from 3",
+        "sudo -U u -T 10 -r r -t t -D /tmp -R /",
+        "timeout --signal KILL 5",
+        "timeout --kill-after 3 --signal=KILL 5",
+        "nice --adjustment 5",
+        "ionice --class 2 --classdata 7",
+        "env --unset A --chdir /tmp -C /tmp",
+        "stdbuf --input 0 --output L --error 0",
+    ],
+)
+def test_long_wrapper_options_take_their_values(wrapper):
+    (part,) = parse(f"{wrapper} rm -rf /etc").parts
+
+    assert part.argv == ("rm", "-rf", "/etc")
+
+
+@pytest.mark.parametrize(
+    "command", ["env -S 'rm -rf /etc'", "env -S'rm -rf /etc'", "env --split-string='rm -rf /etc'"]
+)
+def test_env_split_string_is_parsed_as_nested_code(command):
+    parsed = parse(command)
+
+    assert parsed.opaque == ("shell_code",)
+    assert parsed.parts[-1] == Part(
+        argv=("rm", "-rf", "/etc"), program="rm", raw="rm -rf /etc", redirects=(), nested=True
+    )
+
+
 def test_env_alone_keeps_the_program_env():
     (part,) = parse("env").parts
     (with_options,) = parse("env -i A=1").parts
@@ -92,6 +126,10 @@ def test_redirects_record_their_targets(command, argv, redirects):
     [
         ("echo $(id)", "substitution"),
         ("echo `id`", "backticks"),
+        ("curl x | tee >(sh)", "substitution"),
+        ("diff <(ls a) <(ls b)", "substitution"),
+        ("bash < x.sh", "script_path"),
+        ("sudo python3 < x.py", "script_path"),
         ("source x", "source"),
         (". x", "source"),
         ("bash -c 'ls'", "shell_code"),

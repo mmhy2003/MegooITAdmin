@@ -55,16 +55,21 @@ _HEREDOCS = {"<<", "<<<"}
 # Words of the shell's grammar that come before a command; the command after them is what runs.
 _KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "{", "}"}
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-# The options of a wrapper that take a value in the next word.
+# The options of a wrapper that take a value in the next word. Written `--option=value`, they are one word.
 _VALUE_OPTIONS = {
-    "sudo": {"-u", "-g", "-C", "-h", "-p"},
-    "nice": {"-n"},
-    "ionice": {"-c", "-n"},
-    "timeout": {"-s", "-k"},
-    "env": {"-u"},
-    "stdbuf": {"-i", "-o", "-e"},
+    "sudo": {"-u", "-g", "-C", "-h", "-p", "-U", "-T", "-r", "-t", "-D", "-R", "--user", "--group", "--host",
+             "--prompt", "--chdir", "--role", "--type", "--other-user", "--close-from", "--command-timeout",
+             "--chroot"},
+    "nice": {"-n", "--adjustment"},
+    "ionice": {"-c", "-n", "--class", "--classdata"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "env": {"-u", "-C", "--unset", "--chdir"},
+    "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
     "exec": {"-a"},
 }
+# `env -S STRING` splits STRING into the command to run.
+_ENV_SPLIT = ("-S", "--split-string")
+_PROCESS_SUBSTITUTION = re.compile(r"[<>]\(")
 _SHELL_VALUE_OPTIONS = {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}
 _INTERPRETER = re.compile(r"(python|perl|ruby|node|php)[0-9.]*")
 _CODE_FLAG_LETTERS = set("ceEr")
@@ -96,7 +101,7 @@ def _parse(text: str, known: Callable[[str], bool], depth: int) -> Parsed:
         return Parsed(parts=(), opaque=("unsplittable",))
 
     reasons = _Reasons()
-    if "$(" in text:
+    if "$(" in text or _PROCESS_SUBSTITUTION.search(text):
         reasons.add("substitution")
     if "`" in text:
         reasons.add("backticks")
@@ -188,6 +193,7 @@ def _read_part(tokens: list[tuple[bool, str]], after_pipe: bool, known: Callable
                parts: list[Part], reasons: _Reasons) -> None:
     words: list[str] = []
     redirects: list[str] = []
+    reads_file = False
     index = 0
     while index < len(tokens):
         is_operator, token = tokens[index]
@@ -205,14 +211,19 @@ def _read_part(tokens: list[tuple[bool, str]], after_pipe: bool, known: Callable
             redirects.append(target)
         elif token == ">&" and target and not (target.isdigit() or target == "-"):
             redirects.append(target)  # `>&file` writes to the file like `&>file`
+        elif token == "<" and target:
+            reads_file = True
         elif token in _HEREDOCS:
             reasons.add("heredoc")
         index += 1
 
-    argv = _unwrap(words)
+    argv, codes = _unwrap(words)
     program = os.path.basename(argv[0]) if argv else ""
     raw = " ".join(token for _, token in tokens)
     parts.append(Part(argv=argv, program=program, raw=raw, redirects=tuple(redirects), nested=depth > 0))
+    for code in codes:
+        reasons.add("shell_code")
+        _nested(code, known, depth, parts, reasons)
     if not argv:
         return
 
@@ -225,16 +236,18 @@ def _read_part(tokens: list[tuple[bool, str]], after_pipe: bool, known: Callable
     elif program in ("source", "."):
         reasons.add("source")
     elif program in SHELLS:
-        _read_shell(argv, known, depth, parts, reasons)
+        _read_shell(argv, reads_file, known, depth, parts, reasons)
     elif is_interpreter:
-        _read_interpreter(argv, reasons)
+        _read_interpreter(argv, reads_file, reasons)
     elif program.endswith(".sh") or ("/" in argv[0] and not (known(program) or program in WRAPPERS)):
         reasons.add("script_path")
 
 
-def _unwrap(words: list[str]) -> tuple[str, ...]:
-    """The words of the command that runs, with shell keywords, leading NAME=value and wrappers removed. A wrapper
-    with nothing left to run is the program itself (`env` alone prints the environment)."""
+def _unwrap(words: list[str]) -> tuple[tuple[str, ...], list[str]]:
+    """The words of the command that runs, with shell keywords, leading NAME=value and wrappers removed, and the
+    code a wrapper runs from a string (`env -S`). A wrapper with nothing left to run is the program itself (`env`
+    alone prints the environment)."""
+    codes: list[str] = []
     argv = words
     while argv:
         head = argv[0]
@@ -244,14 +257,14 @@ def _unwrap(words: list[str]) -> tuple[str, ...]:
         name = os.path.basename(head)
         if name not in WRAPPERS:
             break
-        rest = _after_options(name, argv[1:])
+        rest = _after_options(name, argv[1:], codes)
         if not rest:
             break
         argv = rest
-    return tuple(argv)
+    return tuple(argv), codes
 
 
-def _after_options(wrapper: str, args: list[str]) -> list[str]:
+def _after_options(wrapper: str, args: list[str], codes: list[str]) -> list[str]:
     takes_value = _VALUE_OPTIONS.get(wrapper, set())
     index = 0
     while index < len(args):
@@ -260,6 +273,12 @@ def _after_options(wrapper: str, args: list[str]) -> list[str]:
             index += 1
             break
         if wrapper == "env" and _ASSIGNMENT.match(arg):
+            index += 1
+        elif wrapper == "env" and arg in _ENV_SPLIT:
+            codes.extend(args[index + 1:index + 2])
+            index += 2
+        elif wrapper == "env" and arg.startswith(("-S", "--split-string=")):
+            codes.append(arg.removeprefix("--split-string=") if arg.startswith("--") else arg[2:])
             index += 1
         elif arg.startswith("-") and len(arg) > 1:
             index += 2 if arg in takes_value else 1
@@ -271,8 +290,8 @@ def _after_options(wrapper: str, args: list[str]) -> list[str]:
     return rest
 
 
-def _read_shell(argv: tuple[str, ...], known: Callable[[str], bool], depth: int, parts: list[Part],
-                reasons: _Reasons) -> None:
+def _read_shell(argv: tuple[str, ...], reads_file: bool, known: Callable[[str], bool], depth: int,
+                parts: list[Part], reasons: _Reasons) -> None:
     has_code = False
     index = 1
     while index < len(argv):
@@ -293,11 +312,11 @@ def _read_shell(argv: tuple[str, ...], known: Callable[[str], bool], depth: int,
         reasons.add("shell_code")
         if operands:
             _nested(operands[0], known, depth, parts, reasons)
-    elif operands:
-        reasons.add("script_path")
+    elif operands or reads_file:
+        reasons.add("script_path")  # a file of code, named or read from `<`
 
 
-def _read_interpreter(argv: tuple[str, ...], reasons: _Reasons) -> None:
+def _read_interpreter(argv: tuple[str, ...], reads_file: bool, reasons: _Reasons) -> None:
     for arg in argv[1:]:
         if arg in _CODE_LONG_FLAGS or (re.fullmatch(r"-[A-Za-z]+", arg) and _CODE_FLAG_LETTERS & set(arg[1:])):
             reasons.add("interpreter_code")
@@ -305,6 +324,8 @@ def _read_interpreter(argv: tuple[str, ...], reasons: _Reasons) -> None:
         if not arg.startswith("-"):
             reasons.add("script_path")
             return
+    if reads_file:
+        reasons.add("script_path")
 
 
 def _nested(code: str, known: Callable[[str], bool], depth: int, parts: list[Part], reasons: _Reasons) -> None:
