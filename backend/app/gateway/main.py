@@ -26,7 +26,7 @@ from starlette.types import Message, Receive, Scope, Send
 from app.audit import record, source_of
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
-from app.gateway import audit, tokens
+from app.gateway import audit, dispatch, tokens
 from app.gateway.classifier import DecisionModel
 from app.gateway.identity import INVALID_TOKEN, Refused, identify
 from app.gateway.tools import TOOLS
@@ -112,10 +112,6 @@ class McpDoor:
         await self.manager.handle_request(scope, replay, send)
 
 
-def _error(reason: str) -> CallToolResult:
-    return CallToolResult(content=[TextContent(type="text", text=json.dumps({"error": reason}))], is_error=True)
-
-
 async def list_tools(ctx: ServerRequestContext[Any], params: PaginatedRequestParams | None) -> ListToolsResult:
     return ListToolsResult(
         tools=[
@@ -125,8 +121,18 @@ async def list_tools(ctx: ServerRequestContext[Any], params: PaginatedRequestPar
     )
 
 
-async def call_tool(ctx: ServerRequestContext[Any], params: CallToolRequestParams) -> CallToolResult:
-    return _error("unknown_tool")
+def call_tool(sessions: async_sessionmaker[AsyncSession]):
+    """The tools/call handler: one dispatch per call, as the caller the door found. The answer is one JSON text, an
+    MCP tool error when the tool refused."""
+
+    async def handle(ctx: ServerRequestContext[Any], params: CallToolRequestParams) -> CallToolResult:
+        request = ctx.request
+        answer = await dispatch.call(
+            sessions, request.state.identity, params.name, params.arguments, source_of(request), TOOLS
+        )
+        return CallToolResult(content=[TextContent(type="text", text=json.dumps(answer.body))], is_error=not answer.ok)
+
+    return handle
 
 
 def create_app(
@@ -139,7 +145,7 @@ def create_app(
     key = tokens.check_key_setting(settings)
     sessions = sessions or SessionLocal
 
-    server = Server("megooitadmin-gateway", on_list_tools=list_tools, on_call_tool=call_tool)
+    server = Server("megooitadmin-gateway", on_list_tools=list_tools, on_call_tool=call_tool(sessions))
     manager = StreamableHTTPSessionManager(
         app=server,
         stateless=True,

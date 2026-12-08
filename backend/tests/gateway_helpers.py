@@ -1,19 +1,26 @@
-"""Shared helpers of the gateway's tests: a throwaway session key, people and agent sessions, the gateway served on a
-free port, and the MCP SDK's own client speaking to it with a session token."""
+"""Shared helpers of the gateway's tests: a throwaway session key, people and agent sessions, a small inventory, the
+gateway served on a free port, and the MCP SDK's own client speaking to it with a session token."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 import httpx2
 import uvicorn
 from approvals_helpers import as_role
-from auth_helpers import make_user
+from auth_helpers import add_grant, make_group, make_server, make_user
+from conftest import owner_session
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from sqlalchemy import func
 
 from app.core.config import Settings, get_settings
+from app.gateway import tokens
+from app.inventory.models import Server, ServerStatus
 
 TEST_KEY = "gateway-test-key-0123456789-abcdefghijk"  # a throwaway, 40 characters
 
@@ -66,3 +73,56 @@ async def mcp_client(url: str, token: str) -> AsyncIterator[ClientSession]:
     ):
         await session.initialize()
         yield session
+
+
+async def call(session: ClientSession, name: str, arguments: dict[str, Any] | None = None) -> tuple[bool, Any]:
+    """Calls a tool and returns its error flag and its one JSON text, decoded."""
+    result = await session.call_tool(name, arguments)
+    [content] = result.content
+    return bool(result.is_error), json.loads(content.text)
+
+
+@dataclass(frozen=True)
+class Inventory:
+    """Two groups with one server each, and three people with an open agent session each: an Owner, an Admin of
+    staging only and an Operator of staging only. The tokens are signed with TEST_KEY."""
+
+    staging: Server
+    production: Server
+    owner: UUID
+    admin: UUID
+    operator: UUID
+    owner_token: str
+    admin_token: str
+    operator_token: str
+    admin_session: UUID
+
+
+async def make_inventory() -> Inventory:
+    staging_group = await make_group("staging")
+    production_group = await make_group("production")
+    staging = await make_server(staging_group.id, "web-1", address="10.20.30.41", role="web", tags=("nginx", "eu"))
+    production = await make_server(production_group.id, "db-1", address="10.20.30.42", os="windows", tags=("pg", "eu"))
+    async with owner_session() as session:
+        session.add(ServerStatus(server_id=staging.id, state="reachable", last_sample_at=func.now()))
+        session.add(ServerStatus(server_id=production.id, state="unreachable", reason="no_samples"))
+        await session.commit()
+    owner = await make_person("owner@example.com", platform_role="owner")
+    admin = await make_person("admin@example.com")
+    operator = await make_person("operator@example.com")
+    await add_grant(admin, staging_group.id, "admin")
+    await add_grant(operator, staging_group.id, "operator")
+    owner_agent, admin_agent, operator_agent = [
+        await make_agent_session(person) for person in (owner, admin, operator)
+    ]
+    return Inventory(
+        staging=staging,
+        production=production,
+        owner=owner,
+        admin=admin,
+        operator=operator,
+        owner_token=tokens.make(TEST_KEY, owner_agent),
+        admin_token=tokens.make(TEST_KEY, admin_agent),
+        operator_token=tokens.make(TEST_KEY, operator_agent),
+        admin_session=admin_agent,
+    )

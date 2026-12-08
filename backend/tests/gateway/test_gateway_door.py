@@ -126,13 +126,13 @@ async def test_a_body_past_the_limit_gives_413_and_no_event(gateway):
     assert await events("gateway.access_denied") == []
 
 
-async def test_a_good_token_initializes_and_lists_no_tool_yet(gateway):
+async def test_a_good_token_initializes_and_lists_the_tools(gateway):
     token = tokens.make(TEST_KEY, await make_agent_session(await make_person("ana@example.com")))
 
     async with running(gateway) as url, mcp_client(url, token) as session:
         listed = await session.list_tools()
 
-    assert listed.tools == []
+    assert sorted(tool.name for tool in listed.tools) == ["get_server", "list_servers"]
     assert await events("gateway.access_denied") == []
 
 
