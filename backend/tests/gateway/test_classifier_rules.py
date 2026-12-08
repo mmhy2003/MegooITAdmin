@@ -57,6 +57,21 @@ async def test_a_forbidden_command_is_blocked_wherever_it_hides(command, rule, s
     assert await outcome(shape.format(command)) == (FORBIDDEN, rule)
 
 
+@pytest.mark.parametrize(("command", "rule"), FORBIDDEN_COMMANDS)
+@pytest.mark.parametrize("shape", ['echo "$({})"', "echo $({})", "echo `{}`", 'echo "`{}`"', "cat <({})"])
+async def test_a_forbidden_command_is_blocked_inside_a_substitution(command, rule, shape):
+    assert await outcome(shape.format(command)) == (FORBIDDEN, rule)
+
+
+@pytest.mark.parametrize("command", ['echo "$(rm -rf /)', "echo 'x `rm -rf /`", "echo \"x `rm -rf /`'"])
+async def test_removing_the_root_is_blocked_even_when_the_command_cannot_be_split(command):
+    assert await outcome(command) == (FORBIDDEN, "rm_root")
+
+
+async def test_a_destructive_command_inside_a_substitution_sets_the_floor():
+    assert await outcome("echo $(reboot)") == (DESTRUCTIVE, "power")
+
+
 @pytest.mark.parametrize("shape", ["{}", "bash -c '{}'", "sudo {}", "ls; {}"])
 async def test_a_fork_bomb_is_blocked(shape):
     assert await outcome(shape.format(":(){ :|:& };:")) == (FORBIDDEN, "fork_bomb")
@@ -73,7 +88,7 @@ async def test_dd_to_dev_null_is_not_forbidden():
 
 ENVIRONMENT_PRINTS = ["env", "env -0", "env FOO=1", "printenv", "printenv -0", "set", "export", "export -p",
                       "declare -p", "declare -x", "typeset -p", "cat /proc/1/environ", "strings /proc/self/environ",
-                      "ps auxe", "ps e"]
+                      "ps auxe", "ps e", "ps -o pid ae", "ps axe -o pid"]
 
 
 @pytest.mark.parametrize("command", ENVIRONMENT_PRINTS)
@@ -98,7 +113,9 @@ async def test_reading_the_environment_without_a_secret_is_a_read(command):
     assert await outcome(command) == (READ, "read_list")
 
 
-@pytest.mark.parametrize("command", ["printenv PATH", "ps aux", "export FOO=1", "declare -x FOO=1", "set -e"])
+@pytest.mark.parametrize("command", ["printenv PATH", "ps aux", "export FOO=1", "declare -x FOO=1", "set -e",
+                                     "ps -o pid,user", "ps -C sshd", "ps -p 1 -o comm=", "ps -u nobody",
+                                     "ps --user nobody", "ps -eo pid,user", "ps aux --sort=-mem"])
 async def test_naming_one_variable_or_setting_one_is_not_printing_the_environment(command):
     risk_class, _ = await outcome(command, ("DB_PASS",))
 
@@ -130,6 +147,8 @@ async def test_naming_one_variable_or_setting_one_is_not_printing_the_environmen
         ("nft flush ruleset", DESTRUCTIVE, "firewall"),
         ("ufw disable", DESTRUCTIVE, "firewall"),
         ("firewall-cmd --reload", DESTRUCTIVE, "firewall"),
+        ("nft -f list", DESTRUCTIVE, "firewall"),
+        ("nft --file list", DESTRUCTIVE, "firewall"),
         ("systemctl stop postgresql", DESTRUCTIVE, "database_unit_stop"),
         ("systemctl disable mysql.service", DESTRUCTIVE, "database_unit_stop"),
         ("systemctl mask redis-server", DESTRUCTIVE, "database_unit_stop"),

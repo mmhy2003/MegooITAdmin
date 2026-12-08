@@ -196,3 +196,20 @@ def test_a_reason_found_twice_appears_once():
     parsed = parse("echo $(id) $(whoami); bash -c 'ls'; sh -c 'df'")
 
     assert parsed.opaque == ("substitution", "shell_code")
+
+
+@pytest.mark.parametrize(
+    "command",
+    ['echo "$(rm -rf /)"', "echo $(rm -rf /)", "echo `rm -rf /`", 'echo "`rm -rf /`"', "diff <(rm -rf /) x",
+     "echo $(ls $(rm -rf /))"],
+)
+def test_the_code_of_a_substitution_is_parsed_as_nested_parts(command):
+    nested = [part.argv for part in parse(command).parts if part.nested]
+
+    assert ("rm", "-rf", "/") in nested
+
+
+def test_a_substitution_in_single_quotes_is_not_parsed():
+    parsed = parse("echo '$(rm -rf /)'")
+
+    assert [part.argv for part in parsed.parts] == [("echo", "$(rm -rf /)")]

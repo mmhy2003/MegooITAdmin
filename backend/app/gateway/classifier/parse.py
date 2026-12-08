@@ -108,7 +108,63 @@ def _parse(text: str, known: Callable[[str], bool], depth: int) -> Parsed:
     parts: list[Part] = []
     for words, after_pipe in _split(tokens):
         _read_part(words, after_pipe, known, depth, parts, reasons)
+    for code in _substitutions(text):
+        _nested(code, known, depth, parts, reasons)
     return Parsed(parts=tuple(parts), opaque=tuple(reasons.found))
+
+
+def _substitutions(text: str) -> list[str]:
+    """The code of each `$(…)`, `<(…)`, `>(…)` and backtick substitution outside single quotes, the outermost
+    only: a shell runs it even inside double quotes. Code inside it is found again when it is parsed."""
+    found: list[str] = []
+    quote = ""
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote == "'":
+            quote = "" if char == "'" else quote
+        elif char == "'" and not quote:
+            quote = char
+        elif char == '"':
+            quote = "" if quote else char
+        elif char in "$<>" and text.startswith("(", index + 1):
+            end = _closing(text, index + 2)
+            found.append(text[index + 2:end])
+            index = end
+        elif char == "`":
+            end = text.find("`", index + 1)
+            end = len(text) if end < 0 else end
+            found.append(text[index + 1:end])
+            index = end
+        index += 1
+    return found
+
+
+def _closing(text: str, start: int) -> int:
+    """The index of the `)` that closes a bracket opened right before `start`, or the end of the text."""
+    depth = 1
+    quote = ""
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char == "\\" and quote != "'":
+            index += 2
+            continue
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+    return len(text)
 
 
 def _mark(text: str) -> str | None:

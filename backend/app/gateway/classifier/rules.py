@@ -106,7 +106,32 @@ def _print_environment(part: Part) -> bool:
     if any("/proc/" in arg and arg.endswith("/environ") for arg in args):
         return True
     if program == "ps":
-        return any(not arg.startswith("-") and "e" in arg for arg in args)
+        return _ps_shows_environment(args)
+    return False
+
+
+# The options of `ps` that take a value in the next word: Unix ones, alone or ending a group (`-eo pid`), and BSD
+# ones ending an option word (`ax o user`).
+_PS_UNIX_VALUES = set("oOpCuUgGtqs")
+_PS_LONG_VALUES = {"--format", "--sort", "--pid", "--ppid", "--user", "--User", "--group", "--Group", "--tty",
+                   "--sid", "--cols", "--columns", "--rows", "--lines", "--width", "--quick-pid"}
+_PS_BSD_VALUES = set("oOpUtqk")
+
+
+def _ps_shows_environment(args: tuple[str, ...]) -> bool:
+    """Whether a BSD option word holds `e` (`ps e`, `ps auxe`), which adds each process's environment."""
+    value_next = False
+    for arg in args:
+        if value_next:
+            value_next = False
+        elif arg.startswith("--"):
+            value_next = arg in _PS_LONG_VALUES
+        elif arg.startswith("-"):
+            value_next = _SHORT_FLAGS.fullmatch(arg) is not None and arg[-1] in _PS_UNIX_VALUES
+        elif "e" in arg:
+            return True
+        else:
+            value_next = arg[-1] in _PS_BSD_VALUES
     return False
 
 
@@ -124,6 +149,7 @@ _SYSTEMCTL_VALUES = frozenset({"-H", "--host", "-M", "--machine", "-t", "--type"
                                "--lines", "-o", "--output", "-s", "--signal", "--state", "--root", "--kill-whom"})
 _CONTAINER_VALUES = frozenset({"-H", "--host", "-c", "--context", "--config", "-l", "--log-level", "-f", "--file",
                                "-p", "--project-name", "--env-file", "--profile", "--project-directory"})
+_NFT_VALUES = frozenset({"-f", "--file", "-I", "--includepath"})
 _IPTABLES_COMMANDS = {"A", "C", "D", "I", "R", "L", "S", "F", "Z", "N", "X", "P", "E"}
 _IPTABLES_LONG = {"--append": "A", "--check": "C", "--delete": "D", "--insert": "I", "--replace": "R",
                   "--list": "L", "--list-rules": "S", "--flush": "F", "--zero": "Z", "--new-chain": "N",
@@ -172,8 +198,10 @@ def _firewall_read(part: Part) -> bool:
     program, args = part.program, part.argv[1:]
     if program in ("iptables", "ip6tables"):
         return _iptables_read(part.argv)
-    if program in ("nft", "ufw"):
-        return _words(args)[:1] == (["list"] if program == "nft" else ["status"])
+    if program == "nft":
+        return _words(args, _NFT_VALUES)[:1] == ["list"]
+    if program == "ufw":
+        return _words(args)[:1] == ["status"]
     if program == "firewall-cmd":
         return all(arg.startswith(("--list", "--get-")) or arg == "--state" for arg in args)
     return False
@@ -325,7 +353,7 @@ CHANGE_RULES: tuple[Rule, ...] = (
 # Matched on the raw command, before it is parsed, so that no way of writing it hides it from the rules.
 FORBIDDEN_TEXT: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("fork_bomb", re.compile(r":\s*\(\s*\)\s*\{[^}]*:\s*\|\s*:")),
-    ("rm_root", re.compile(r"\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*\s+)+/(\*)?(\s|$|;|&|\|)|--no-preserve-root")),
+    ("rm_root", re.compile(r"""\brm\s+(-[a-zA-Z]*[rR][a-zA-Z]*\s+)+/(\*)?([\s;&|)`"']|$)|--no-preserve-root""")),
 )
 
 
