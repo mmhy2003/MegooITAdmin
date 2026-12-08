@@ -40,6 +40,8 @@ NETWORKS = {
     "logs": {"core", "servers", "vault"},
     # The execution door listens on exec only, the vault door on vault only; servers reaches the managed servers.
     "executor": {"exec", "servers", "vault"},
+    # MCP answers on core and sandbox only; on exec the gateway reaches the executor's door, and listens on nothing.
+    "gateway": {"core", "sandbox", "exec"},
     "db": {"core", "exec"},
     "valkey": {"core"},
     "guacd": {"desktop", "desktop_egress"},
@@ -161,7 +163,7 @@ def test_caddy_passes_the_upstream_proxys_forwarded_proto_on():
     assert response.headers["location"].startswith("https://")
 
 
-def test_the_stack_has_exactly_its_nine_services():
+def test_the_stack_has_exactly_its_ten_services():
     assert set(_model()["services"]) == set(NETWORKS)
 
 
@@ -264,16 +266,16 @@ def test_docker_compose_yml_pulls_the_two_release_images_and_builds_nothing():
     services = _written(COMPOSE_FILE)
     for name in ("backend", "frontend"):
         assert services[name]["image"] == f"{GHCR}{name}:${{MEGOOITADMIN_VERSION:-latest}}"
-    for name in ("collector", "logs", "executor"):
+    for name in ("collector", "logs", "executor", "gateway"):
         assert services[name]["image"] == f"{GHCR}backend:${{MEGOOITADMIN_VERSION:-latest}}", name
     assert {name for name, service in services.items() if "build" in service} == set()
 
 
 def test_the_build_overlay_builds_exactly_the_two_images_under_local_names():
     services = _written(BUILD_FILE)
-    assert set(services) == {"backend", "frontend", "collector", "logs", "executor"}
-    # The collector, the logs worker and the executor run the image the backend service builds, and never pull it.
-    for name in ("collector", "logs", "executor"):
+    assert set(services) == {"backend", "frontend", "collector", "logs", "executor", "gateway"}
+    # The workers, the executor and the gateway run the image the backend service builds, and never pull it.
+    for name in ("collector", "logs", "executor", "gateway"):
         assert services.pop(name) == {"image": "megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}", "pull_policy": "never"}, name
     for name, service in services.items():
         assert service["build"] == f"./{name}"
@@ -283,7 +285,7 @@ def test_the_build_overlay_builds_exactly_the_two_images_under_local_names():
 
 def test_the_stack_runs_the_images_it_built_under_its_own_tag():
     project = _env("MEGOO_SERVICES_PROJECT")
-    for name in ("backend", "frontend", "collector", "logs", "executor"):
+    for name in ("backend", "frontend", "collector", "logs", "executor", "gateway"):
         image = "frontend" if name == "frontend" else "backend"
         container = _compose("ps", "-q", name).stdout.strip()
         inspected = subprocess.run(
@@ -339,6 +341,33 @@ def test_the_executor_runs_the_backends_image_as_its_own_role():
         assert not set(variables) & {"AUTH_SECRET_KEY", "DATABASE_OWNER_URL", "DATABASE_EXECUTOR_URL"}
     assert {name: d["condition"] for name, d in executor["depends_on"].items()} == {"backend": "service_healthy"}
     assert executor["healthcheck"]["test"] == ["CMD", "python", "-m", "app.executor.health"]
+
+
+def test_the_gateway_runs_the_backends_image_as_its_own_role():
+    gateway = _model()["services"]["gateway"]
+    assert gateway["entrypoint"] == ["python", "-m", "app.gateway"]
+    # Names and booleans only, so a failure never prints a password or the key.
+    for variables in (gateway["environment"], _environ_of("gateway")):
+        assert variables.get("DATABASE_URL", "").startswith("postgresql+asyncpg://megooitadmin_gateway:") is True
+        assert not set(variables) & {"AUTH_SECRET_KEY", "DATABASE_OWNER_URL", "DATABASE_GATEWAY_URL", "EXECUTOR_TOKEN"}
+        assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN")}
+    assert {name: d["condition"] for name, d in gateway["depends_on"].items()} == {"backend": "service_healthy"}
+    assert gateway["healthcheck"]["test"] == ["CMD", "python", "-m", "app.gateway.health"]
+    assert not gateway.get("volumes")
+
+
+def test_only_the_gateway_holds_the_session_key():
+    # Compared, never printed.
+    assert (_environ_of("gateway").get("GATEWAY_SESSION_KEY") == _env("GATEWAY_SESSION_KEY")) is True
+    holders = {
+        service for service, declared in _model()["services"].items()
+        if "GATEWAY_SESSION_KEY" in (declared.get("environment") or {})
+    }
+    assert holders == {"gateway"}
+
+
+def test_the_gateway_answers_health():
+    assert _compose("exec", "-T", "gateway", "python", "-m", "app.gateway.health").returncode == 0
 
 
 VAULT_TOKENS = {"backend": "VAULT_TOKEN_BACKEND", "collector": "VAULT_TOKEN_COLLECTOR", "logs": "VAULT_TOKEN_LOGS"}
@@ -465,6 +494,7 @@ def _resolves(service: str, host: str) -> bool:
         "collector": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
         "logs": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
         "executor": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
+        "gateway": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
     }
     return _compose("exec", "-T", service, *commands[service]).returncode == 0
 
@@ -489,6 +519,7 @@ def _resolves(service: str, host: str) -> bool:
         ("frontend", "logs", False),
         ("executor", "db", True),
         ("executor", "valkey", False),
+        ("gateway", "db", True),
     ],
 )
 def test_only_the_backend_and_the_workers_can_find_the_database_and_valkey(service, host, expected):
@@ -579,6 +610,20 @@ def test_the_backend_sets_the_executor_password_and_does_not_hold_it():
     assert "DATABASE_EXECUTOR_URL" not in _environ_of("backend")
 
 
+def _psql_as_gateway_role(sql: str) -> subprocess.CompletedProcess[str]:
+    return _compose(
+        "exec", "-T", "-e", f"PGPASSWORD={_env('POSTGRES_GATEWAY_PASSWORD')}", "db",
+        "psql", "-h", "127.0.0.1", "-U", "megooitadmin_gateway", "-d", "megooitadmin", "-tAc", sql,
+    )
+
+
+def test_the_backend_sets_the_gateway_password_and_does_not_hold_it():
+    login = _psql_as_gateway_role("SELECT current_user")
+    assert login.returncode == 0, login.stderr
+    assert login.stdout.strip() == "megooitadmin_gateway"
+    assert "DATABASE_GATEWAY_URL" not in _environ_of("backend")
+
+
 def test_the_backend_holds_no_executor_token():
     assert "EXECUTOR_TOKEN" not in _environ_of("backend")
 
@@ -590,8 +635,8 @@ def test_the_backend_cannot_connect_to_the_executors_port():
     assert _compose("exec", "-T", "backend", "python", "-c", probe).returncode != 0
 
 
-def _executor_address(network: str) -> str:
-    container = _compose("ps", "-q", "executor").stdout.strip()
+def _address_of(service: str, network: str) -> str:
+    container = _compose("ps", "-q", service).stdout.strip()
     inspected = subprocess.run(
         ["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container],
         capture_output=True, text=True, timeout=30,
@@ -610,13 +655,36 @@ def _connects(service: str, host: str, port: int) -> bool:
 def test_the_vault_door_answers_on_vault_and_not_on_servers_or_exec():
     assert _connects("backend", "vault-door", 8101) is True
     # The backend shares servers with the executor, but the vault door does not listen there.
-    assert _connects("backend", _executor_address("servers"), 8101) is False
+    assert _connects("backend", _address_of("executor", "servers"), 8101) is False
     # Only the executor is on exec and vault both: on exec its own address does not answer on 8101.
-    assert _connects("executor", _executor_address("vault"), 8101) is True
-    assert _connects("executor", _executor_address("exec"), 8101) is False
+    assert _connects("executor", _address_of("executor", "vault"), 8101) is True
+    assert _connects("executor", _address_of("executor", "exec"), 8101) is False
     # The database shares exec with the executor and finds it there, but not the name it has on vault.
     assert _compose("exec", "-T", "db", "getent", "hosts", "executor").returncode == 0
     assert _compose("exec", "-T", "db", "getent", "hosts", "vault-door").returncode != 0
+
+
+def test_the_gateway_answers_401_without_a_token_on_core_and_sandbox():
+    probe = (
+        "import sys, urllib.error, urllib.request\n"
+        "for host in ('gateway-core', 'gateway-sandbox'):\n"
+        "    request = urllib.request.Request(f'http://{host}:8200/mcp', data=b'{}', method='POST',\n"
+        "                                     headers={'Content-Type': 'application/json'})\n"
+        "    try:\n"
+        "        status = urllib.request.urlopen(request, timeout=3).status\n"
+        "    except urllib.error.HTTPError as error:\n"
+        "        status = error.code\n"
+        "    print(host, status)\n"
+    )
+    result = _compose("exec", "-T", "gateway", "python", "-c", probe)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == ["gateway-core 401", "gateway-sandbox 401"]
+
+
+def test_nothing_answers_on_the_gateways_exec_address():
+    # The gateway is on exec to reach the executor's door; it serves only on core and sandbox.
+    assert _connects("gateway", _address_of("gateway", "core"), 8200) is True
+    assert _connects("gateway", _address_of("gateway", "exec"), 8200) is False
 
 
 def test_no_caller_holds_auth_secret_key():
@@ -624,7 +692,7 @@ def test_no_caller_holds_auth_secret_key():
     # Tested outside the assert, so a failure never prints the backend's environment or a key.
     holds_a_key = bool(_environ_of("backend").get("AUTH_SECRET_KEY"))
     assert not holds_a_key
-    for service in ("collector", "logs", "executor"):
+    for service in ("collector", "logs", "executor", "gateway"):
         assert "AUTH_SECRET_KEY" not in _environ_of(service), service
 
 
