@@ -1,5 +1,5 @@
 import type { ApiError } from "@/lib/api";
-import { messageFor } from "@/lib/auth/messages";
+import { CONNECTION_REASONS, messageFor } from "@/lib/auth/messages";
 import { clock } from "@/lib/processes/actions";
 
 // What the Services and Containers tabs share: the status of a listing, what an action answers, and the sentences
@@ -17,7 +17,8 @@ export type ListingStatus =
   | "host_key_changed"
   | "unreachable"
   | "key_refused"
-  | "ssh_error";
+  | "ssh_error"
+  | "vault_unavailable";
 
 /** What the backend answers to a verb it sent: the unit, or the container's name, and when. */
 export type ActionDone = { name: string; verb: string; at: string };
@@ -77,6 +78,8 @@ export function listingText(status: Exclude<ListingStatus, "ok">, what: "units" 
       return "The logs worker is not running, so the server cannot be read.";
     case "timeout":
       return "The server did not answer in time.";
+    case "vault_unavailable":
+      return CONNECTION_REASONS.vault_unavailable.advice;
     default:
       return messageFor(status);
   }

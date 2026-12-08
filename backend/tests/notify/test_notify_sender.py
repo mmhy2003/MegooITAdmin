@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import uuid
 from datetime import UTC, datetime, timedelta
 from email import message_from_string
 
@@ -13,15 +14,17 @@ from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.notify import sender as sender_module
 from app.notify import transports
-from app.notify.crypto import seal
 from app.notify.models import NotificationChannel, NotificationDelivery, NotificationEmail
 from app.notify.sender import KEEP, MAX_ATTEMPTS, RETRY_DELAYS, Sender, email_recipients
+from app.vault.door import use_door
+from app.vault.sealing import seal_value
 from auth_helpers import add_grant, make_group, make_server, make_user
 from conftest import owner_session
 from sinks import HttpSink, SmtpSink
+from vault_door_helpers import refusing_door
 
 T0 = datetime(2026, 11, 26, 12, tzinfo=UTC)
-pytestmark = pytest.mark.usefixtures("clean_alerts")
+pytestmark = pytest.mark.usefixtures("clean_alerts", "vault_door")
 
 
 class Clock:
@@ -155,13 +158,33 @@ async def test_email_matches_its_severity_and_unseals_its_password(server, fake_
     # A password sealed to another row does not open: the try fails without reaching the server.
     await set_email(min_severity="warning", username="alerts", password=None)
     async with owner_session() as session:
-        await session.execute(update(NotificationEmail).values(password=seal("hunter2", b"another row")))
+        moved = await seal_value(session, "email-password", uuid.uuid4(), b"hunter2")
+        await session.execute(update(NotificationEmail).values(password=moved))
         await session.commit()
     await make_alert(server.id, fired_at=T0, rule=await make_rule(name="Crit"))
     await sender.dispatch()
     await sender.send_due()
     [row] = await deliveries()
     assert row.attempts == 1 and row.last_error == "undecryptable"
+
+
+async def test_a_delivery_with_the_door_down_is_retried_with_vault_unavailable(server, sink, fake_clock, settings):
+    await make_channel("webhook_json", {"url": f"{sink.url}/hook"})
+    await set_email(
+        enabled=True, host="127.0.0.1", port=1, security="none", from_address="alerts@example.com",
+        username="alerts", password="hunter2",
+    )
+    await make_alert(server.id, fired_at=T0, rule=await make_rule())
+    sender = make_sender(fake_clock, settings)
+    await sender.dispatch()
+    use_door(refusing_door())
+
+    assert await sender.send_due() == 2
+
+    rows = await deliveries()
+    assert [(row.state, row.attempts, row.last_error) for row in rows] == [("pending", 1, "vault_unavailable")] * 2
+    assert {row.next_attempt_at for row in rows} == {T0 + timedelta(seconds=RETRY_DELAYS[0])}
+    assert sink.received == []
 
 
 async def test_a_failed_try_is_retried_on_the_timetable_then_succeeds(server, sink, fake_clock, settings):

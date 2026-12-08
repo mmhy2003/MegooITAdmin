@@ -12,21 +12,22 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
+from conftest import owner_session
 from httpx import AsyncClient
-from sqlalchemy import inspect, select, update
+from sqlalchemy import inspect, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 
 from app.access.models import RoleGrant
 from app.access.permissions import USUAL, GroupRole, Permission
 from app.audit import AuditEvent
 from app.auth import clock, totp
-from app.auth.crypto import encrypt_secret
 from app.auth.models import RecoveryCode, SetupCode, User
 from app.auth.passwords import hash_password
 from app.auth.recovery import hash_code
-from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.inventory.models import Server, ServerGroup, ServerTag
+from app.vault import keys
+from app.vault.crypto import load_public_half, seal_blob
 
 EMAIL = "owner@example.com"
 NAME = "Olive Owner"
@@ -43,8 +44,9 @@ async def make_user(
     disabled: bool = False,
     recovery_codes: list[str] = (),
 ) -> tuple[User, str | None]:
-    """Inserts an account through the API role. Returns it and its plain TOTP secret (None when not enrolled).
-    `password=None` stores no hash, as for an invited account; `disabled` disables the account now."""
+    """Inserts an account through the API role. Returns it and its plain TOTP secret (None when not enrolled), stored
+    sealed to this run's master key. `password=None` stores no hash, as for an invited account; `disabled` disables the
+    account now."""
     async with SessionLocal() as session:
         user = User(
             email=email,
@@ -59,11 +61,25 @@ async def make_user(
         secret = None
         if enrolled:
             secret = totp.new_secret()
-            user.totp_secret = encrypt_secret(get_settings().auth_key(), user.id, secret)
+            user.totp_secret = await seal_totp_secret(user.id, secret)
             user.totp_confirmed_at = clock.now()
         session.add_all(RecoveryCode(user_id=user.id, code_hash=hash_code(code)) for code in recovery_codes)
         await session.commit()
         return user, secret
+
+
+async def seal_totp_secret(user_id: uuid.UUID, secret: str) -> bytes:
+    """The secret sealed to this run's master key, the one the in-process vault door opens with, whichever key a test
+    made active or removed, and without registering one. The blob names the key's vault_keys row when there is one
+    (the vault door does not compare it), else the nil ID."""
+    path = keys.key_path()
+    key = keys.load_key_file(path) if path.exists() else keys.create_key_file(path)
+    async with owner_session() as session:
+        row_id = await session.scalar(
+            text("SELECT id FROM vault_keys WHERE public_key = :key"), {"key": key.public_half()}
+        )
+    public_half = load_public_half(key.public_half())
+    return seal_blob(public_half, row_id or uuid.UUID(int=0), "totp-secret", str(user_id), secret.encode())
 
 
 def code_for(secret: str, at: datetime) -> str:

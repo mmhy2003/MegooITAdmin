@@ -9,6 +9,7 @@ VALKEY_URL.
 
 import os
 import tempfile
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -61,6 +62,8 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["NOTIFICATION_SENDER"] = "false"
     # The tests that need the recording sweeper call it themselves.
     os.environ["RECORDING_SWEEPER"] = "false"
+    # The tests that need the re-seal call it themselves.
+    os.environ["VAULT_RESEAL"] = "false"
     # Each run makes its own platform key in a fresh directory, never the image's path.
     os.environ["SSH_KEY_FILE"] = str(Path(tempfile.mkdtemp(prefix="megooitadmin-ssh-")) / "id_ed25519")
     # Each run makes its own vault master key in a fresh directory, never the image's path.
@@ -277,12 +280,113 @@ async def executor_door(executor, executor_sessions):
         yield client
 
 
+@pytest.fixture
+async def vault_door(clean_vault, executor_sessions, platform_ssh_key):
+    """This run's master key made and registered, this run's platform key stored, and every caller's door() pointed at
+    the vault door app in-process, with the backend's token. Put back to the settings' door afterwards."""
+    from sqlalchemy import delete, text
+    from vault_door_helpers import caller_door, vault_app
+
+    from app.vault import keys, platform_key
+    from app.vault.models import PlatformSshKey
+    from app.vault.crypto import ALGORITHM
+    from app.vault.door import use_door
+
+    # As keys.init_key does, but as the owner and without its vault.key.registered event: the registration is the
+    # fixture's, not the test's. A key already registered (the executor fixture's, the same file) is kept.
+    path = keys.key_path()
+    key = keys.load_key_file(path) if path.exists() else keys.create_key_file(path)
+    async with owner_session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO vault_keys (id, algorithm, public_key) VALUES (gen_random_uuid(), :alg, :key)"
+                " ON CONFLICT DO NOTHING"
+            ),
+            {"alg": ALGORITHM, "key": key.public_half()},
+        )
+        await session.commit()
+    # A test that emptied platform_ssh_keys (the 0023 migration's, the takeover's) or stored another key (the vault
+    # door's) leaves the session's key out of the vault: put it back, sealed to the same master key.
+    async with executor_sessions() as session:
+        row = await platform_key.read_sealed(session)
+        if row is None or row.public_key != platform_ssh_key.public_line:
+            await session.execute(delete(PlatformSshKey))
+            await platform_key.store(session, platform_ssh_key.openssh, platform_ssh_key.public_line, "created")
+            await session.commit()
+    use_door(caller_door(vault_app(executor_sessions)))
+    yield
+    use_door(None)
+
+
+@dataclass(frozen=True)
+class TestPlatformKey:
+    __test__ = False  # not a test class, despite its name
+
+    key: object  # asyncssh.SSHKey
+    openssh: bytes
+    public_line: str
+
+
 @pytest.fixture(scope="session")
-def fake_server():
+def platform_ssh_key(database_at_head) -> TestPlatformKey:
+    """This run's platform SSH key, made through the executor's code and held in memory, as a caller holds it once the
+    vault door handed it over. The owner first empties the secrets, the master keys and the platform key."""
+    import asyncio
+
+    import asyncssh
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.ssh import keys as ssh_keys
+    from app.vault import keys, platform_key
+
+    async def make() -> tuple[bytes, str]:
+        owner = create_async_engine(os.environ["DATABASE_OWNER_URL"], poolclass=NullPool)
+        executor = create_async_engine(os.environ["DATABASE_EXECUTOR_URL"], poolclass=NullPool)
+        try:
+            async with AsyncSession(owner) as session:
+                for table in ("secrets", "vault_keys", "platform_ssh_keys"):
+                    await session.execute(text(f"DELETE FROM {table}"))
+                await session.commit()
+            sessions = async_sessionmaker(executor, expire_on_commit=False)
+            async with sessions() as session:
+                await keys.init_key(session)
+                await session.commit()
+            master_key = keys.load_key_file()
+            with tempfile.TemporaryDirectory() as folder:
+                await platform_key.ensure(sessions, master_key, Path(folder) / "no-key-file")
+            async with sessions() as session:
+                return await platform_key.open_key(session, master_key)
+        finally:
+            await owner.dispose()
+            await executor.dispose()
+
+    openssh, public_line = asyncio.run(make())
+    key = asyncssh.import_private_key(openssh)
+    ssh_keys.hold(key)
+    return TestPlatformKey(key=key, openssh=openssh, public_line=public_line)
+
+
+@pytest.fixture
+def no_held_key(platform_ssh_key):
+    """No key held in memory, so the next sign-in asks door(). The session's key is held again afterwards, and door()
+    built from the settings again."""
+    from app.ssh import keys
+    from app.vault.door import use_door
+
+    keys.forget()
+    yield
+    use_door(None)
+    keys.hold(platform_ssh_key.key)
+
+
+@pytest.fixture(scope="session")
+def fake_server(platform_ssh_key):
     """The fake sshd of the test set, prepared by megoo-setup.sh, with this run's platform key."""
     from fake_server import start
 
-    return start()
+    return start(platform_ssh_key.public_line)
 
 
 @pytest.fixture(scope="session")
@@ -311,8 +415,9 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
 
 
 @pytest.fixture
-async def api(clean_auth, clock):
-    """An HTTP client for the real app, from a fixed client address, with no account and the fake clock."""
+async def api(clean_auth, clock, vault_door):
+    """An HTTP client for the real app, from a fixed client address, with no account, the fake clock and the vault door
+    in-process."""
     from httpx import ASGITransport, AsyncClient
 
     from app.main import create_app

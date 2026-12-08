@@ -56,9 +56,11 @@ async def make_secret(
 
 
 async def register_test_key() -> MasterKey:
-    """Generates a master key, inserts its public half as the active vault_keys row as the owner, and returns it."""
+    """Generates a master key, inserts its public half as the active vault_keys row as the owner, and returns it. A key
+    already active (the vault_door fixture's) is retired first."""
     key = generate_master_key()
     async with owner_session() as session:
+        await session.execute(text("UPDATE vault_keys SET retired_at = now() WHERE retired_at IS NULL"))
         await session.execute(
             text("INSERT INTO vault_keys (id, algorithm, public_key) VALUES (gen_random_uuid(), :alg, :key)"),
             {"alg": ALGORITHM, "key": key.public_half()},

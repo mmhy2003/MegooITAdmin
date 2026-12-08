@@ -6,12 +6,14 @@ from alerts_helpers import events_of, make_alert, make_channel, make_rule
 from auth_helpers import add_grant, events, make_group, make_server, signed_in
 from sinks import HttpSink
 from sqlalchemy import select
+from vault_door_helpers import forget_master_key, open_column, refusing_door
 
 from app.core.config import get_settings
 from app.notify import transports
-from app.notify.crypto import unseal
 from app.notify.messages import TEST_TEXT
 from app.notify.models import NotificationChannel, NotificationDelivery
+from app.vault.crypto import is_sealed_blob
+from app.vault.door import use_door
 from conftest import owner_session
 
 pytestmark = pytest.mark.usefixtures("clean_alerts")
@@ -33,7 +35,88 @@ async def saved_channels() -> list[NotificationChannel]:
 
 
 def secret_of(channel: NotificationChannel) -> dict:
-    return json.loads(unseal(channel.secret, channel.id.bytes))
+    return json.loads(open_column("channel-secret", channel.id, channel.secret))
+
+
+async def test_a_saved_channel_secret_is_a_sealed_blob(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        created = await client.post("/api/notification-channels", json=TELEGRAM)
+        [first] = await saved_channels()
+        changed = await client.patch(f"/api/notification-channels/{created.json()['id']}", json={"chat_id": "-100999"})
+
+    assert changed.status_code == 200, changed.text
+    [channel] = await saved_channels()
+    assert is_sealed_blob(first.secret) and is_sealed_blob(channel.secret)
+    assert TOKEN.encode() not in channel.secret
+    assert secret_of(first) == {"bot_token": TOKEN, "chat_id": "-100123"}
+    assert secret_of(channel) == {"bot_token": TOKEN, "chat_id": "-100999"}
+
+
+async def test_a_channel_test_with_the_door_down_answers_vault_unavailable(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        channel_id = (await client.post("/api/notification-channels", json=SLACK)).json()["id"]
+        use_door(refusing_door())
+        result = await client.post(f"/api/notification-channels/{channel_id}/test")
+
+    assert (result.status_code, result.json()) == (200, {"ok": False, "error": "vault_unavailable"})
+    [tested] = await events("notification_channel.tested")
+    assert (tested.target_id, tested.result, tested.result_detail) == (
+        channel_id,
+        "failure",
+        {"ok": False, "error": "vault_unavailable"},
+    )
+
+
+async def test_an_edit_sending_every_part_works_with_the_door_down(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        channel_id = (await client.post("/api/notification-channels", json=TELEGRAM)).json()["id"]
+        use_door(refusing_door())
+        changed = await client.patch(
+            f"/api/notification-channels/{channel_id}", json={"bot_token": TOKEN + "x", "chat_id": "-100999"}
+        )
+        to_slack = await client.patch(
+            f"/api/notification-channels/{channel_id}", json={"kind": "webhook_slack", "url": SLACK["url"]}
+        )
+
+    assert changed.status_code == 200, changed.text
+    assert to_slack.status_code == 200, to_slack.text
+    [channel] = await saved_channels()
+    assert (channel.kind, channel.hint) == ("webhook_slack", "hooks.slack.com")
+    assert secret_of(channel) == {"url": SLACK["url"]}
+
+
+async def test_saving_without_a_master_key_gives_503_vault_not_ready(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        channel_id = (await client.post("/api/notification-channels", json=TELEGRAM)).json()["id"]
+        await forget_master_key()
+        created = await client.post("/api/notification-channels", json=SLACK)
+        changed = await client.patch(
+            f"/api/notification-channels/{channel_id}", json={"bot_token": TOKEN + "x", "chat_id": "-100999"}
+        )
+        email = await client.put(
+            "/api/notifications/email",
+            json={"enabled": False, "host": "smtp.example.com", "password": "hunter2"},
+        )
+
+    for response in (created, changed, email):
+        assert (response.status_code, response.json()) == (503, {"detail": "vault_not_ready"})
+    [channel] = await saved_channels()
+    assert secret_of(channel) == {"bot_token": TOKEN, "chat_id": "-100123"}
+
+
+async def test_an_edit_keeping_a_part_with_the_door_down_gives_503(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        channel_id = (await client.post("/api/notification-channels", json=TELEGRAM)).json()["id"]
+        [before] = await saved_channels()
+        use_door(refusing_door())
+        changed = await client.patch(f"/api/notification-channels/{channel_id}", json={"chat_id": "-100999"})
+        renamed = await client.patch(f"/api/notification-channels/{channel_id}", json={"name": "Renamed"})
+
+    for response in (changed, renamed):
+        assert (response.status_code, response.json()) == (503, {"detail": "vault_unavailable"})
+    [channel] = await saved_channels()
+    assert (channel.name, channel.secret) == (before.name, before.secret)
+    assert await events("notification_channel.changed") == []
 
 
 async def test_create_list_patch_delete_with_their_events(api, clock):

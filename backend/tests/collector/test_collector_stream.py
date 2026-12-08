@@ -19,9 +19,11 @@ from app.core.valkey import valkey_client
 from app.inventory.models import Server
 from app.metrics.fanout import subscribe
 from app.metrics.samples import Reading, Sample
+from app.vault.door import use_door
 from auth_helpers import events
 from collector_helpers import FAST, eventually, metric_rows, parts, pinned_server, status_of, streaming
 from conftest import owner_session
+from vault_door_helpers import KeyDoor
 
 DOWN_URL = "postgresql+asyncpg://x:y@127.0.0.1:1/down_test"
 LINE = (
@@ -101,6 +103,26 @@ async def test_a_wrong_account_is_key_refused(clean_auth, collector_sessions, fa
 
     async with streaming(stream, writer):
         await eventually(lambda: _is(server.id, ("unreachable", "key_refused")), timeout=10)
+
+
+async def test_a_key_the_vault_does_not_hand_over_is_ssh_error_and_retried(
+    clean_auth, collector_sessions, fake_server, no_held_key, platform_ssh_key, caplog
+):
+    door = KeyDoor(platform_ssh_key, unanswered=1_000_000)
+    use_door(door)
+    server = await pinned_server(fake_server, "stream-7")
+    publisher, writer, status = parts(collector_sessions)
+    stream = stream_of(server, publisher, writer, status)
+
+    with caplog.at_level(logging.ERROR, logger="app.collector.stream"):
+        async with streaming(stream, writer):
+            await eventually(lambda: _is(server.id, ("unreachable", "ssh_error")), timeout=10)
+            await eventually(lambda: door.asks >= 3)  # the stream's own retries ask again
+            door.unanswered = 0
+            await eventually(lambda: _is(server.id, ("reachable", None)), timeout=10)
+
+    messages = [record.getMessage() for record in caplog.records if record.name == "app.collector.stream"]
+    assert messages == ["the vault door did not hand over the platform's SSH key"]  # throttled: once
 
 
 async def test_a_swapped_host_key_flags_the_server_once_and_stops(clean_auth, collector_sessions, fake_server):

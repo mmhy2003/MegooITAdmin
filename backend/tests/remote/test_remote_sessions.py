@@ -7,12 +7,13 @@ from auth_helpers import events, make_group, make_server, make_user
 from conftest import owner_session
 from remote_helpers import a_source, session_rows
 from sqlalchemy import text
+from vault_door_helpers import forget_master_key, open_column
 
 from app.audit import Actor
 from app.auth.service import actor_of
 from app.core.config import Settings
 from app.main import create_app
-from app.remote import recording_crypto, sessions
+from app.remote import sessions
 from app.remote.actions import (
     REMOTE_SESSION_CLOSED,
     REMOTE_SESSION_OPENED,
@@ -20,11 +21,13 @@ from app.remote.actions import (
     REMOTE_SESSION_WATCHED,
 )
 from app.remote.models import RecordingChunk
+from app.vault.crypto import is_sealed_blob
+from app.vault.door import VaultUnavailable
 
 
 @pytest.fixture
-async def setting(clean_auth):
-    """A person, and a server of the production group."""
+async def setting(clean_auth, vault_door):
+    """A person, and a server of the production group, with the vault's master key registered."""
     user, _ = await make_user()
     group = await make_group("production")
     server = await make_server(group.id, "web-1", address="10.0.0.7", port=2222)
@@ -128,15 +131,26 @@ async def test_close_session_records_the_closed_event_once(setting):
     assert (row.end_reason, row.exit_status) == ("idle", None)
 
 
-async def test_open_session_stores_a_wrapped_key(setting):
+async def test_open_session_stores_a_sealed_key(setting):
     user, _, server = setting
     opened = await _open(user, server)
 
     [row] = await session_rows()
     assert row.id == opened.id
     assert opened.key is not None
-    assert recording_crypto.unwrap_key(row.recording_key, row.id) == opened.key
+    assert is_sealed_blob(row.recording_key)
+    assert open_column("recording-key", row.id, row.recording_key) == opened.key
     assert "key=" not in repr(opened)
+
+
+async def test_open_session_without_a_master_key_raises_vault_unavailable_and_stores_nothing(setting):
+    user, _, server = setting
+    await forget_master_key()
+
+    with pytest.raises(VaultUnavailable):
+        await _open(user, server)
+    assert await session_rows() == []
+    assert await events(REMOTE_SESSION_OPENED) == []
 
 
 async def test_close_session_stores_size_ender_and_note(setting):

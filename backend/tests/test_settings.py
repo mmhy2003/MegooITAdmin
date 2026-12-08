@@ -50,11 +50,12 @@ def test_auth_secret_key_is_optional_and_auth_key_names_it(monkeypatch):
         settings.auth_key()
 
 
-def test_the_app_refuses_to_start_without_the_key():
-    from app.main import create_app
-
-    with pytest.raises(RuntimeError, match="AUTH_SECRET_KEY is not set"):
-        create_app(Settings(database_url=URL, auth_secret_key=None))
+@pytest.mark.parametrize("value", ["", None])
+def test_an_empty_auth_secret_key_counts_as_unset(monkeypatch, value):
+    # Compose passes ${AUTH_SECRET_KEY:-}: an installation whose .env has no key gets an empty variable.
+    monkeypatch.setenv("AUTH_SECRET_KEY", "")
+    settings = Settings(database_url=URL) if value is None else Settings(database_url=URL, auth_secret_key=value)
+    assert settings.auth_secret_key is None
 
 
 def test_the_collector_settings_have_their_defaults(monkeypatch):
@@ -132,13 +133,41 @@ def test_the_log_stream_settings_have_their_defaults(monkeypatch):
     assert settings.logs_heartbeat_file == "/tmp/megooitadmin-logs.heartbeat"
 
 
+VAULT_TOKENS = ("VAULT_TOKEN_BACKEND", "VAULT_TOKEN_COLLECTOR", "VAULT_TOKEN_LOGS", "VAULT_TOKEN")
+
 
 def test_the_vault_settings_have_their_defaults(monkeypatch):
-    for name in ("DATABASE_EXECUTOR_URL", "VAULT_MASTER_KEY_FILE"):
+    for name in (
+        "DATABASE_EXECUTOR_URL",
+        "VAULT_MASTER_KEY_FILE",
+        "VAULT_DOOR_PORT",
+        "VAULT_DOOR_HOST",
+        "VAULT_DOOR_URL",
+        "VAULT_RESEAL",
+        *VAULT_TOKENS,
+    ):
         monkeypatch.delenv(name, raising=False)
     settings = Settings(database_url=URL)
     assert settings.database_executor_url is None
     assert settings.vault_master_key_file == "/var/lib/megooitadmin/vault/master.key"
+    assert (settings.vault_door_port, settings.vault_door_host) == (8101, "vault-door")
+    assert settings.vault_door_url == "http://vault-door:8101"
+    assert settings.vault_reseal is True
+    assert settings.vault_token_backend is None
+    assert settings.vault_token_collector is None
+    assert settings.vault_token_logs is None
+    assert settings.vault_token is None
+
+
+def test_the_vault_tokens_are_never_in_a_repr(monkeypatch):
+    tokens = {name: f"{name.lower()}-{'v' * 32}" for name in VAULT_TOKENS}
+    for name, value in tokens.items():
+        monkeypatch.setenv(name, value)
+    settings = Settings(database_url=URL)
+    assert settings.vault_token_collector == tokens["VAULT_TOKEN_COLLECTOR"]
+    for name, value in tokens.items():
+        assert value not in repr(settings)
+        assert name.lower() not in repr(settings)
 
 
 EXECUTOR_LIMITS = (

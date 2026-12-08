@@ -5,9 +5,10 @@ import pytest
 from auth_helpers import add_grant, audit_rows, events, make_group, make_server, signed_in
 from conftest import owner_session
 from sqlalchemy import func, select
+from vault_door_helpers import forget_master_key, open_column
 
-from app.desktop.crypto import unseal
 from app.desktop.models import DesktopAccount
+from app.vault.crypto import is_sealed_blob
 
 OWNER = "owner@example.com"
 ADMIN = "ada@example.com"
@@ -212,7 +213,38 @@ async def test_the_password_is_in_no_response_no_event_and_no_row_in_clear(api, 
     assert not [row for row in await audit_rows() if CANARY in row]
     account = await stored(account_id)
     assert CANARY.encode() not in account.password
-    assert unseal(account.password, account.id) == CANARY
+    assert open_column("desktop-password", account.id, account.password) == CANARY.encode()
+
+
+async def test_a_saved_password_is_a_sealed_blob(api, clock):
+    staging = await make_group("staging")
+    server = await make_server(staging.id, "win-01", os="windows", port=3389)
+    async with signed_in(api, clock, OWNER, "owner") as (_, client):
+        added = (await client.post(url(server.id), json={"username": "desk", "password": CANARY})).json()
+        first = (await stored(added["id"])).password
+        changed = await client.patch(url(server.id, added["id"]), json={"password": CANARY})
+
+    assert changed.status_code == 200, changed.text
+    account = await stored(added["id"])
+    assert is_sealed_blob(first) and is_sealed_blob(account.password)
+    assert account.password != first
+    assert open_column("desktop-password", account.id, account.password) == CANARY.encode()
+
+
+async def test_saving_without_a_master_key_gives_503_vault_not_ready(api, clock):
+    staging = await make_group("staging")
+    server = await make_server(staging.id, "win-01", os="windows", port=3389)
+    async with signed_in(api, clock, OWNER, "owner") as (_, client):
+        added = (await client.post(url(server.id), json={"username": "desk", "password": "first"})).json()
+        await forget_master_key()
+        new = await client.post(url(server.id), json={"username": "other", "password": CANARY})
+        changed = await client.patch(url(server.id, added["id"]), json={"password": CANARY})
+
+    for response in (new, changed):
+        assert (response.status_code, response.json()) == (503, {"detail": "vault_not_ready"})
+    assert await count_of(server.id) == 1
+    assert not await events("server.desktop_account_changed")
+    assert open_column("desktop-password", added["id"], (await stored(added["id"])).password) == b"first"
 
 
 async def test_a_password_change_shows_only_that_it_changed(api, clock):
@@ -230,7 +262,7 @@ async def test_a_password_change_shows_only_that_it_changed(api, clock):
     assert event.change == {"password": {"before": "set", "after": "changed"}}
     assert event.result_detail == {"account_id": added["id"], "username": "desk", "domain": None}
     account = await stored(added["id"])
-    assert unseal(account.password, account.id) == CANARY
+    assert open_column("desktop-password", account.id, account.password) == CANARY.encode()
     assert account.updated_at > account.created_at
     assert changed.json()["updated_at"] != added["updated_at"]
 

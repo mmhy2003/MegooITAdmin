@@ -3,9 +3,11 @@
 from fastapi import APIRouter, FastAPI, WebSocket
 from routes import api_routes, declared_actions, unaudited_routes, unknown_routes
 from test_socket_coverage import SOCKETS
+from vault_door_helpers import vault_settings
 
 from app.audit import audited
 from app.executor.main import create_app as create_executor_app
+from app.executor.vault_door import create_vault_app
 from app.main import create_app
 from app.vault.crypto import generate_master_key
 
@@ -38,6 +40,26 @@ def test_the_executor_app_has_exactly_its_two_routes():
     app = create_executor_app(private_half=generate_master_key())
     routes = {f"{method} {route.path}" for route in api_routes(app) for method in route.methods}
     assert routes == {"POST /internal/executions", "GET /internal/health"}
+
+
+def test_the_vault_door_has_exactly_its_seven_routes():
+    # The vault door writes its own events and openings in its own transactions: this pins its routes.
+    app = create_vault_app(vault_settings(), private_half=generate_master_key())
+    routes = {f"{method} {route.path}" for route in api_routes(app) for method in route.methods}
+    assert routes == {
+        "POST /internal/openings/ssh-key",
+        "POST /internal/openings/desktop-password",
+        "POST /internal/openings/channel-secret",
+        "POST /internal/openings/email-password",
+        "POST /internal/openings/recording-key",
+        "POST /internal/openings/totp-check",
+        "GET /internal/health",
+    }
+
+
+def test_the_execution_door_has_no_opening_route():
+    app = create_executor_app(private_half=generate_master_key())
+    assert not [route.path for route in api_routes(app) if route.path.startswith("/internal/openings")]
 
 
 def test_exempt_lists_only_real_routes():

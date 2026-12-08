@@ -76,7 +76,8 @@ export type ConnectionReason =
   | "sudo_too_wide"
   | "account_check_failed"
   | "ssh_error"
-  | "rdp_error";
+  | "rdp_error"
+  | "vault_unavailable";
 export type CheckName =
   | "host_key"
   | "platform_key"

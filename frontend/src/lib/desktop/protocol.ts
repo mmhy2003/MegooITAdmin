@@ -30,6 +30,7 @@ export type DesktopFailedDetail =
   | "guacd_unavailable"
   | "desktop_error"
   | "undecryptable"
+  | "vault_unavailable"
   /** Not the backend's: the page could not load guacamole-common-js or make the client. */
   | "client_failed"
   /** Not the backend's: the socket closed with 4401 before the desktop opened. */
@@ -163,6 +164,8 @@ export const DESKTOP_FAILED_TEXTS: Record<DesktopFailedDetail, string> = {
   guacd_unavailable: "The desktop service (guacd) is not running.",
   desktop_error: "The desktop connection failed.",
   undecryptable: "The account's password cannot be read any more. An Admin must set it again.",
+  vault_unavailable:
+    "The account's password cannot be read right now: the vault is not answering. Try again in a moment.",
   client_failed: "This page could not show the desktop. Reload the page and connect again.",
   signed_out: "You were signed out.",
 };

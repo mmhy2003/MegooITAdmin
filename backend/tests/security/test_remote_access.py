@@ -46,6 +46,7 @@ from remote_helpers import (
 )
 from socket_helpers import close_code, connect, serving
 from sqlalchemy import select, text
+from vault_door_helpers import open_column
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from app.access.permissions import ALLOWED, GroupRole
@@ -57,8 +58,6 @@ from app.remote import live
 from app.remote.models import RecordingChunk, RemoteSession
 from app.remote.policy import SessionHours, SessionPolicy
 from app.remote.recording import INPUT, OUTPUT
-from app.remote.recording_crypto import unwrap_key
-from app.ssh import keys
 
 PATH = "/api/ws/terminal"
 WATCH = "/api/ws/terminal/watch"
@@ -163,14 +162,14 @@ async def test_a_policy_refusal_opens_no_ssh_connection(api, clock, socket_base,
     assert await session_rows() == []
 
 
-def key_lines() -> list[str]:
-    """The base64 lines of the platform's private key file. Never printed: a failure names only how many leaked."""
-    return [line for line in keys.key_path().read_text().splitlines() if KEY_LINE.match(line.strip())]
+def key_lines(private_openssh: bytes) -> list[str]:
+    """The base64 lines of the platform's private key. Never printed: a failure names only how many leaked."""
+    return [line for line in private_openssh.decode().splitlines() if KEY_LINE.match(line.strip())]
 
 
-async def test_no_frame_or_event_carries_the_private_key(api, clock, socket_base, fake_server):
-    lines = key_lines()
-    assert lines, "the key file has no base64 lines"
+async def test_no_frame_or_event_carries_the_private_key(api, clock, socket_base, fake_server, platform_ssh_key):
+    lines = key_lines(platform_ssh_key.openssh)
+    assert lines, "the key has no base64 lines"
     frames: list[str] = []
     group = await make_group("staging")
     async with signed_in(api, clock, OWNER, "owner") as (_, owner):
@@ -415,10 +414,10 @@ async def test_no_frame_or_event_carries_a_recording_key(api, clock, socket_base
         assert replay.status_code == 200, replay.text
 
     async with owner_session() as session:
-        wrapped = list((await session.scalars(select(RemoteSession.recording_key))).all())
-    assert wrapped and all(wrapped)
-    forms = [form for blob in wrapped for form in key_forms(blob)]
-    forms += [form for blob in wrapped for form in key_forms(unwrap_key(blob, session_id))]
+        sealed = list((await session.scalars(select(RemoteSession.recording_key))).all())
+    assert sealed and all(sealed)
+    forms = [form for blob in sealed for form in key_forms(blob)]
+    forms += [form for blob in sealed for form in key_forms(open_column("recording-key", session_id, blob))]
     texts = [frame for frame in frames if isinstance(frame, str)] + await audit_rows()
     binaries = [frame for frame in frames if isinstance(frame, bytes)]
     leaked = sum(

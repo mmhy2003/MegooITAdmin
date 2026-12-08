@@ -10,6 +10,7 @@ import socket
 import subprocess
 import uuid
 
+import httpx
 import pytest
 from auth_helpers import (
     add_grant,
@@ -28,16 +29,18 @@ from desktop_helpers import desktop_server, next_text, open_desktop
 from remote_helpers import a_source, session_rows, set_policy
 from socket_helpers import close_code, connect, serving
 from sqlalchemy import func, update
+from vault_door_helpers import BACKEND_TOKEN, forget_master_key
 
 from app.auth.sessions import COOKIE
 from app.core.config import get_settings
 from app.core.db import SessionLocal
-from app.desktop.crypto import seal
 from app.desktop.models import DesktopAccount
 from app.inventory.models import Server
 from app.main import create_app
 from app.remote import sessions
 from app.remote.policy import SessionHours, SessionPolicy
+from app.vault.door import VaultDoor, use_door
+from app.vault.sealing import seal_value
 
 PATH = "/api/ws/desktop"
 ROUTE = "WS /api/ws/desktop"
@@ -425,12 +428,37 @@ async def test_a_password_sealed_for_another_account_fails_undecryptable(api, cl
     async with signed_in(api, clock, OWNER, "owner") as (_, browser):
         server, account_id = await desktop_server(browser, fake_desktop, group.id, "vnc")
         async with owner_session() as db:
-            moved = seal("vnc-pass", uuid.uuid4())
+            moved = await seal_value(db, "desktop-password", uuid.uuid4(), b"vnc-pass")
             await db.execute(update(DesktopAccount).where(DesktopAccount.id == account_id).values(password=moved))
             await db.commit()
         async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
             await assert_failed(ws, server.id, account_id, "undecryptable")
     await assert_attempt(server, "undecryptable", account=LABELS["vnc"], protocol="vnc",
+                         port=fake_desktop.vnc_port)
+
+
+async def test_a_desktop_with_the_door_down_fails_vault_unavailable(api, clock, socket_base, fake_desktop):
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    group = await make_group("staging")
+    async with signed_in(api, clock, OWNER, "owner") as (_, browser):
+        server, account_id = await desktop_server(browser, fake_desktop, group.id, "vnc")
+        use_door(VaultDoor("http://vault-door:8101", BACKEND_TOKEN, transport=httpx.MockTransport(refuse)))
+        async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
+            await assert_failed(ws, server.id, account_id, "vault_unavailable")
+    await assert_attempt(server, "vault_unavailable", account=LABELS["vnc"], protocol="vnc",
+                         port=fake_desktop.vnc_port)
+
+
+async def test_a_session_whose_key_cannot_be_sealed_fails_vault_unavailable(api, clock, socket_base, fake_desktop):
+    group = await make_group("staging")
+    async with signed_in(api, clock, OWNER, "owner") as (_, browser):
+        server, account_id = await desktop_server(browser, fake_desktop, group.id, "vnc")
+        await forget_master_key()
+        async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
+            await assert_failed(ws, server.id, account_id, "vault_unavailable")
+    await assert_attempt(server, "vault_unavailable", account=LABELS["vnc"], protocol="vnc",
                          port=fake_desktop.vnc_port)
 
 

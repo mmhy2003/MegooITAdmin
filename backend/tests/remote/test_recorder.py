@@ -22,7 +22,7 @@ from app.remote.recording import (
 
 
 @pytest.fixture
-async def setting(clean_auth):
+async def setting(clean_auth, vault_door):
     """A session row of a server of the production group, the recording's key and a clock the test moves."""
     user, _ = await make_user()
     group = await make_group("production")

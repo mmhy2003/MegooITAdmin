@@ -8,6 +8,7 @@ from uuid import UUID
 from auth_helpers import make_server, pin_host_key
 from conftest import owner_session
 from sqlalchemy import select, update
+from vault_door_helpers import open_column
 
 from app.audit import Source
 from app.core.db import SessionLocal
@@ -15,7 +16,6 @@ from app.inventory.models import Server, ServerGroup
 from app.remote import recording
 from app.remote.models import RemoteSession
 from app.remote.policy import SessionPolicy, apply_policy
-from app.remote.recording_crypto import unwrap_key
 
 
 async def set_accounts(server_id: UUID, accounts: list[str], username: str = "megoo") -> None:
@@ -55,10 +55,11 @@ async def terminal_server(client, fake_server, group_id: UUID, accounts=("ops",)
 
 
 async def recording_events(session_id: UUID) -> list[recording.RecEvent]:
-    """The events of a session's recording: its key read as the owner and unwrapped, its replay stream decoded."""
+    """The events of a session's recording: its key read as the owner and opened, its replay stream decoded."""
     async with owner_session() as session:
-        wrapped = await session.scalar(select(RemoteSession.recording_key).where(RemoteSession.id == session_id))
-    played = b"".join([part async for part in recording.stream(session_id, unwrap_key(wrapped, session_id))])
+        sealed = await session.scalar(select(RemoteSession.recording_key).where(RemoteSession.id == session_id))
+    key = open_column("recording-key", session_id, sealed)
+    played = b"".join([part async for part in recording.stream(session_id, key)])
     assert played.startswith(recording.MAGIC)
     return recording.decode(played[len(recording.MAGIC) :])
 

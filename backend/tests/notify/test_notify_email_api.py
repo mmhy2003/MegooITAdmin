@@ -2,10 +2,14 @@ import pytest
 from auth_helpers import add_grant, events, make_group, signed_in
 from sinks import SmtpSink
 from sqlalchemy import select
+from vault_door_helpers import open_column, refusing_door
 
-from app.notify.crypto import EMAIL_ROW, unseal
+from app.notify import transports
 from app.notify.messages import TEST_TEXT
 from app.notify.models import NotificationEmail
+from app.vault.crypto import is_sealed_blob
+from app.vault.door import use_door
+from app.vault.sealing import EMAIL_ROW
 from conftest import owner_session
 
 pytestmark = pytest.mark.usefixtures("clean_alerts")
@@ -31,7 +35,28 @@ async def saved() -> NotificationEmail:
 
 async def saved_password() -> str | None:
     email = await saved()
-    return None if email.password is None else unseal(email.password, EMAIL_ROW)
+    return None if email.password is None else open_column("email-password", EMAIL_ROW, email.password).decode()
+
+
+async def test_the_email_password_is_sealed_and_a_test_opens_it(api, clock, monkeypatch):
+    sent = []
+
+    async def send_email(config, recipients, subject, text):
+        sent.append(config.password)
+
+    monkeypatch.setattr(transports, "send_email", send_email)
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        await client.put("/api/notifications/email", json=EMAIL)
+        opened = await client.post("/api/notifications/email/test")
+        use_door(refusing_door())
+        down = await client.post("/api/notifications/email/test")
+
+    email = await saved()
+    assert is_sealed_blob(email.password) and b"hunter2-smtp" not in email.password
+    assert await saved_password() == "hunter2-smtp"
+    assert opened.json() == {"ok": True, "error": None}
+    assert sent == ["hunter2-smtp"]
+    assert down.json() == {"ok": False, "error": "vault_unavailable"}
 
 
 async def test_get_shows_password_set_but_never_the_password(api, clock):

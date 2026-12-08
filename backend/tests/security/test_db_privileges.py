@@ -65,6 +65,9 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "secret_usage": frozenset({"SELECT"}),
     # The API seals with the active public half; only the executor registers a key.
     "vault_keys": frozenset({"SELECT"}),
+    # The API shows the platform's public key and never selects its sealed half; the executor records each opening.
+    "platform_ssh_keys": frozenset(),
+    "vault_openings": frozenset({"SELECT"}),
 }
 # The sender claims an event FOR UPDATE and sets its dispatched_at, and changes nothing else of it.
 # A secret's fields are changed in place, never its id or group. A value is replaced in place (an upsert on its
@@ -78,6 +81,7 @@ API_COLUMN_GRANTS = (
     }
     | {("secret_values", "secret_id", "SELECT")}
     | {("secret_values", column, "UPDATE") for column in ("vault_key_id", "wrapped_key", "ciphertext")}
+    | {("platform_ssh_keys", column, "SELECT") for column in ("id", "public_key", "origin", "created_at")}
 )
 COLLECTOR_ROLE = "megooitadmin_collector"
 # The collector writes samples, its state table, the check results and the containers it finds, and flags a changed host key with its audit event.
@@ -124,10 +128,19 @@ EXECUTOR_GRANTS: dict[str, frozenset[str]] = {
     "vault_keys": frozenset({"SELECT", "INSERT"}),
     "audit_log": frozenset({"INSERT"}),
     "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
+    # It makes or takes over the platform's SSH key, and deletes it again when a takeover's proof fails (MITA-44).
+    "platform_ssh_keys": frozenset({"SELECT", "INSERT", "DELETE"}),
+    "vault_openings": frozenset({"INSERT"}),
 }
-EXECUTOR_COLUMN_GRANTS = {
-    ("servers", column, "UPDATE") for column in ("host_key_changed_at", "host_key_offered", "host_key_offered_at")
-}
+# Behind the vault door it reads each sealed blob by its row's ID, and nothing else of those rows.
+EXECUTOR_COLUMN_GRANTS = (
+    {("servers", column, "UPDATE") for column in ("host_key_changed_at", "host_key_offered", "host_key_offered_at")}
+    | {("server_desktop_accounts", column, "SELECT") for column in ("id", "password")}
+    | {("notification_channels", column, "SELECT") for column in ("id", "secret")}
+    | {("notification_email", column, "SELECT") for column in ("id", "password")}
+    | {("remote_sessions", column, "SELECT") for column in ("id", "recording_key")}
+    | {("users", column, "SELECT") for column in ("id", "totp_secret", "totp_pending_secret")}
+)
 ROLE_OID = "(SELECT oid FROM pg_roles WHERE rolname = :role)"
 TABLE_GRANTS_SQL = (
     "SELECT c.relname, a.privilege_type FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"

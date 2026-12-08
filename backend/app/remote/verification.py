@@ -21,6 +21,7 @@ from app.auth.service import (
     fail_attempt,
     is_locked,
     lock_user,
+    not_counted,
     register_success,
     target_of,
 )
@@ -33,7 +34,8 @@ async def verify_code(
     db: AsyncSession, request: Request, user: User, auth_session_id: UUID, group_id: UUID, code: str
 ) -> datetime | Refusal:
     """Checks a TOTP code for the group. A right one verifies this browser for the group and returns until when.
-    Wrong codes count towards the account's lock; every event carries the group."""
+    Wrong codes count towards the account's lock; a code the vault could not check is not counted. Every event carries
+    the group."""
     context = {"server_group_id": str(group_id)}
     user = await lock_user(db, user.id)
     now = clock.now()
@@ -41,11 +43,11 @@ async def verify_code(
         await _record_mfa_failed(db, request, user, reason=actions.LOCKED, mfa=True, method="totp", context=context)
         return Refusal(401, "locked")
 
-    reason = await check_second_factor(db, user, code, "totp", now)
-    if reason == actions.UNDECRYPTABLE:
-        # Not counted: the code may be right, the key is what changed.
+    reason = await check_second_factor(db, user, code, "totp")
+    if reason in (actions.UNDECRYPTABLE, actions.VAULT_UNAVAILABLE):
+        # Not counted: the code may be right; the key changed, or the vault did not answer.
         await _record_mfa_failed(db, request, user, reason=reason, mfa=True, method="totp", context=context)
-        return Refusal(401, "undecryptable")
+        return not_counted(reason)
     if reason is not None:
         locked = await fail_attempt(
             db, request, user, action=actions.MFA_FAILED, reason=reason, mfa=True, method="totp", context=context

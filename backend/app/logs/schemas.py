@@ -106,7 +106,7 @@ class LogViewOut(BaseModel):
 
 
 ListingStatus = Literal["ok", "host_key_not_pinned", "host_key_changed", "unreachable", "key_refused", "ssh_error",
-                        "timeout", "not_available", "failed", "worker_unavailable"]
+                        "timeout", "not_available", "failed", "worker_unavailable", "vault_unavailable"]
 LISTING_STATUSES: tuple[str, ...] = get_args(ListingStatus)
 
 

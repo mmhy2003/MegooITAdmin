@@ -81,6 +81,14 @@ describe("listingText", () => {
     }
   });
 
+  it("says the platform's SSH key waits for the vault", () => {
+    for (const what of ["units", "containers"] as const) {
+      expect(listingText("vault_unavailable", what)).toBe(
+        "The platform's SSH key cannot be read right now: the vault is not answering. Try again in a moment.",
+      );
+    }
+  });
+
   it("uses the general message for the other statuses", () => {
     const others: Exclude<ListingStatus, "ok">[] = ["failed", "host_key_not_pinned", "host_key_changed"];
     others.push("unreachable", "key_refused", "ssh_error");

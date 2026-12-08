@@ -17,7 +17,7 @@ DRAW = b"4.rect,1.0,1.0,1.0,2.10,2.10;"
 
 
 @pytest.fixture
-async def desktop(clean_auth):
+async def desktop(clean_auth, vault_door):
     """The row of an RDP desktop of a Windows server, and its recording's key."""
     user, _ = await make_user()
     group = await make_group("production")

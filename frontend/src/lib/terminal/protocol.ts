@@ -19,7 +19,7 @@ export type RefusedDetail =
   | "reason_required"
   | "second_factor_required"
   | "invalid_message";
-export type FailedDetail = "unreachable" | "key_refused" | "ssh_error" | "host_key_changed";
+export type FailedDetail = "unreachable" | "key_refused" | "ssh_error" | "host_key_changed" | "vault_unavailable";
 export type EndReason =
   | "exited"
   | "disconnected"
@@ -138,6 +138,8 @@ export const FAILED_TEXTS: Record<FailedDetail, string> = {
     "The server refused the platform's key for this account. Add the platform's key to the account's authorized_keys.",
   ssh_error: "The SSH connection failed.",
   host_key_changed: "The server presented another host key. The connection stopped before signing in.",
+  vault_unavailable:
+    "The platform's SSH key cannot be read right now: the vault is not answering. Try again in a moment.",
 };
 
 export const ENDED_TEXTS: Record<EndReason, string> = {

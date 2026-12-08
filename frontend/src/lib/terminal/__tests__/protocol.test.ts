@@ -25,7 +25,7 @@ const REFUSED = [
   "second_factor_required",
   "invalid_message",
 ];
-const FAILED = ["unreachable", "key_refused", "ssh_error", "host_key_changed"];
+const FAILED = ["unreachable", "key_refused", "ssh_error", "host_key_changed", "vault_unavailable"];
 const ENDED = [
   "exited",
   "disconnected",
@@ -147,6 +147,12 @@ describe("texts", () => {
 
   it("says the platform's key was refused", () => {
     expect(failedText("key_refused")).toMatch(/platform's key/);
+  });
+
+  it("says the platform's SSH key waits for the vault", () => {
+    expect(failedText("vault_unavailable")).toBe(
+      "The platform's SSH key cannot be read right now: the vault is not answering. Try again in a moment.",
+    );
   });
 
   it("says an Owner ended the session, or that its recording stopped it", () => {

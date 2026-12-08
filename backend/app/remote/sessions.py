@@ -1,7 +1,7 @@
 """The rows of remote sessions, terminals (ssh) and desktops (rdp, vnc), and their audit events. A row is inserted with
 its remote_session.opened event, and closed with its remote_session.closed event, each in one transaction, so no session
-goes unrecorded. Rows a stopped backend left open are closed at start-up. Each row holds its recording's key, wrapped by
-the master key."""
+goes unrecorded. Rows a stopped backend left open are closed at start-up. Each row holds its recording's key, sealed to
+the vault: only the executor opens it, for a replay."""
 
 import uuid
 from dataclasses import dataclass, field
@@ -17,7 +17,10 @@ from app.core.db import SessionLocal
 from app.inventory.models import Server
 from app.remote.actions import REMOTE_SESSION_CLOSED, REMOTE_SESSION_OPENED
 from app.remote.models import RecordingChunk, RemoteSession
-from app.remote.recording_crypto import new_key, wrap_key
+from app.remote.recording_crypto import new_key
+from app.vault import keys
+from app.vault.door import VaultUnavailable
+from app.vault.sealing import seal_value
 
 MAX_OPEN = 10
 SYSTEM = Actor.system("backend")
@@ -126,10 +129,15 @@ async def open_session(
     protocol: str = "ssh",
     port: int | None = None,
 ) -> Opened:
-    """Inserts the row of a shell or desktop that opened, with a new recording key, and records remote_session.opened,
-    in one transaction. `port` is the one connected to, None for the server's own."""
+    """Inserts the row of a shell or desktop that opened, with a new recording key sealed to the vault, and records
+    remote_session.opened, in one transaction. `port` is the one connected to, None for the server's own. No master key
+    registered raises VaultUnavailable, and nothing is stored."""
     session_id, key = uuid.uuid4(), new_key()
     async with SessionLocal() as db:
+        try:
+            sealed = await seal_value(db, "recording-key", session_id, key)
+        except keys.NoMasterKey:
+            raise VaultUnavailable("no master key is registered: the recording's key cannot be sealed") from None
         row = RemoteSession(
             id=session_id,
             user_id=user.id,
@@ -140,7 +148,7 @@ async def open_session(
             protocol=protocol,
             reason=reason,
             source_ip=source.ip if source else None,
-            recording_key=wrap_key(key, session_id),
+            recording_key=sealed,
         )
         db.add(row)
         await db.flush()

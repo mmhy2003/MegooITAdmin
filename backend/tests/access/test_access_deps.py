@@ -15,8 +15,8 @@ CLIENT = ("127.0.0.1", 50000)
 
 
 @pytest.fixture
-async def probe_api(clean_auth, clock):
-    """The real app with four probe routes behind the access dependencies."""
+async def probe_api(clean_auth, clock, vault_door):
+    """The real app with four probe routes behind the access dependencies, and the vault door in-process."""
     app = create_app()
 
     @app.get("/api/probe/owner", dependencies=[Depends(require_owner)])

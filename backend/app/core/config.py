@@ -34,6 +34,18 @@ class Settings(BaseSettings):
     executor_token: str | None = Field(default=None, repr=False)
     # The executor's port on the exec network.
     executor_port: int = Field(default=8100, ge=1, le=65535)
+    # The executor only. The vault door's token for each caller (app/executor/vault_auth.py checks them at start).
+    vault_token_backend: str | None = Field(default=None, repr=False)
+    vault_token_collector: str | None = Field(default=None, repr=False)
+    vault_token_logs: str | None = Field(default=None, repr=False)
+    # The vault door's port and name on the vault network.
+    vault_door_port: int = Field(default=8101, ge=1, le=65535)
+    vault_door_host: str = "vault-door"
+    # A caller only (the backend, the collector, the logs worker): its own vault door token, and where the door is.
+    vault_token: str | None = Field(default=None, repr=False)
+    vault_door_url: str = "http://vault-door:8101"
+    # The backend's one-time re-seal of the old AUTH_SECRET_KEY blobs. The tests turn it off and call it themselves.
+    vault_reseal: bool = True
     # An execution's timeout when the caller names none, and the longest one a caller may ask for: at most a day,
     # the longest run_stdin_script (app/ssh/client.py MAX_STDIN_TIMEOUT) takes.
     executor_timeout_seconds: int = Field(default=60, ge=1)
@@ -62,8 +74,8 @@ class Settings(BaseSettings):
     desktop_recording_max_mb: int = Field(default=1024, ge=1)
     # The shared drive's volume, which guacd mounts too: one folder per desktop session.
     desktop_drive_dir: str = "/var/lib/megooitadmin/drive"
-    # It encrypts the authenticator secrets, so a lost key locks every account out of its second factor. The API
-    # refuses to start without it (create_app and the entrypoint). The collector never gets it.
+    # Optional: the key the values were encrypted with before the vault held them. Only the backend's re-seal reads
+    # it (app/vault/legacy.py), once, to seal those old blobs again. Empty counts as unset. The collector never gets it.
     auth_secret_key: str | None = Field(default=None, repr=False)
     session_idle_minutes: int = 60
     session_absolute_minutes: int = 720
@@ -83,18 +95,16 @@ class Settings(BaseSettings):
     @field_validator("auth_secret_key")
     @classmethod
     def _hex_key(cls, value: str | None) -> str | None:
-        if value is None:
+        if not value:
             return None
         if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
-            raise ValueError(
-                "AUTH_SECRET_KEY must be 64 hexadecimal characters (32 bytes). make up writes one into .env"
-            )
+            raise ValueError("AUTH_SECRET_KEY must be 64 hexadecimal characters (32 bytes), or be left unset")
         return value.lower()
 
     def auth_key(self) -> bytes:
         if self.auth_secret_key is None:
             raise RuntimeError(
-                "AUTH_SECRET_KEY is not set. It encrypts the authenticator secrets: make up writes one into .env"
+                "AUTH_SECRET_KEY is not set. Only the re-seal of values encrypted before the vault needs it"
             )
         return bytes.fromhex(self.auth_secret_key)
 

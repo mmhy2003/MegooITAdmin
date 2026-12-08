@@ -1,6 +1,7 @@
 """The backend's sender of alert messages. It dispatches each new alert event into one delivery per matching channel
 (and one for email), then sends the due deliveries, each in its own transaction that holds the delivery's row, so two
-senders never send the same one. A failed try is retried on RETRY_DELAYS, and given up after MAX_ATTEMPTS."""
+senders never send the same one. A failed try is retried on RETRY_DELAYS, and given up after MAX_ATTEMPTS. Each
+message's secret is opened by the executor's vault door: a door that does not answer is a failed try too."""
 
 import asyncio
 import json
@@ -15,15 +16,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.access.models import RoleGrant
 from app.alerts.models import Alert, AlertEvent
-from app.auth.crypto import SecretUndecryptable
 from app.auth.models import User
 from app.core.config import Settings, get_settings
 from app.inventory.models import Server, ServerGroup
 from app.notify import messages, transports
-from app.notify.crypto import EMAIL_ROW, unseal
 from app.notify.messages import EventView
 from app.notify.models import NotificationChannel, NotificationDelivery, NotificationEmail
 from app.notify.transports import DeliveryFailed, EmailConfig
+from app.vault.crypto import VaultError
+from app.vault.door import door, reason_of
 
 logger = logging.getLogger(__name__)
 
@@ -172,9 +173,9 @@ class Sender:
             return
         channel = await db.get(NotificationChannel, delivery.channel_id)
         try:
-            secret = json.loads(unseal(channel.secret, channel.id.bytes))
-        except SecretUndecryptable:
-            raise DeliveryFailed("undecryptable") from None
+            secret = json.loads((await door().channel_secret(channel.id)).reveal())
+        except VaultError as error:
+            raise DeliveryFailed(reason_of(error)) from None
         allow_http = self._settings.webhook_allow_http
         if channel.kind == "webhook_json":
             await transports.post_json(secret["url"], messages.generic_json(view), allow_http=allow_http)
@@ -188,9 +189,9 @@ class Sender:
         if email.host is None or email.from_address is None:
             raise DeliveryFailed("email_not_set_up")
         try:
-            password = "" if email.password is None else unseal(email.password, EMAIL_ROW)
-        except SecretUndecryptable:
-            raise DeliveryFailed("undecryptable") from None
+            password = "" if email.password is None else (await door().email_password()).reveal().decode()
+        except VaultError as error:
+            raise DeliveryFailed(reason_of(error)) from None
         config = EmailConfig(
             host=email.host,
             port=email.port,

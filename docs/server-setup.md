@@ -18,7 +18,9 @@ sudo sh megoo-setup.sh --check [--user <name>]
 - `--from` is the address the server sees the platform under. The platform cannot know it (NAT, several
   interfaces), so you type it. Several addresses or ranges are separated by commas, as in `authorized_keys`.
 - `--key` is the platform's public key line. The Platform access card shows the whole command with the key filled
-  in, and `make ssh-public-key` prints the key.
+  in, and `make ssh-public-key` prints the key. The executor makes the key at its first start, or takes over the
+  older key file, and keeps the private half sealed in the vault: until it has started once, both say the key is
+  not made yet. An upgrade keeps the same key, so the servers need nothing new.
 - `--user` names another login account. It is never `root`, nor an account with uid 0.
 
 A run takes these steps. Each is safe to repeat: a second run changes nothing and prints the same checks.

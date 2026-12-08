@@ -183,8 +183,19 @@ describe("RecordingPlayer", () => {
     render(<RecordingPlayer sessionId="s-ended" createTerminal={factory} />);
 
     expect(
-      await screen.findByText("This recording cannot be read: AUTH_SECRET_KEY changed since it was made."),
+      await screen.findByText("This recording cannot be read: its key does not open in the vault."),
     ).toBeInTheDocument();
+    expect(screen.queryByText(/AUTH_SECRET_KEY/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Play" })).not.toBeInTheDocument();
+    expect(terminals).toEqual([]);
+  });
+
+  it("says when the vault is not answering", async () => {
+    vi.mocked(fetchRecording).mockRejectedValue(new ApiError(503, "vault_unavailable"));
+    render(<RecordingPlayer sessionId="s-ended" createTerminal={factory} />);
+
+    const text = "This recording cannot be opened right now: the vault is not answering. Try again in a moment.";
+    expect(await screen.findByText(text)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Play" })).not.toBeInTheDocument();
     expect(terminals).toEqual([]);
   });

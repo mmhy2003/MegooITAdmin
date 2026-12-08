@@ -20,6 +20,7 @@ from app.vault.value import SecretValue
 pytestmark = pytest.mark.usefixtures("clean_vault")
 
 INSUFFICIENT_PRIVILEGE = "42501"
+UNIQUE_VIOLATION = "23505"
 VAULT_TABLES = ("vault_keys", "secrets", "secret_values", "secret_grants", "secret_usage")
 
 
@@ -291,3 +292,48 @@ async def test_a_canary_value_appears_nowhere_in_the_database():
             for row in rows:
                 for form in forms:
                     assert form not in row, f"a form of the canary appears in {table}"
+
+
+async def test_only_the_executor_selects_platform_ssh_keys_sealed():
+    async with SessionLocal() as session:
+        await assert_denied(session, "SELECT sealed FROM platform_ssh_keys")
+        await assert_denied(session, "SELECT * FROM platform_ssh_keys")
+        await session.execute(text("SELECT id, public_key, origin, created_at FROM platform_ssh_keys"))
+
+    async with owner_session() as session:
+        roles = (
+            await session.execute(
+                text(
+                    r"SELECT rolname FROM pg_roles r WHERE NOT r.rolsuper AND r.rolname NOT LIKE 'pg\_%'"
+                    " AND r.oid <> (SELECT relowner FROM pg_class"
+                    " WHERE relname = 'platform_ssh_keys' AND relnamespace = 'public'::regnamespace)"
+                    " AND has_column_privilege(r.oid, 'public.platform_ssh_keys', 'sealed', 'SELECT')"
+                    " ORDER BY rolname"
+                )
+            )
+        ).scalars()
+        assert list(roles) == [EXECUTOR_ROLE]
+
+
+async def test_the_api_cannot_add_a_vault_openings_row():
+    async with SessionLocal() as session:
+        await assert_denied(
+            session, "INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'ssh-key', 'backend')"
+        )
+
+
+async def test_a_second_platform_key_row_is_refused():
+    insert = (
+        "INSERT INTO platform_ssh_keys (id, public_key, sealed, origin)"
+        " VALUES (gen_random_uuid(), 'ssh-ed25519 AAAA probe', '\\x00', 'created')"
+    )
+    # One transaction, rolled back: no row is left for the next test.
+    async with owner_session() as session:
+        await session.execute(text("DELETE FROM platform_ssh_keys"))
+        await session.execute(text(insert))
+        with pytest.raises(IntegrityError) as exc:
+            await session.execute(text(insert))
+        await session.rollback()
+
+    assert exc.value.orig.sqlstate == UNIQUE_VIOLATION
+    assert "platform_ssh_keys_one_row_idx" in str(exc.value.orig)

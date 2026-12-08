@@ -29,6 +29,15 @@ _VALUE_AD = b"secret-value:"
 _WRAP_INFO = b"megooitadmin vault data key:"
 _UNSUPPORTED = "the installed cryptography has no ML-KEM-1024: install cryptography 50.0.2 or newer from its PyPI wheels"
 _UNDECRYPTABLE = "the value cannot be decrypted"
+# A sealed blob: one vault-held value in one column, bound to its purpose and its row.
+BLOB_MARKER = b"MGVAULT\x01"
+PURPOSES = frozenset(
+    {"ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key", "totp-secret"}
+)
+_BLOB_INFO = b"megooitadmin vault "
+_KEY_ID_SIZE = 16
+_LENGTH_SIZE = 2  # the wrapped key's length, big-endian
+_BLOB_HEADER_SIZE = len(BLOB_MARKER) + _KEY_ID_SIZE + _LENGTH_SIZE
 
 
 class VaultError(RuntimeError):
@@ -139,5 +148,66 @@ def open_sealed(key: MasterKey, secret_id: UUID, wrapped_key: bytes, ciphertext:
     nonce, sealed = ciphertext[:NONCE_SIZE], ciphertext[NONCE_SIZE:]
     try:
         return AESGCM(data_key).decrypt(nonce, sealed, _VALUE_AD + secret_id.bytes)
+    except (InvalidTag, ValueError):
+        raise ValueUndecryptable(_UNDECRYPTABLE) from None
+
+
+def _label(purpose: str, bound_to: str) -> bytes:
+    if purpose not in PURPOSES:
+        raise ValueError("an unknown purpose")
+    if not bound_to:
+        raise ValueError("a sealed blob is bound to a row")
+    return f"{purpose}:{bound_to}".encode()
+
+
+def is_sealed_blob(blob: bytes | None) -> bool:
+    """Whether a column holds a sealed blob, not an old value or nothing."""
+    return blob is not None and len(blob) > _BLOB_HEADER_SIZE and blob.startswith(BLOB_MARKER)
+
+
+def blob_key_id(blob: bytes) -> UUID:
+    """The ID of the master key a blob was sealed to."""
+    if not is_sealed_blob(blob):
+        raise ValueUndecryptable(_UNDECRYPTABLE)
+    return UUID(bytes=blob[len(BLOB_MARKER) : len(BLOB_MARKER) + _KEY_ID_SIZE])
+
+
+def seal_blob(
+    public_half: hpke.MLKEM1024P384PublicKey, vault_key_id: UUID, purpose: str, bound_to: str, value: bytes
+) -> bytes:
+    """Seals one value for one purpose of one row: marker, key ID, wrapped key length, wrapped key, nonce and
+    ciphertext. The label purpose:row is bound into both layers."""
+    label = _label(purpose, bound_to)
+    if not 1 <= len(value) <= MAX_VALUE_SIZE:
+        raise ValueTooLarge(f"a value is 1 byte to {MAX_VALUE_SIZE} bytes")
+    data_key = os.urandom(DATA_KEY_SIZE)
+    nonce = os.urandom(NONCE_SIZE)
+    ciphertext = nonce + AESGCM(data_key).encrypt(nonce, value, label)
+    wrapped = _suite().encrypt(data_key, public_half, _BLOB_INFO + label)
+    return BLOB_MARKER + vault_key_id.bytes + len(wrapped).to_bytes(_LENGTH_SIZE, "big") + wrapped + ciphertext
+
+
+def open_blob(key: MasterKey, purpose: str, bound_to: str, blob: bytes) -> bytes:
+    """Opens a sealed blob of this purpose and row. Any failure is ValueUndecryptable, whichever part failed."""
+    try:
+        label = _label(purpose, bound_to)
+    except ValueError:
+        raise ValueUndecryptable(_UNDECRYPTABLE) from None
+    if not is_sealed_blob(blob):
+        raise ValueUndecryptable(_UNDECRYPTABLE)
+    length = int.from_bytes(blob[_BLOB_HEADER_SIZE - _LENGTH_SIZE : _BLOB_HEADER_SIZE], "big")
+    wrapped = blob[_BLOB_HEADER_SIZE : _BLOB_HEADER_SIZE + length]
+    ciphertext = blob[_BLOB_HEADER_SIZE + length :]
+    if len(wrapped) != length or len(ciphertext) <= NONCE_SIZE:
+        raise ValueUndecryptable(_UNDECRYPTABLE)
+    try:
+        data_key = _suite().decrypt(wrapped, key.private_half(), _BLOB_INFO + label)
+    except (InvalidTag, ValueError):
+        raise ValueUndecryptable(_UNDECRYPTABLE) from None
+    if len(data_key) != DATA_KEY_SIZE:
+        raise ValueUndecryptable(_UNDECRYPTABLE)
+    nonce, sealed = ciphertext[:NONCE_SIZE], ciphertext[NONCE_SIZE:]
+    try:
+        return AESGCM(data_key).decrypt(nonce, sealed, label)
     except (InvalidTag, ValueError):
         raise ValueUndecryptable(_UNDECRYPTABLE) from None

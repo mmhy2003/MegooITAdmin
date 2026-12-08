@@ -1,20 +1,27 @@
 """Owners and Auditors replay an ended session's recording as one stream, never cached, and each replay is recorded.
-A live session, a deleted or missing recording, and a key that no longer unwraps are refused without an event."""
+The recording's key is opened by the executor's vault door, and each opening is in vault_openings. A live session, a
+deleted or missing recording, a key that does not open and a vault door that does not answer are refused without an
+event."""
 
+import os
 from uuid import UUID, uuid4
 
+import pytest
 from auth_helpers import add_grant, events, make_group, make_server, signed_in
 from conftest import owner_session
+from httpx import MockTransport, Request, Response
 from remote_helpers import a_source
-from sqlalchemy import func, text, update
+from sqlalchemy import func, select, text, update
+from vault_door_helpers import BACKEND_TOKEN, refusing_door
 
 from app.desktop import guac
 from app.remote import sessions
 from app.remote.actions import REMOTE_SESSION_RECORDING_PLAYED
 from app.remote.models import RemoteSession
 from app.remote.recording import END, MAGIC, OUTPUT, RESIZE, Recorder, RecEvent, decode, resize_data
-from app.remote.recording_crypto import wrap_key
 from app.remote.sessions import SYSTEM
+from app.vault.door import VaultDoor, mark_resealed, unmark_resealed, use_door
+from app.vault.models import VaultOpening
 
 
 def _url(session_id: UUID) -> str:
@@ -97,14 +104,83 @@ async def test_a_live_a_deleted_and_an_unrecorded_session_are_refused_without_an
     assert await events(REMOTE_SESSION_RECORDING_PLAYED) == []
 
 
-async def test_a_key_that_does_not_unwrap_gives_409_undecryptable_without_an_event(api, clock):
+async def _key_of(session_id: UUID) -> bytes:
+    async with owner_session() as db:
+        return await db.scalar(select(RemoteSession.recording_key).where(RemoteSession.id == session_id))
+
+
+async def _openings(session_id: UUID) -> list[VaultOpening]:
+    async with owner_session() as db:
+        return list((await db.scalars(select(VaultOpening).where(VaultOpening.target_id == session_id))).all())
+
+
+@pytest.fixture
+def not_resealed():
+    unmark_resealed()
+    yield
+    unmark_resealed()
+
+
+async def test_a_replay_opens_the_key_through_the_door_and_records_the_opening(api, clock):
     group = await make_group("staging")
     server = await make_server(group.id, "web-1")
     async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
         opened = await _recorded(server, owner)
-        await _set_row(opened.id, recording_key=wrap_key(opened.key, uuid4()))
+        assert await _openings(opened.id) == []
+        answer = await client.get(_url(opened.id))
+    assert answer.status_code == 200, answer.text
+    [opening] = await _openings(opened.id)
+    assert (opening.kind, opening.target_id, opening.caller) == ("recording-key", opened.id, "backend")
+
+
+async def test_a_replay_with_the_door_down_gives_503_vault_unavailable_without_an_event(api, clock):
+    group = await make_group("staging")
+    server = await make_server(group.id, "web-1")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        opened = await _recorded(server, owner)
+        use_door(refusing_door())
+        answer = await client.get(_url(opened.id))
+    assert (answer.status_code, answer.json()) == (503, {"detail": "vault_unavailable"})
+    assert await events(REMOTE_SESSION_RECORDING_PLAYED) == []
+
+
+async def test_a_key_that_does_not_open_gives_409_undecryptable_without_an_event(api, clock):
+    group = await make_group("staging")
+    server = await make_server(group.id, "web-1")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        opened = await _recorded(server, owner)
+        other = await _recorded(server, owner)
+        await _set_row(opened.id, recording_key=await _key_of(other.id))
         answer = await client.get(_url(opened.id))
         assert (answer.status_code, answer.json()) == (409, {"detail": "undecryptable"})
+    assert await events(REMOTE_SESSION_RECORDING_PLAYED) == []
+
+
+async def test_a_key_not_resealed_gives_503_before_the_reseal_and_409_after(api, clock, not_resealed):
+    group = await make_group("staging")
+    server = await make_server(group.id, "web-1")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        opened = await _recorded(server, owner)
+        await _set_row(opened.id, recording_key=os.urandom(60))  # an old blob, under AUTH_SECRET_KEY
+        answer = await client.get(_url(opened.id))
+        assert (answer.status_code, answer.json()) == (503, {"detail": "vault_unavailable"})
+        mark_resealed()
+        answer = await client.get(_url(opened.id))
+        assert (answer.status_code, answer.json()) == (409, {"detail": "undecryptable"})
+    assert await events(REMOTE_SESSION_RECORDING_PLAYED) == []
+
+
+async def test_a_key_gone_by_the_time_the_door_reads_it_gives_410_recording_deleted(api, clock):
+    def not_found(request: Request) -> Response:
+        return Response(404, json={"detail": "not_found"})
+
+    group = await make_group("staging")
+    server = await make_server(group.id, "web-1")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        opened = await _recorded(server, owner)
+        use_door(VaultDoor("http://vault-door:8101", BACKEND_TOKEN, transport=MockTransport(not_found)))
+        answer = await client.get(_url(opened.id))
+    assert (answer.status_code, answer.json()) == (410, {"detail": "recording_deleted"})
     assert await events(REMOTE_SESSION_RECORDING_PLAYED) == []
 
 

@@ -27,7 +27,6 @@ from app.inventory.schemas import ServerGroupOut
 from app.inventory.server_schemas import ConnectionSettings
 from app.remote import actions, file_events, history, live, recording, sessions, verification
 from app.remote.policy import SessionPolicy, allowed_at, apply_policy, hours_problem, local_time, policy_of
-from app.remote.recording_crypto import RecordingUndecryptable, unwrap_key
 from app.remote.schemas import (
     FileActionList,
     FileActionOut,
@@ -39,6 +38,8 @@ from app.remote.schemas import (
     TerminateIn,
     TerminateOut,
 )
+from app.vault.crypto import VaultError
+from app.vault.door import OpeningNotFound, door, reason_of
 
 router = APIRouter()
 
@@ -124,7 +125,8 @@ async def give_second_factor(
     group_id: UUID, body: SecondFactorIn, request: Request, db: DbSession, session: CurrentSession, user: CurrentUser
 ) -> SecondFactorOut | JSONResponse:
     """A current authenticator code opens the group's terminals and desktops to this browser for 10 minutes. A wrong
-    code counts towards the account's lock: 401 wrong_code, locked or undecryptable."""
+    code counts towards the account's lock: 401 wrong_code, locked or undecryptable. A vault door that does not
+    answer: 503 vault_unavailable, not counted."""
     result = await verification.verify_code(db, request, user, session.id, group_id, body.code)
     if isinstance(result, Refusal):
         return refused(result)
@@ -198,8 +200,9 @@ async def replay_recording(session_id: UUID, request: Request, db: DbSession, us
     """The ended session's recording as one stream, decrypted piece by piece, never cached and never offered as a
     download: a terminal's in the recording format, a desktop's as a Guacamole dump marked X-Recording-Format:
     guacamole. A GET changes no state, so it records remote_session.recording_played with record_alone before the
-    stream starts and declares no audited(). A live session: 409 still_live; a deleted recording: 410
-    recording_deleted; none was made: 410 not_recorded; a key that no longer unwraps: 409 undecryptable."""
+    stream starts and declares no audited(). The recording's key is opened by the executor's vault door. A live
+    session: 409 still_live; a deleted recording: 410 recording_deleted; none was made: 410 not_recorded; a key that
+    does not open: 409 undecryptable; a vault door that does not hand it over: 503 vault_unavailable."""
     found = await history.facts_of(db, session_id)
     if found is None:
         raise HTTPException(404, "not_found")
@@ -211,9 +214,12 @@ async def replay_recording(session_id: UUID, request: Request, db: DbSession, us
     if row.recording_key is None:
         raise HTTPException(410, "not_recorded")
     try:
-        key = unwrap_key(row.recording_key, row.id)
-    except RecordingUndecryptable:
-        raise HTTPException(409, "undecryptable") from None
+        key = (await door().recording_key(row.id)).reveal()
+    except OpeningNotFound:  # deleted since the row was read
+        raise HTTPException(410, "recording_deleted") from None
+    except VaultError as error:
+        reason = reason_of(error)
+        raise HTTPException(503 if reason == "vault_unavailable" else 409, reason) from None
     await record_alone(
         sessions.session_event(
             actions.REMOTE_SESSION_RECORDING_PLAYED,

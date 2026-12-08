@@ -20,7 +20,7 @@ from app.remote.retention import Sweeper
 
 
 @pytest.fixture
-async def setting(clean_auth, clock):
+async def setting(clean_auth, clock, vault_door):
     """A person, and a server of a group that keeps recordings 30 days."""
     user, _ = await make_user()
     group = await make_group("production")

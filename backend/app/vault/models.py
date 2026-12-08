@@ -131,3 +131,49 @@ class SecretUsage(Base):
     server_name: Mapped[str | None] = mapped_column(Text)
     tool: Mapped[str | None] = mapped_column(Text)
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+SSH_KEY_ORIGINS = ("created", "taken_over")
+OPENING_KINDS = ("ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key")
+OPENING_CALLERS = ("backend", "collector", "logs")
+
+
+def _in(values: tuple[str, ...]) -> str:
+    return ", ".join(f"'{v}'" for v in values)
+
+
+class PlatformSshKey(Base):
+    """The platform's SSH key: its authorized_keys line, and the private key as a sealed blob. At most one row; only
+    the executor's role selects `sealed` (migration 0023)."""
+
+    __tablename__ = "platform_ssh_keys"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="platform_ssh_keys_pkey"),
+        CheckConstraint(f"origin IN ({_in(SSH_KEY_ORIGINS)})", name="platform_ssh_keys_origin_check"),
+        Index("platform_ssh_keys_one_row_idx", text("(true)"), unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
+    public_key: Mapped[str] = mapped_column(Text)
+    sealed: Mapped[bytes] = mapped_column(LargeBinary)
+    origin: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class VaultOpening(Base):
+    """One opening that returned a value, written by the executor before it opens the blob. The target is the account,
+    channel or session; none for the SSH key and the email password."""
+
+    __tablename__ = "vault_openings"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="vault_openings_pkey"),
+        CheckConstraint(f"kind IN ({_in(OPENING_KINDS)})", name="vault_openings_kind_check"),
+        CheckConstraint(f"caller IN ({_in(OPENING_CALLERS)})", name="vault_openings_caller_check"),
+        Index("vault_openings_opened_at_idx", "opened_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
+    kind: Mapped[str] = mapped_column(Text)
+    target_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    caller: Mapped[str] = mapped_column(Text)
+    opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

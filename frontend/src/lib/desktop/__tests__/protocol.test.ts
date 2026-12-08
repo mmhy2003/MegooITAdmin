@@ -34,6 +34,7 @@ const FAILED = [
   "guacd_unavailable",
   "desktop_error",
   "undecryptable",
+  "vault_unavailable",
   "client_failed",
   "signed_out",
 ];
@@ -161,6 +162,9 @@ describe("texts", () => {
     expect(desktopFailedText("guacd_unavailable")).toBe("The desktop service (guacd) is not running.");
     expect(desktopFailedText("undecryptable")).toBe(
       "The account's password cannot be read any more. An Admin must set it again.",
+    );
+    expect(desktopFailedText("vault_unavailable")).toBe(
+      "The account's password cannot be read right now: the vault is not answering. Try again in a moment.",
     );
     expect(desktopFailedText("client_failed")).toBe(
       "This page could not show the desktop. Reload the page and connect again.",
