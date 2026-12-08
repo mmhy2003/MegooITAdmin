@@ -935,5 +935,27 @@ def test_0024_goes_down_and_up_again():
     assert _agent_objects() == [(*AGENT_TABLES, True, True)]
 
 
+GATE_FUNCTIONS = ("approval_request_hash", "approvals_check_state")
+GATE_TRIGGERS = ("approvals_state_check",)
+
+
+def _gate_objects() -> list:
+    functions = ", ".join(repr(f) for f in GATE_FUNCTIONS)
+    triggers = ", ".join(repr(t) for t in GATE_TRIGGERS)
+    return _fetch(
+        f"SELECT (SELECT count(*) FROM pg_proc WHERE proname IN ({functions})),"
+        f" (SELECT count(*) FROM pg_trigger WHERE tgname IN ({triggers}))"
+    )
+
+
+def test_0025_goes_down_and_up_again():
+    command.downgrade(_config(), "0024")
+    try:
+        assert _gate_objects() == [(0, 0)]
+    finally:
+        upgrade_to_head()
+    assert _gate_objects() == [(len(GATE_FUNCTIONS), len(GATE_TRIGGERS))]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())
