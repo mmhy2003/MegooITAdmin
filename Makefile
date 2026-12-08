@@ -47,23 +47,24 @@ help:
 	@echo ""
 	@echo "Without STACK, up, upgrade, down, logs, migrate, shell-backend, setup-code, reset-mfa, reset-password and ssh-public-key act on the real instance."
 
-# Only the real instance reads .env. A missing file is created with the five passwords, AUTH_SECRET_KEY and the three
-# vault door tokens. A file without POSTGRES_API_PASSWORD, AUTH_SECRET_KEY, POSTGRES_COLLECTOR_PASSWORD,
-# POSTGRES_LOGS_PASSWORD, POSTGRES_EXECUTOR_PASSWORD, VAULT_TOKEN_BACKEND, VAULT_TOKEN_COLLECTOR or VAULT_TOKEN_LOGS
-# gets the missing line appended. No line is ever changed or removed. EXECUTOR_TOKEN is never written: the executor's
-# door stays shut until the gateway brings a token (Phase 4).
+# Only the real instance reads .env. A missing file is created with the five passwords and the three vault door
+# tokens. A file without POSTGRES_API_PASSWORD, POSTGRES_COLLECTOR_PASSWORD, POSTGRES_LOGS_PASSWORD,
+# POSTGRES_EXECUTOR_PASSWORD, VAULT_TOKEN_BACKEND, VAULT_TOKEN_COLLECTOR or VAULT_TOKEN_LOGS gets the missing line
+# appended. No line is ever changed or removed: an older file keeps its AUTH_SECRET_KEY, which the backend's re-seal
+# reads once, but a key is never written. Nor is EXECUTOR_TOKEN: the executor's door stays shut until the gateway
+# brings a token (Phase 4).
 .env:
 	@if [ ! -e .env ]; then \
 		pw=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); api=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
-		key=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); col=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
+		col=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
 		logs=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); exe=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
 		vback=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); vcol=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
 		vlogs=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
-		if ! printf '%s%s%s%s%s%s%s%s%s' "$$pw" "$$api" "$$key" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" | grep -Eqx '[0-9a-f]{416}'; then \
+		if ! printf '%s%s%s%s%s%s%s%s' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" | grep -Eqx '[0-9a-f]{352}'; then \
 			echo "Could not read a random password from /dev/urandom: .env was not written." >&2; exit 1; \
 		fi; \
-		(umask 077; printf 'POSTGRES_PASSWORD=%s\nPOSTGRES_API_PASSWORD=%s\nPOSTGRES_COLLECTOR_PASSWORD=%s\nPOSTGRES_LOGS_PASSWORD=%s\nPOSTGRES_EXECUTOR_PASSWORD=%s\nAUTH_SECRET_KEY=%s\nVAULT_TOKEN_BACKEND=%s\nVAULT_TOKEN_COLLECTOR=%s\nVAULT_TOKEN_LOGS=%s\n' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$key" "$$vback" "$$vcol" "$$vlogs" > .env); \
-		echo "Created .env with new database passwords, the key that encrypts the authenticator secrets and the vault door's tokens. Keep this file: the database keeps the owner's password it was first started with."; \
+		(umask 077; printf 'POSTGRES_PASSWORD=%s\nPOSTGRES_API_PASSWORD=%s\nPOSTGRES_COLLECTOR_PASSWORD=%s\nPOSTGRES_LOGS_PASSWORD=%s\nPOSTGRES_EXECUTOR_PASSWORD=%s\nVAULT_TOKEN_BACKEND=%s\nVAULT_TOKEN_COLLECTOR=%s\nVAULT_TOKEN_LOGS=%s\n' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" > .env); \
+		echo "Created .env with new database passwords and the vault door's tokens. Keep this file: the database keeps the owner's password it was first started with."; \
 	else \
 		if ! grep -q '^POSTGRES_API_PASSWORD=' .env; then \
 			api=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
@@ -73,15 +74,6 @@ help:
 			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
 			printf 'POSTGRES_API_PASSWORD=%s\n' "$$api" >> .env; \
 			echo "Added POSTGRES_API_PASSWORD to .env: the backend now serves as the restricted role megooitadmin_api."; \
-		fi; \
-		if ! grep -q '^AUTH_SECRET_KEY=' .env; then \
-			key=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
-			if ! printf '%s' "$$key" | grep -Eqx '[0-9a-f]{64}'; then \
-				echo "Could not read a random key from /dev/urandom: .env was not changed." >&2; exit 1; \
-			fi; \
-			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
-			printf 'AUTH_SECRET_KEY=%s\n' "$$key" >> .env; \
-			echo "Added AUTH_SECRET_KEY to .env: it encrypts the authenticator secrets. Keep this file."; \
 		fi; \
 		if ! grep -q '^POSTGRES_COLLECTOR_PASSWORD=' .env; then \
 			col=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \

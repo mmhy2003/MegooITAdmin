@@ -9,8 +9,6 @@ services:
       DATABASE_COLLECTOR_URL: postgresql+asyncpg://megooitadmin_collector:megooitadmincollector@db:5432/${DB_NAME}
       DATABASE_LOGS_URL: postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@db:5432/${DB_NAME}
       DATABASE_EXECUTOR_URL: postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@db:5432/${DB_NAME}
-      # The throwaway key of every test set.
-      AUTH_SECRET_KEY: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
     depends_on:
       db:
         condition: service_healthy

@@ -19,8 +19,6 @@ pytestmark = pytest.mark.docker
 TESTS = Path(__file__).resolve().parent
 VERSIONS = TESTS.parent / "migrations" / "versions"
 FAILING_REVISION = TESTS / "fixtures" / "9999_fails.py"
-# The throwaway key of every test set.
-TEST_KEY = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 
 
 def _env(name: str) -> str:
@@ -110,7 +108,6 @@ def test_it_refuses_to_serve_when_a_migration_fails():
         {
             "DATABASE_URL": _url("megooitadmin_api:megooitadminapi"),
             "DATABASE_OWNER_URL": _url("megooitadmin:megooitadmin"),
-            "AUTH_SECRET_KEY": TEST_KEY,
         },
         "-v", f"{FAILING_REVISION}:/app/migrations/versions/9999_fails.py:ro",
     )
@@ -125,7 +122,7 @@ def test_it_refuses_to_serve_when_a_migration_fails():
 
 def test_it_refuses_to_serve_as_any_other_role():
     owner = _url("megooitadmin:megooitadmin")
-    result = _run_once({"DATABASE_URL": owner, "DATABASE_OWNER_URL": owner, "AUTH_SECRET_KEY": TEST_KEY})
+    result = _run_once({"DATABASE_URL": owner, "DATABASE_OWNER_URL": owner})
     output = result.stdout + result.stderr
     assert result.returncode != 0, output
     assert "Applying database migrations..." in output
@@ -134,17 +131,6 @@ def test_it_refuses_to_serve_as_any_other_role():
     assert "megooitadmin:megooitadmin@" not in output
 
 
-def test_it_refuses_to_serve_without_the_auth_secret_key():
-    result = _run_once(
-        {
-            "DATABASE_URL": _url("megooitadmin_api:megooitadminapi"),
-            "DATABASE_OWNER_URL": _url("megooitadmin:megooitadmin"),
-        }
-    )
-    output = result.stdout + result.stderr
-    assert result.returncode != 0, output
-    assert "AUTH_SECRET_KEY is not set" in output
-    assert "Uvicorn running" not in output
 
 
 def test_the_image_runs_the_logs_worker():
@@ -285,6 +271,16 @@ def test_the_server_holds_none_of_the_owners_the_collectors_or_the_logs_url():
     names = {entry.split("=", 1)[0] for entry in _exec("cat", "/proc/1/environ").split("\0") if entry}
     assert "DATABASE_URL" in names
     assert not names & {"DATABASE_OWNER_URL", "DATABASE_COLLECTOR_URL", "DATABASE_LOGS_URL", "DATABASE_EXECUTOR_URL"}
+
+
+async def test_it_serves_without_the_auth_secret_key():
+    # The image set's backend gets no AUTH_SECRET_KEY (tools/test-services/docker-compose.image.yml): the vault holds
+    # every credential, and only the re-seal of an older install reads the key.
+    names = {entry.split("=", 1)[0] for entry in _exec("cat", "/proc/1/environ").split("\0") if entry}
+    assert "AUTH_SECRET_KEY" not in names
+    async with httpx.AsyncClient(base_url=_env("BACKEND_URL")) as client:
+        response = await client.get("/api/health")
+    assert response.status_code == 200
 
 
 def test_the_log_of_a_fresh_install_holds_a_setup_code():

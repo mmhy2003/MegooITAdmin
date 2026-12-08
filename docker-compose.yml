@@ -54,7 +54,8 @@ services:
       DATABASE_LOGS_URL: postgresql+asyncpg://megooitadmin_logs:${POSTGRES_LOGS_PASSWORD:?POSTGRES_LOGS_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
       # The same for the executor's role.
       DATABASE_EXECUTOR_URL: postgresql+asyncpg://megooitadmin_executor:${POSTGRES_EXECUTOR_PASSWORD:?POSTGRES_EXECUTOR_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
-      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:?AUTH_SECRET_KEY is not set. Run make up or see .env.example}
+      # Optional: only the re-seal of the values encrypted before the vault reads it, once (app/vault/reseal.py).
+      AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
       SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-60}
       SESSION_ABSOLUTE_MINUTES: ${SESSION_ABSOLUTE_MINUTES:-720}
       API_DOCS: ${API_DOCS:-false}

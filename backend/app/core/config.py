@@ -74,8 +74,8 @@ class Settings(BaseSettings):
     desktop_recording_max_mb: int = Field(default=1024, ge=1)
     # The shared drive's volume, which guacd mounts too: one folder per desktop session.
     desktop_drive_dir: str = "/var/lib/megooitadmin/drive"
-    # It encrypts the authenticator secrets, so a lost key locks every account out of its second factor. The API
-    # refuses to start without it (create_app and the entrypoint). The collector never gets it.
+    # Optional: the key the values were encrypted with before the vault held them. Only the backend's re-seal reads
+    # it (app/vault/legacy.py), once, to seal those old blobs again. Empty counts as unset. The collector never gets it.
     auth_secret_key: str | None = Field(default=None, repr=False)
     session_idle_minutes: int = 60
     session_absolute_minutes: int = 720
@@ -95,18 +95,16 @@ class Settings(BaseSettings):
     @field_validator("auth_secret_key")
     @classmethod
     def _hex_key(cls, value: str | None) -> str | None:
-        if value is None:
+        if not value:
             return None
         if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
-            raise ValueError(
-                "AUTH_SECRET_KEY must be 64 hexadecimal characters (32 bytes). make up writes one into .env"
-            )
+            raise ValueError("AUTH_SECRET_KEY must be 64 hexadecimal characters (32 bytes), or be left unset")
         return value.lower()
 
     def auth_key(self) -> bytes:
         if self.auth_secret_key is None:
             raise RuntimeError(
-                "AUTH_SECRET_KEY is not set. It encrypts the authenticator secrets: make up writes one into .env"
+                "AUTH_SECRET_KEY is not set. Only the re-seal of values encrypted before the vault needs it"
             )
         return bytes.fromhex(self.auth_secret_key)
 

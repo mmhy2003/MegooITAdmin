@@ -50,11 +50,12 @@ def test_auth_secret_key_is_optional_and_auth_key_names_it(monkeypatch):
         settings.auth_key()
 
 
-def test_the_app_refuses_to_start_without_the_key():
-    from app.main import create_app
-
-    with pytest.raises(RuntimeError, match="AUTH_SECRET_KEY is not set"):
-        create_app(Settings(database_url=URL, auth_secret_key=None))
+@pytest.mark.parametrize("value", ["", None])
+def test_an_empty_auth_secret_key_counts_as_unset(monkeypatch, value):
+    # Compose passes ${AUTH_SECRET_KEY:-}: an installation whose .env has no key gets an empty variable.
+    monkeypatch.setenv("AUTH_SECRET_KEY", "")
+    settings = Settings(database_url=URL) if value is None else Settings(database_url=URL, auth_secret_key=value)
+    assert settings.auth_secret_key is None
 
 
 def test_the_collector_settings_have_their_defaults(monkeypatch):

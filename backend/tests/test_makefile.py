@@ -174,7 +174,6 @@ def assert_a_second_run_changes_nothing(workdir: Path) -> None:
     assert (env_file.read_text(), env_file.stat().st_mtime_ns) == (content, mtime)
 
 
-KEY_LINE = r"AUTH_SECRET_KEY=[0-9a-f]{64}\n"
 COLLECTOR_LINE = r"POSTGRES_COLLECTOR_PASSWORD=[0-9a-f]{32}\n"
 LOGS_LINE = r"POSTGRES_LOGS_PASSWORD=[0-9a-f]{32}\n"
 EXECUTOR_LINE = r"POSTGRES_EXECUTOR_PASSWORD=[0-9a-f]{32}\n"
@@ -191,21 +190,23 @@ COMPLETE_VAULT_TOKENS = "".join(
 )
 
 
-def test_the_env_rule_writes_five_random_passwords_a_key_and_three_vault_tokens_only_its_owner_can_read(workdir):
+def test_the_env_rule_writes_five_random_passwords_and_three_vault_tokens_only_its_owner_can_read(workdir):
     first = make(workdir, ".env")
     assert first.returncode == 0, first.stderr
     assert "Created .env" in first.stdout
     env_file = workdir / ".env"
+    # No AUTH_SECRET_KEY: the vault holds every credential, and only the re-seal of an older install reads it.
     match = re.fullmatch(
         r"POSTGRES_PASSWORD=([0-9a-f]{32})\nPOSTGRES_API_PASSWORD=([0-9a-f]{32})\n"
         r"POSTGRES_COLLECTOR_PASSWORD=([0-9a-f]{32})\nPOSTGRES_LOGS_PASSWORD=([0-9a-f]{32})\n"
-        r"POSTGRES_EXECUTOR_PASSWORD=([0-9a-f]{32})\nAUTH_SECRET_KEY=([0-9a-f]{64})\n"
+        r"POSTGRES_EXECUTOR_PASSWORD=([0-9a-f]{32})\n"
         r"VAULT_TOKEN_BACKEND=([0-9a-f]{64})\nVAULT_TOKEN_COLLECTOR=([0-9a-f]{64})\nVAULT_TOKEN_LOGS=([0-9a-f]{64})\n",
         env_file.read_text(),
     )
     assert match
     assert len({match.group(1), match.group(2), match.group(3), match.group(4), match.group(5)}) == 5
-    assert len({match.group(6), match.group(7), match.group(8), match.group(9)}) == 4
+    assert len({match.group(6), match.group(7), match.group(8)}) == 3
+    assert "AUTH_SECRET_KEY" not in first.stdout
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
 
@@ -218,7 +219,7 @@ def test_the_env_rule_adds_the_api_password_to_an_older_env(workdir):
     result = make(workdir, ".env")
     assert result.returncode == 0, result.stderr
     assert "Added POSTGRES_API_PASSWORD" in result.stdout
-    assert "Added AUTH_SECRET_KEY" in result.stdout
+    assert "AUTH_SECRET_KEY" not in result.stdout
     assert "Added POSTGRES_COLLECTOR_PASSWORD" in result.stdout
     assert "Added POSTGRES_LOGS_PASSWORD" in result.stdout
     assert "Added POSTGRES_EXECUTOR_PASSWORD" in result.stdout
@@ -226,25 +227,25 @@ def test_the_env_rule_adds_the_api_password_to_an_older_env(workdir):
     content = env_file.read_text()
     assert content.startswith(original)
     added = (
-        r"POSTGRES_API_PASSWORD=[0-9a-f]{32}\n" + KEY_LINE + COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES
+        r"POSTGRES_API_PASSWORD=[0-9a-f]{32}\n" + COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES
     )
     assert re.fullmatch(added, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
 
 
-def test_the_env_rule_adds_only_the_key_to_an_env_with_both_passwords(workdir):
+def test_the_env_rule_adds_no_key_to_an_env_with_both_passwords(workdir):
     env_file = workdir / ".env"
     original = "POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=def\n"
     env_file.write_text(original)
     env_file.chmod(0o600)
     result = make(workdir, ".env")
     assert result.returncode == 0, result.stderr
-    assert "Added AUTH_SECRET_KEY" in result.stdout
+    assert "AUTH_SECRET_KEY" not in result.stdout
     assert "Added POSTGRES_API_PASSWORD" not in result.stdout
     content = env_file.read_text()
     assert content.startswith(original)
-    assert re.fullmatch(KEY_LINE + COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES, content[len(original) :])
+    assert re.fullmatch(COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
 
@@ -255,7 +256,7 @@ def test_the_env_rule_puts_the_added_line_on_a_line_of_its_own(workdir):
     result = make(workdir, ".env")
     assert result.returncode == 0, result.stderr
     added = (
-        r"POSTGRES_API_PASSWORD=[0-9a-f]{32}\n" + KEY_LINE + COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES
+        r"POSTGRES_API_PASSWORD=[0-9a-f]{32}\n" + COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES
     )
     assert re.fullmatch(r"POSTGRES_PASSWORD=abc\n" + added, env_file.read_text())
 
@@ -361,6 +362,18 @@ def test_the_env_rule_leaves_a_complete_env_untouched(workdir):
     (workdir / ".env").write_text(complete)
     assert_a_second_run_changes_nothing(workdir)
     assert (workdir / ".env").read_text() == complete
+
+
+def test_the_env_rule_keeps_the_auth_secret_key_line_of_an_older_env(workdir):
+    # The re-seal of an older install still reads it, once: make up never removes it.
+    env_file = workdir / ".env"
+    original = f"POSTGRES_PASSWORD=abc\nAUTH_SECRET_KEY={'0f' * 32}\n"
+    env_file.write_text(original)
+    result = make(workdir, ".env")
+    assert result.returncode == 0, result.stderr
+    content = env_file.read_text()
+    assert content.startswith(original)
+    assert content.count("AUTH_SECRET_KEY") == 1
 
 
 def test_migration_takes_the_next_number_and_the_name_as_its_message(workdir):
