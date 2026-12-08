@@ -22,7 +22,8 @@ export type ListingStatus =
   | "timeout"
   | "not_available"
   | "failed"
-  | "worker_unavailable";
+  | "worker_unavailable"
+  | "vault_unavailable";
 export type UnitsListing = { status: ListingStatus; units: ListedUnit[]; truncated: boolean };
 export type FilesListing = { status: ListingStatus; files: string[]; truncated: boolean };
 

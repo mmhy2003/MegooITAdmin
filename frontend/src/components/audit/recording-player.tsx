@@ -18,7 +18,8 @@ import { createViewXterm, type ViewTerminalFactory } from "@/lib/terminal/xterm"
 
 /** Why a recording does not play: the replay route's refusals, and a stream that is not a recording. */
 export const RECORDING_TEXTS: Record<string, string> = {
-  undecryptable: "This recording cannot be read: AUTH_SECRET_KEY changed since it was made.",
+  undecryptable: "This recording cannot be read: its key does not open in the vault.",
+  vault_unavailable: "This recording cannot be opened right now: the vault is not answering. Try again in a moment.",
   recording_deleted: "This recording was deleted after the group's retention.",
   not_recorded: "This session was not recorded.",
   still_live: "You can replay this session after it ends.",

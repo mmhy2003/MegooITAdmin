@@ -71,6 +71,12 @@ describe("listingText", () => {
     expect(listingText("timeout")).toBe(LISTING_REASONS.timeout);
   });
 
+  it("says the platform's SSH key waits for the vault", () => {
+    expect(listingText("vault_unavailable")).toBe(
+      "The platform's SSH key cannot be read right now: the vault is not answering. Try again in a moment.",
+    );
+  });
+
   it("reads an unknown status as failed", () => {
     expect(listingText("bogus")).toBe(LISTING_REASONS.failed);
     expect(listingText("ok")).toBe(LISTING_REASONS.failed);

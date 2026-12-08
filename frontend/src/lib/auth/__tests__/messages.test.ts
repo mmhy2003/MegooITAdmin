@@ -36,6 +36,11 @@ describe("messageFor", () => {
     ["host_key_changed", "The server's host key has changed. Review it before connecting."],
     ["not_an_ssh_server", "Only Linux servers connect over SSH."],
     ["reason_required", "Say why you accept the new key."],
+    [
+      "vault_unavailable",
+      "Your code cannot be checked right now: the vault is not answering. " +
+        "Try again in a moment, or use a recovery code.",
+    ],
     ["no_such_reason", "Something went wrong. Try again."],
   ])("%s → %s", (detail, text) => {
     expect(messageFor(detail)).toBe(text);
@@ -114,6 +119,7 @@ describe("deliveryErrorText", () => {
     "webhook_url_https",
     "email_not_set_up",
     "undecryptable",
+    "vault_unavailable",
   ];
 
   it("covers every code a delivery or a test may fail with", () => {
@@ -130,6 +136,13 @@ describe("deliveryErrorText", () => {
 
   it("tells an undecryptable secret apart from a sign-in's", () => {
     expect(deliveryErrorText("undecryptable")).not.toBe(messageFor("undecryptable"));
+  });
+
+  it("says a channel's secret waited for the vault, apart from a sign-in's code", () => {
+    expect(deliveryErrorText("vault_unavailable")).toBe(
+      "The saved secret could not be read: the vault was not answering.",
+    );
+    expect(deliveryErrorText("vault_unavailable")).not.toBe(messageFor("vault_unavailable"));
   });
 
   it.each([null, "something_new", "toString"])("says the try failed for %s", (code) => {
@@ -150,6 +163,7 @@ describe("reasonText", () => {
     "account_check_failed",
     "ssh_error",
     "rdp_error",
+    "vault_unavailable",
   ];
 
   it("covers every reason", () => {
@@ -164,6 +178,13 @@ describe("reasonText", () => {
 
   it("says the server did not answer", () => {
     expect(reasonText("unreachable").title).toBe("The server did not answer.");
+  });
+
+  it("says the vault is not answering, so the platform's SSH key cannot be read", () => {
+    expect(reasonText("vault_unavailable")).toEqual({
+      title: "The vault is not answering",
+      advice: "The platform's SSH key cannot be read right now: the vault is not answering. Try again in a moment.",
+    });
   });
 });
 

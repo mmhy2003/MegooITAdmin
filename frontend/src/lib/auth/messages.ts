@@ -57,7 +57,13 @@ const MESSAGES: Record<string, string> = {
   server_not_in_group: "A group secret can be allowed only on servers of its group.",
   vault_not_ready: "The vault is not ready: the executor has not started yet. Nothing was saved.",
   group_has_secrets: "This group still holds secrets. Delete them first.",
+  vault_unavailable:
+    "Your code cannot be checked right now: the vault is not answering. Try again in a moment, or use a recovery code.",
 };
+
+/** The text for an SSH key the vault did not open in time: for connection tests, listings and terminals. */
+const SSH_KEY_WAITS =
+  "The platform's SSH key cannot be read right now: the vault is not answering. Try again in a moment.";
 
 /** The text shown for an `ApiError` detail. */
 export function messageFor(detail: string): string {
@@ -79,6 +85,7 @@ export const DELIVERY_ERRORS: Record<string, string> = {
   webhook_url_https: MESSAGES.webhook_url_https,
   email_not_set_up: MESSAGES.email_not_set_up,
   undecryptable: "The saved secret cannot be read any more. Enter it again.",
+  vault_unavailable: "The saved secret could not be read: the vault was not answering.",
 };
 
 /** The text for the `error` of a delivery or a test result. */
@@ -132,6 +139,7 @@ export const CONNECTION_REASONS: Record<ConnectionReason, { title: string; advic
     title: "The server did not answer as an RDP server with TLS.",
     advice: "Check the port, and that Remote Desktop is on with Network Level Authentication.",
   },
+  vault_unavailable: { title: "The vault is not answering", advice: SSH_KEY_WAITS },
 };
 
 /** The title and advice shown for a failed connection or key fetch. */
@@ -190,6 +198,7 @@ export const LISTING_REASONS: Record<Exclude<ListingStatus, "ok">, string> = {
   not_available: "The server lacks systemctl or timeout, so nothing can be listed.",
   failed: "The server could not list them.",
   worker_unavailable: "The logs worker is not answering.",
+  vault_unavailable: SSH_KEY_WAITS,
 };
 
 /** The words for a listing that failed; an unknown status reads as failed. */
