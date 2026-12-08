@@ -37,7 +37,8 @@ def upgrade() -> None:
     # removed server only nulls server_id, so it passes.
     op.execute(
         """
-        CREATE FUNCTION approvals_check_state() RETURNS trigger LANGUAGE plpgsql AS $$
+        CREATE FUNCTION approvals_check_state() RETURNS trigger LANGUAGE plpgsql
+        SET search_path = pg_catalog, public, pg_temp AS $$
         DECLARE failed text;
         BEGIN
             IF TG_OP = 'INSERT' THEN
@@ -81,10 +82,14 @@ def upgrade() -> None:
     # matches its command and secret names, or on a live allowlist entry of the same server with the same command and
     # no secret. A row with no basis or with both is let through to executions_basis_check. The expiry is read with
     # clock_timestamp(), so a long transaction cannot stretch it. A BEFORE trigger runs before CHECKs and foreign
-    # keys, so a missing basis is refused here. The detail never holds a command or a name.
+    # keys, so a missing basis is refused here. The detail never holds a command or a name. Every trigger function pins
+    # its search_path: by default pg_temp comes first, and any role may create a temporary `approvals` holding a forged
+    # copy of a pending approval. An allowlist entry is read without a lock: an insert that read it before a removal
+    # committed still goes in. A removal stops only the inserts that start after it commits.
     op.execute(
         """
-        CREATE FUNCTION executions_check_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+        CREATE FUNCTION executions_check_approval() RETURNS trigger LANGUAGE plpgsql
+        SET search_path = pg_catalog, public, pg_temp AS $$
         DECLARE a approvals%ROWTYPE; l command_allowlist%ROWTYPE; failed text;
         BEGIN
             IF (NEW.approval_id IS NULL) = (NEW.allowlist_id IS NULL) THEN
@@ -129,7 +134,8 @@ def upgrade() -> None:
     # server only nulls server_id, so it passes.
     op.execute(
         """
-        CREATE FUNCTION executions_refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
+        CREATE FUNCTION executions_refuse_change() RETURNS trigger LANGUAGE plpgsql
+        SET search_path = pg_catalog, public, pg_temp AS $$
         BEGIN
             IF (NEW.id, NEW.approval_id, NEW.allowlist_id, NEW.server_name, NEW.command, NEW.secret_names,
                 NEW.started_at)
@@ -153,7 +159,8 @@ def upgrade() -> None:
     # An allowlist entry keeps its command and server; it is only ever removed, once, and never restored.
     op.execute(
         """
-        CREATE FUNCTION command_allowlist_refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$
+        CREATE FUNCTION command_allowlist_refuse_change() RETURNS trigger LANGUAGE plpgsql
+        SET search_path = pg_catalog, public, pg_temp AS $$
         BEGIN
             IF (NEW.id, NEW.server_name, NEW.command, NEW.created_by_id, NEW.created_at)
                IS DISTINCT FROM (OLD.id, OLD.server_name, OLD.command, OLD.created_by_id, OLD.created_at)

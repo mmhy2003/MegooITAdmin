@@ -337,7 +337,8 @@ async def test_an_approval_is_used_once(world: World, role: str | None):
     assert "executions_approval_id_key" in str(exc.value.orig)
 
 
-async def test_an_approval_is_used_once_from_two_connections_at_once(world: World):
+@pytest.mark.parametrize("role", ROLES_THAT_EXECUTE, ids=ROLE_IDS)
+async def test_an_approval_is_used_once_from_two_connections_at_once(world: World, role: str | None):
     approval = await approved(world)
     insert = text(
         "INSERT INTO executions (id, approval_id, server_id, server_name, command)"
@@ -346,8 +347,9 @@ async def test_an_approval_is_used_once_from_two_connections_at_once(world: Worl
     params = {"approval": approval, "server": world.server, "command": RUN}
 
     async with owner_session() as a, owner_session() as b:
-        await a.execute(text(f"SET LOCAL ROLE {EXECUTOR_ROLE}"))
-        await b.execute(text(f"SET LOCAL ROLE {EXECUTOR_ROLE}"))
+        if role is not None:
+            await a.execute(text(f"SET LOCAL ROLE {role}"))
+            await b.execute(text(f"SET LOCAL ROLE {role}"))
         await a.execute(insert, params)
         second = asyncio.create_task(b.execute(insert, params))
         await asyncio.sleep(0.2)
@@ -383,6 +385,45 @@ async def test_an_execution_on_a_removed_allowlist_entry_is_refused(world: World
     await execution_refused(
         "executions_approval_check", server_id=world.server, command=RUN, allowlist_id=entry, role=role
     )
+
+
+@pytest.mark.parametrize("basis", ["approval_id", "allowlist_id"])
+@pytest.mark.parametrize("role", ROLES_THAT_EXECUTE, ids=ROLE_IDS)
+async def test_a_temporary_table_cannot_stand_in_for_an_approval_or_allowlist_entry(
+    world: World, role: str | None, basis: str
+):
+    # A temporary table comes first on the default search path, and any role may create one. A copy of a pending
+    # approval marked approved, or of a removed allowlist entry marked live, must not satisfy the rule.
+    if basis == "approval_id":
+        row = await make_approval(world.tool_call, world.server, RUN)
+        table = "approvals"
+        forge = "state = 'approved', approver_id = :by, approved_at = now(), decided_at = now()"
+    else:
+        row = await make_allowlist_entry(world.server, RUN, world.admin)
+        await as_role(
+            "UPDATE command_allowlist SET removed_at = now(), removed_by_id = :by WHERE id = :id",
+            {"id": row, "by": world.admin},
+            API_ROLE,
+        )
+        table, forge = "command_allowlist", "removed_at = NULL, removed_by_id = NULL"
+
+    async with owner_session() as session:
+        if role is not None:
+            await session.execute(text(f"SET LOCAL ROLE {role}"))
+        await session.execute(text(f"CREATE TEMP TABLE {table} ON COMMIT DROP AS SELECT * FROM public.{table}"))
+        params = {"id": row, "by": world.admin} if ":by" in forge else {"id": row}
+        await session.execute(text(f"UPDATE pg_temp.{table} SET {forge} WHERE id = :id"), params)
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(
+                text(
+                    f"INSERT INTO executions (id, {basis}, server_id, server_name, command)"
+                    " VALUES (gen_random_uuid(), :row, :server, 'probe', :command)"
+                ),
+                {"row": row, "server": world.server, "command": RUN},
+            )
+        await session.rollback()
+    assert exc.value.orig.sqlstate == CHECK_VIOLATION
+    assert "executions_approval_check" in str(exc.value.orig)
 
 
 @pytest.mark.parametrize("role", ROLES_THAT_EXECUTE, ids=ROLE_IDS)
