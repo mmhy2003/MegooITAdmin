@@ -7,7 +7,7 @@ from conftest import owner_session
 from sqlalchemy import text
 from vault_helpers import make_group, make_server  # noqa: F401  (re-exported for the suite)
 
-from app.core.db_roles import API_ROLE, GATEWAY_ROLE
+from app.core.db_roles import API_ROLE, EXECUTOR_ROLE, GATEWAY_ROLE
 
 CHECK_VIOLATION = "23514"
 UNIQUE_VIOLATION = "23505"
@@ -121,4 +121,39 @@ async def sql_hash(server_id: UUID | None, command: str, secret_names: Sequence[
     return await as_role(
         "SELECT approval_request_hash(CAST(:server AS uuid), :command, CAST(:names AS text[]))",
         {"server": server_id, "command": command, "names": list(secret_names)},
+    )
+
+
+async def make_allowlist_entry(server_id: UUID | None, command: str, created_by_id: UUID) -> UUID:
+    """Inserts an allowlist entry for the server as the API role and returns its ID."""
+    return await as_role(
+        "INSERT INTO command_allowlist (id, server_id, server_name, command, created_by_id)"
+        " VALUES (gen_random_uuid(), :server, 'probe', :command, :by) RETURNING id",
+        {"server": server_id, "command": command, "by": created_by_id},
+        API_ROLE,
+    )
+
+
+async def insert_execution(
+    *,
+    server_id: UUID | None,
+    command: str,
+    secret_names: Sequence[str] = (),
+    approval_id: UUID | None = None,
+    allowlist_id: UUID | None = None,
+    role: str | None = EXECUTOR_ROLE,
+) -> UUID:
+    """Inserts an execution as `role`, or as the owner when None, and returns its ID."""
+    return await as_role(
+        "INSERT INTO executions (id, approval_id, allowlist_id, server_id, server_name, command, secret_names)"
+        " VALUES (gen_random_uuid(), :approval, :allowlist, :server, 'probe', :command, CAST(:names AS text[]))"
+        " RETURNING id",
+        {
+            "approval": approval_id,
+            "allowlist": allowlist_id,
+            "server": server_id,
+            "command": command,
+            "names": list(secret_names),
+        },
+        role,
     )

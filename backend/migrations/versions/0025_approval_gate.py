@@ -1,4 +1,4 @@
-"""the approval gate: the database computes an approval's request hash, and only a pending approval can change
+"""the approval gate: an approval's hash and state, and no execution without an approval or allowlist entry
 
 Revision ID: 0025
 Revises: 0024
@@ -77,8 +77,58 @@ def upgrade() -> None:
         " FOR EACH ROW EXECUTE FUNCTION approvals_check_state()"
     )
 
+    # The rule (PRD §8): an execution goes in only on an approved, unexpired approval of the same server whose hash
+    # matches its command and secret names, or on a live allowlist entry of the same server with the same command and
+    # no secret. A row with no basis or with both is let through to executions_basis_check. The expiry is read with
+    # clock_timestamp(), so a long transaction cannot stretch it. A BEFORE trigger runs before CHECKs and foreign
+    # keys, so a missing basis is refused here. The detail never holds a command or a name.
+    op.execute(
+        """
+        CREATE FUNCTION executions_check_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+        DECLARE a approvals%ROWTYPE; l command_allowlist%ROWTYPE; failed text;
+        BEGIN
+            IF (NEW.approval_id IS NULL) = (NEW.allowlist_id IS NULL) THEN
+                RETURN NEW;  -- executions_basis_check refuses it
+            END IF;
+            IF NEW.approval_id IS NOT NULL THEN
+                SELECT * INTO a FROM approvals WHERE id = NEW.approval_id;
+                IF NOT FOUND THEN failed := 'The approval does not exist.';
+                ELSIF a.state <> 'approved' THEN failed := 'The approval is not approved.';
+                ELSIF a.expires_at <= clock_timestamp() THEN failed := 'The approval has expired.';
+                ELSIF NEW.server_id IS NULL OR a.server_id IS DISTINCT FROM NEW.server_id THEN
+                    failed := 'The approval is for another server.';
+                ELSIF a.request_hash <> approval_request_hash(NEW.server_id, NEW.command, NEW.secret_names) THEN
+                    failed := 'The command or the secret names differ from the approval.';
+                END IF;
+            ELSE
+                SELECT * INTO l FROM command_allowlist WHERE id = NEW.allowlist_id;
+                IF NOT FOUND THEN failed := 'The allowlist entry does not exist.';
+                ELSIF l.removed_at IS NOT NULL THEN failed := 'The allowlist entry is removed.';
+                ELSIF NEW.server_id IS NULL OR l.server_id IS DISTINCT FROM NEW.server_id THEN
+                    failed := 'The allowlist entry is for another server.';
+                ELSIF l.command COLLATE "C" <> NEW.command COLLATE "C" THEN
+                    failed := 'The command differs from the allowlist entry.';
+                ELSIF cardinality(NEW.secret_names) > 0 THEN
+                    failed := 'An execution allowed by an allowlist entry names no secret.';
+                END IF;
+            END IF;
+            IF failed IS NULL THEN RETURN NEW; END IF;
+            RAISE EXCEPTION 'new row for relation "executions" violates check constraint "executions_approval_check"'
+                USING ERRCODE = 'check_violation', CONSTRAINT = 'executions_approval_check', TABLE = 'executions',
+                      DETAIL = failed;
+        END
+        $$
+        """
+    )
+    op.execute(
+        "CREATE TRIGGER executions_approval_check BEFORE INSERT ON executions"
+        " FOR EACH ROW EXECUTE FUNCTION executions_check_approval()"
+    )
+
 
 def downgrade() -> None:
+    op.execute("DROP TRIGGER executions_approval_check ON executions")
+    op.execute("DROP FUNCTION executions_check_approval()")
     op.execute("DROP TRIGGER approvals_state_check ON approvals")
     op.execute("DROP FUNCTION approvals_check_state()")
     op.execute("DROP FUNCTION approval_request_hash(uuid, text, text[])")
