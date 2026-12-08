@@ -1,16 +1,20 @@
 import re
+import uuid
 from datetime import timedelta
 
 import pyotp
 from auth_helpers import PASSWORD, actions, code_for, events, load_user, make_user, sign_in
+from conftest import owner_session
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, text
+from vault_door_helpers import forget_master_key, open_column, refusing_door
 
 from app.auth import recovery, sessions, totp
-from app.auth.crypto import decrypt_secret
 from app.auth.models import AuthSession, RecoveryCode
-from app.core.config import get_settings
 from app.core.db import SessionLocal
+from app.vault.crypto import is_sealed_blob
+from app.vault.door import use_door
+from app.vault.sealing import seal_value
 
 
 def login(api):
@@ -48,7 +52,7 @@ async def recovery_hashes() -> set[bytes]:
 
 
 def plain_secret(user, blob: bytes) -> str:
-    return decrypt_secret(get_settings().auth_key(), user.id, blob)
+    return open_column("totp-secret", user.id, blob).decode()
 
 
 async def test_an_account_without_an_authenticator_enrols_and_gets_ten_codes(api, clock):
@@ -89,13 +93,14 @@ async def test_an_account_without_an_authenticator_enrols_and_gets_ten_codes(api
     assert (enrolled.actor_id, enrolled.target_id, enrolled.result) == (str(user.id), str(user.id), "success")
 
 
-async def test_the_pending_secret_is_stored_encrypted(api, clock):
+async def test_the_pending_secret_is_a_sealed_blob(api, clock):
     await make_user(enrolled=False)
     await login(api)
     secret = (await enrol(api)).json()["secret"]
 
     stored = await load_user()
     assert stored.totp_secret is None
+    assert is_sealed_blob(stored.totp_pending_secret)
     assert secret.encode() not in stored.totp_pending_secret
     assert plain_secret(stored, stored.totp_pending_secret) == secret
     for event in await events("auth.mfa_enrolment_started"):
@@ -247,3 +252,66 @@ async def test_confirm_without_a_started_enrolment_gets_409(api, clock):
     assert response.status_code == 409
     assert response.json() == {"detail": "no_enrolment"}
     assert await actions() == ["auth.password_accepted"]
+
+
+async def test_enrolling_without_a_master_key_gives_503_vault_not_ready(api, clock):
+    await make_user(enrolled=False)
+    await login(api)
+    await forget_master_key()
+
+    response = await enrol(api)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "vault_not_ready"}
+    assert (await load_user()).totp_pending_secret is None
+    assert await events("auth.mfa_enrolment_started") == []
+
+
+async def test_enrolling_works_with_the_door_down_and_confirming_gives_503(api, clock):
+    await make_user(enrolled=False)
+    await login(api)
+    use_door(refusing_door())
+
+    started = await enrol(api)
+    assert started.status_code == 200, started.text
+    response = await confirm(api, code_for(started.json()["secret"], clock.now))
+    assert response.status_code == 503
+    assert response.json() == {"detail": "vault_unavailable"}
+    stored = await load_user()
+    assert stored.failed_attempts == 0
+    assert stored.totp_secret is None and stored.totp_pending_secret is not None
+    (event,) = await events("auth.mfa_failed")
+    assert event.result_detail == {"reason": "vault_unavailable"}
+
+
+async def test_confirming_with_an_undecryptable_pending_secret_gives_401(api, clock):
+    await make_user(enrolled=False)
+    await login(api)
+    secret = (await enrol(api)).json()["secret"]
+    async with SessionLocal() as db:
+        # Sealed for another person: it does not open as this one's.
+        moved = await seal_value(db, "totp-secret", uuid.uuid4(), secret.encode())
+    async with owner_session() as db:
+        await db.execute(text("UPDATE users SET totp_pending_secret = :blob"), {"blob": moved})
+        await db.commit()
+
+    response = await confirm(api, code_for(secret, clock.now))
+    assert response.status_code == 401
+    assert response.json() == {"detail": "undecryptable"}
+    stored = await load_user()
+    assert stored.failed_attempts == 0 and stored.totp_secret is None
+    (event,) = await events("auth.mfa_failed")
+    assert event.result_detail == {"reason": "undecryptable"}
+
+
+async def test_replacing_with_the_door_down_gives_503_and_is_not_counted(api, clock):
+    _, secret = await make_user()
+    await sign_in(api, clock, secret)
+    use_door(refusing_door())
+
+    response = await enrol(api, code_for(secret, clock.now))
+    assert response.status_code == 503
+    assert response.json() == {"detail": "vault_unavailable"}
+    stored = await load_user()
+    assert stored.failed_attempts == 0 and stored.totp_pending_secret is None
+    (event,) = await events("auth.mfa_failed")
+    assert event.result_detail == {"reason": "vault_unavailable", "method": "totp"}

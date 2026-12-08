@@ -1,3 +1,4 @@
+import uuid
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
@@ -5,11 +6,14 @@ import pyotp
 from auth_helpers import add_grant, code_for, events, load_user, make_group, make_user, other_client, sign_in
 from conftest import owner_session
 from sqlalchemy import select, text
+from vault_door_helpers import refusing_door
 
 from app.auth.models import AuthSession
 from app.core.db import SessionLocal
 from app.remote import verification
 from app.remote.models import SessionVerification
+from app.vault.door import use_door
+from app.vault.sealing import seal_value
 
 EMAIL = "ola@example.com"
 
@@ -139,8 +143,11 @@ async def test_five_wrong_codes_lock_the_account(api, clock):
 async def test_an_undecryptable_secret_is_refused_without_counting(api, clock):
     group = await make_group("production")
     async with operator(api, clock, group) as (_, secret, client):
+        async with SessionLocal() as db:
+            # Sealed for another person: it does not open as this one's.
+            moved = await seal_value(db, "totp-secret", uuid.uuid4(), secret.encode())
         async with owner_session() as db:
-            await db.execute(text("UPDATE users SET totp_secret = :blob"), {"blob": b"garbage"})
+            await db.execute(text("UPDATE users SET totp_secret = :blob"), {"blob": moved})
             await db.commit()
         response = await client.post(url(group.id), json={"code": code_for(secret, clock.now)})
 
@@ -148,6 +155,20 @@ async def test_an_undecryptable_secret_is_refused_without_counting(api, clock):
     assert (await load_user(EMAIL)).failed_attempts == 0
     (failed,) = await events("auth.mfa_failed")
     assert failed.result_detail == {"reason": "undecryptable", "method": "totp"}
+    assert failed.context == {"server_group_id": str(group.id)}
+    assert await verifications() == []
+
+
+async def test_a_code_with_the_door_down_gives_503_and_is_not_counted(api, clock):
+    group = await make_group("production")
+    async with operator(api, clock, group) as (_, secret, client):
+        use_door(refusing_door())
+        response = await client.post(url(group.id), json={"code": code_for(secret, clock.now)})
+
+    assert (response.status_code, response.json()) == (503, {"detail": "vault_unavailable"})
+    assert (await load_user(EMAIL)).failed_attempts == 0
+    (failed,) = await events("auth.mfa_failed")
+    assert failed.result_detail == {"reason": "vault_unavailable", "method": "totp"}
     assert failed.context == {"server_group_id": str(group.id)}
     assert await verifications() == []
 

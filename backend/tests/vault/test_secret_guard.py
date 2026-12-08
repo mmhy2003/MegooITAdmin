@@ -21,8 +21,8 @@ VALUE = "correct horse battery staple"
 
 
 @pytest.fixture
-async def probe_api(clean_vault, clock):
-    """The real app with two probe routes behind the secrets guard."""
+async def probe_api(clean_vault, clock, vault_door):
+    """The real app with two probe routes behind the secrets guard, and the vault door in-process."""
     app = create_app()
 
     @app.get("/api/probe/secrets/{secret_id}", dependencies=[Depends(require_secret_manager(scope=scope_of_secret))])

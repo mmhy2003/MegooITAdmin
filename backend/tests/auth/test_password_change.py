@@ -5,10 +5,12 @@ import pyotp
 from auth_helpers import PASSWORD, actions, code_for, events, load_user, make_user, sign_in
 from httpx import AsyncClient
 from sqlalchemy import select
+from vault_door_helpers import refusing_door
 
 from app.auth import recovery, sessions
 from app.auth.models import AuthSession, RecoveryCode
 from app.core.db import SessionLocal
+from app.vault.door import use_door
 
 NEW_PASSWORD = "a brand new and long passphrase"
 
@@ -184,3 +186,18 @@ async def test_five_failures_on_the_profile_lock_the_account_and_open_sessions_s
     assert locked.json() == {"detail": "locked"}
     assert (await events("auth.mfa_failed"))[-1].result_detail == {"reason": "locked", "method": "totp"}
     assert (await api.get("/api/auth/me")).status_code == 200
+
+
+async def test_new_recovery_codes_with_the_door_down_give_503_and_are_not_counted(api, clock):
+    code = recovery.new_code()
+    _, secret = await make_user(recovery_codes=[code])
+    await sign_in(api, clock, secret)
+    use_door(refusing_door())
+
+    response = await new_codes(api, code_for(secret, clock.now))
+    assert response.status_code == 503
+    assert response.json() == {"detail": "vault_unavailable"}
+    assert (await load_user()).failed_attempts == 0
+    assert await recovery_hashes() == {recovery.hash_code(code)}
+    (event,) = await events("auth.mfa_failed")
+    assert event.result_detail == {"reason": "vault_unavailable", "method": "totp"}

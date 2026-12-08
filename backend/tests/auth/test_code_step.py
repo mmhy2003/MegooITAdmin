@@ -1,13 +1,21 @@
 from datetime import timedelta
 
+import uuid
+
 import pyotp
 from auth_helpers import PASSWORD, actions, code_for, events, load_user, make_user, sign_in
 from conftest import owner_session
 from sqlalchemy import func, select, text, update
+from vault_door_helpers import refusing_door
 
-from app.auth import recovery, sessions
+from app.auth import recovery, sessions, totp
 from app.auth.models import AuthSession, RecoveryCode, User
 from app.core.db import SessionLocal
+from app.vault import door as vault_door_client
+from app.vault.crypto import is_sealed_blob
+from app.vault.door import use_door
+from app.vault.models import VaultOpening
+from app.vault.sealing import seal_value
 
 WRONG = "not the right password at all"
 
@@ -149,8 +157,11 @@ async def test_a_locked_account_cannot_finish_the_sign_in(api, clock):
 
 async def test_an_undecryptable_secret_is_refused_without_counting(api, clock):
     user, secret = await make_user()
+    async with SessionLocal() as db:
+        # Sealed for another person: it does not open as this one's.
+        moved = await seal_value(db, "totp-secret", uuid.uuid4(), secret.encode())
     async with owner_session() as db:
-        await db.execute(text("UPDATE users SET totp_secret = :blob"), {"blob": b"garbage"})
+        await db.execute(text("UPDATE users SET totp_secret = :blob"), {"blob": moved})
         await db.commit()
     await login(api)
 
@@ -191,3 +202,80 @@ async def test_after_ten_minutes_the_code_step_answers_not_signed_in(api, clock)
     async with SessionLocal() as db:
         assert await db.scalar(select(func.count()).select_from(AuthSession)) == 0
     assert (await events("auth.mfa_failed"))[-1].result_detail == {"reason": "expired"}
+
+
+class SpyDoor:
+    """The in-process door, with every code check it was asked for written down."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.checks: list[tuple] = []
+
+    async def totp_check(self, user_id, code, *, pending, last_step):
+        self.checks.append((user_id, pending, last_step))
+        return await self.inner.totp_check(user_id, code, pending=pending, last_step=last_step)
+
+
+async def test_a_code_is_checked_by_the_executor(api, clock, monkeypatch):
+    user, secret = await make_user()
+    stored = await load_user()
+    assert is_sealed_blob(stored.totp_secret) and secret.encode() not in stored.totp_secret
+    spy = SpyDoor(vault_door_client.door())
+    monkeypatch.setattr("app.auth.service.door", lambda: spy)
+    await login(api)
+
+    response = await mfa(api, code_for(secret, clock.now))
+    assert response.status_code == 200, response.text
+    assert spy.checks == [(user.id, False, None)]
+    assert (await load_user()).totp_last_step == int(clock.now.timestamp()) // totp.PERIOD
+    async with owner_session() as db:
+        # A code check hands no value over, so it is no opening.
+        assert await db.scalar(select(func.count()).select_from(VaultOpening)) == 0
+
+
+async def test_a_used_step_is_refused(api, clock):
+    _, secret = await make_user()
+    step = int(clock.now.timestamp()) // totp.PERIOD
+    async with SessionLocal() as db:
+        await db.execute(update(User).values(totp_last_step=step))
+        await db.commit()
+    await login(api)
+
+    response = await mfa(api, code_for(secret, clock.now))
+    assert response.status_code == 401
+    assert response.json() == {"detail": "wrong_code"}
+    assert (await load_user()).failed_attempts == 1
+    clock.advance(seconds=30)
+    assert (await mfa(api, code_for(secret, clock.now))).status_code == 200
+    assert (await load_user()).totp_last_step == step + 1
+
+
+async def test_a_code_check_with_the_door_down_gives_503_and_is_not_counted(api, clock):
+    user, secret = await make_user()
+    await login(api)
+    use_door(refusing_door())
+
+    response = await mfa(api, code_for(secret, clock.now))
+    assert response.status_code == 503
+    assert response.json() == {"detail": "vault_unavailable"}
+    assert sessions.COOKIE not in response.cookies
+    stored = await load_user()
+    assert (stored.failed_attempts, stored.totp_last_step) == (0, None)
+    assert [row.stage for row in await session_rows()] == ["pending"]
+    (event,) = await events("auth.mfa_failed")
+    assert (event.actor_id, event.result, event.mfa) == (str(user.id), "failure", False)
+    assert event.result_detail == {"reason": "vault_unavailable", "method": "totp"}
+    assert await events("auth.sign_in") == []
+
+
+async def test_a_recovery_code_works_with_the_door_down(api, clock):
+    code = recovery.new_code()
+    await make_user(recovery_codes=[code])
+    await login(api)
+    use_door(refusing_door())
+
+    response = await mfa(api, code, method="recovery_code")
+    assert response.status_code == 200, response.text
+    assert response.json() == {"status": "active"}
+    (used,) = await events("auth.mfa_used")
+    assert used.result_detail == {"method": "recovery_code"}

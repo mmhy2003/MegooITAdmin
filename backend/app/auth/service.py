@@ -12,12 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import Actor, ActorType, Event, Result, Target, record, source_of
 from app.auth import actions, clock, passwords, recovery, totp
-from app.auth.crypto import SecretUndecryptable, decrypt_secret, encrypt_secret
 from app.auth.models import AuthSession, RecoveryCode, SetupCode, User
 from app.auth.passwords import hash_password
 from app.auth.recovery import hash_code
 from app.auth.sessions import create_session, delete_expired, end_sessions, is_expired, lookup_session
-from app.core.config import get_settings
+from app.vault import keys
+from app.vault.crypto import VaultError
+from app.vault.door import door, reason_of
+from app.vault.sealing import seal_value
 
 if TYPE_CHECKING:
     from app.auth.schemas import (
@@ -153,14 +155,28 @@ async def fail_attempt(
     return locked
 
 
-async def check_second_factor(db: AsyncSession, user: User, code: str, method: str, now: datetime) -> str | None:
-    """None when the code is accepted, else the reason: WRONG_CODE or UNDECRYPTABLE. A used code cannot come again."""
+def _failed_check(error: VaultError) -> str:
+    """The reason of a code the executor could not check: VAULT_UNAVAILABLE, or UNDECRYPTABLE for a secret that does
+    not open."""
+    return actions.VAULT_UNAVAILABLE if reason_of(error) == "vault_unavailable" else actions.UNDECRYPTABLE
+
+
+def not_counted(reason: str) -> Refusal:
+    """The answer to a code that was not checked, UNDECRYPTABLE or VAULT_UNAVAILABLE: it may be right, so it is
+    recorded but not counted."""
+    if reason == actions.VAULT_UNAVAILABLE:
+        return Refusal(503, "vault_unavailable")
+    return Refusal(401, "undecryptable")
+
+
+async def check_second_factor(db: AsyncSession, user: User, code: str, method: str) -> str | None:
+    """None when the code is accepted, else the reason: WRONG_CODE, UNDECRYPTABLE or VAULT_UNAVAILABLE. A used code
+    cannot come again. An authenticator code is checked by the executor's vault door, where the secret stays."""
     if method == "totp":
         try:
-            secret = decrypt_secret(get_settings().auth_key(), user.id, user.totp_secret)
-        except SecretUndecryptable:
-            return actions.UNDECRYPTABLE
-        step = totp.verify(secret, code, user.totp_last_step, now)
+            step = await door().totp_check(user.id, code, pending=False, last_step=user.totp_last_step)
+        except VaultError as error:
+            return _failed_check(error)
         if step is None:
             return actions.WRONG_CODE
         user.totp_last_step = step
@@ -356,22 +372,11 @@ async def verify_second_factor(
         )
         return Refusal(401, "locked")
 
-    reason = await check_second_factor(db, user, body.code, method, clock.now())
-    if reason == actions.UNDECRYPTABLE:
-        # Not counted: the code may be right, the key is what changed.
-        await record(
-            db,
-            auth_event(
-                request,
-                actions.MFA_FAILED,
-                actor_of(user),
-                target=target_of(user),
-                mfa=False,
-                result=Result.FAILURE,
-                detail={"reason": reason, "method": method},
-            ),
-        )
-        return Refusal(401, "undecryptable")
+    reason = await check_second_factor(db, user, body.code, method)
+    if reason in (actions.UNDECRYPTABLE, actions.VAULT_UNAVAILABLE):
+        # Not counted: the code may be right; the key changed, or the vault did not answer.
+        await _record_mfa_failed(db, request, user, reason=reason, mfa=False, method=method)
+        return not_counted(reason)
     if reason is not None:
         locked = await fail_attempt(
             db, request, user, action=actions.MFA_FAILED, reason=reason, mfa=False, method=method
@@ -402,8 +407,8 @@ async def _record_mfa_failed(
     method: str | None = None,
     context: dict[str, str] | None = None,
 ) -> None:
-    """Records a refused second factor that is not counted: a lock already in place, or a secret that no longer
-    decrypts."""
+    """Records a refused second factor that is not counted: a lock already in place, a secret that no longer
+    decrypts, or a vault that did not answer."""
     detail = {"reason": reason} if method is None else {"reason": reason, "method": method}
     await record(
         db,
@@ -423,9 +428,9 @@ async def _record_mfa_failed(
 async def start_enrolment(
     db: AsyncSession, request: Request, session: AuthSession, body: "EnrolIn"
 ) -> "EnrolOut | Refusal":
-    """Stores a new secret as the pending one, until a code from it confirms it. A pending session may do this only
-    for an account without an authenticator. An active one replaces its authenticator, and proves itself first
-    with a current code or a recovery code."""
+    """Stores a new secret, sealed to the vault, as the pending one, until a code from it confirms it. A pending
+    session may do this only for an account without an authenticator. An active one replaces its authenticator, and
+    proves itself first with a current code or a recovery code. Without a master key: 503 vault_not_ready."""
     from app.auth.schemas import EnrolOut
 
     user = await lock_user(db, session.user_id)
@@ -440,11 +445,11 @@ async def start_enrolment(
         if is_locked(user, clock.now()):
             await _record_mfa_failed(db, request, user, reason=actions.LOCKED, mfa=True, method=method)
             return Refusal(401, "locked")
-        reason = await check_second_factor(db, user, body.code, method, clock.now())
-        if reason == actions.UNDECRYPTABLE:
-            # Not counted: the code may be right, the key is what changed.
+        reason = await check_second_factor(db, user, body.code, method)
+        if reason in (actions.UNDECRYPTABLE, actions.VAULT_UNAVAILABLE):
+            # Not counted: the code may be right; the key changed, or the vault did not answer.
             await _record_mfa_failed(db, request, user, reason=reason, mfa=True, method=method)
-            return Refusal(401, "undecryptable")
+            return not_counted(reason)
         if reason is not None:
             locked = await fail_attempt(
                 db, request, user, action=actions.MFA_FAILED, reason=reason, mfa=True, method=method
@@ -453,7 +458,11 @@ async def start_enrolment(
         register_success(user)
 
     secret = totp.new_secret()
-    user.totp_pending_secret = encrypt_secret(get_settings().auth_key(), user.id, secret)
+    try:
+        user.totp_pending_secret = await seal_value(db, "totp-secret", user.id, secret.encode())
+    except keys.NoMasterKey:
+        # Raised, not returned: nothing is recorded or kept, so a proof code is not used up.
+        raise HTTPException(503, "vault_not_ready") from None
     await db.flush()
     await record(
         db, auth_event(request, actions.MFA_ENROLMENT_STARTED, actor_of(user), target=target_of(user), mfa=active)
@@ -478,8 +487,13 @@ async def confirm_enrolment(
         await _record_mfa_failed(db, request, user, reason=actions.LOCKED, mfa=active)
         return Refusal(401, "locked")
 
-    pending = decrypt_secret(get_settings().auth_key(), user.id, user.totp_pending_secret)
-    step = totp.verify(pending, body.code, None, now)
+    try:
+        step = await door().totp_check(user.id, body.code, pending=True, last_step=None)
+    except VaultError as error:
+        # Not counted: the code may be right; the key changed, or the vault did not answer.
+        reason = _failed_check(error)
+        await _record_mfa_failed(db, request, user, reason=reason, mfa=active)
+        return not_counted(reason)
     if step is None:
         locked = await fail_attempt(db, request, user, action=actions.MFA_FAILED, reason=actions.WRONG_CODE, mfa=active)
         return Refusal(401, "locked" if locked else "wrong_code")
@@ -651,11 +665,11 @@ async def new_recovery_codes(
         await _record_mfa_failed(db, request, user, reason=actions.LOCKED, mfa=True, method="totp")
         return Refusal(401, "locked")
 
-    reason = await check_second_factor(db, user, body.code, "totp", now)
-    if reason == actions.UNDECRYPTABLE:
-        # Not counted: the code may be right, the key is what changed.
+    reason = await check_second_factor(db, user, body.code, "totp")
+    if reason in (actions.UNDECRYPTABLE, actions.VAULT_UNAVAILABLE):
+        # Not counted: the code may be right; the key changed, or the vault did not answer.
         await _record_mfa_failed(db, request, user, reason=reason, mfa=True, method="totp")
-        return Refusal(401, "undecryptable")
+        return not_counted(reason)
     if reason is not None:
         locked = await fail_attempt(
             db, request, user, action=actions.MFA_FAILED, reason=reason, mfa=True, method="totp"

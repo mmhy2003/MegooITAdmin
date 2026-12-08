@@ -1,6 +1,7 @@
 """Old blobs, under a key derived from AUTH_SECRET_KEY, open only through app.vault.legacy: a desktop password as
 app/desktop/crypto.py sealed it, a channel secret or the email password as app/notify/crypto.py sealed it, and a
-recording's key as app/remote/recording_crypto.py wrapped it, before the vault held them."""
+recording's key as app/remote/recording_crypto.py wrapped it, and an authenticator secret as app/auth/crypto.py
+encrypted it, before the vault held them."""
 
 import os
 from uuid import uuid4
@@ -17,6 +18,7 @@ from app.vault.legacy import (
     open_channel_secret,
     open_desktop_password,
     open_recording_key,
+    open_totp_secret,
 )
 
 EMAIL_ROW = b"notification_email"
@@ -64,6 +66,12 @@ def old_blob(password: str, account_id) -> bytes:
     """A desktop password as the platform sealed it before the vault held it."""
     nonce = os.urandom(12)
     return nonce + AESGCM(desktop_key()).encrypt(nonce, password.encode(), b"desktop-account:" + account_id.bytes)
+
+
+def old_totp_blob(secret: str, user_id) -> bytes:
+    """An authenticator secret as the platform encrypted it before the vault held it: under AUTH_SECRET_KEY itself."""
+    nonce = os.urandom(12)
+    return nonce + AESGCM(legacy_key()).encrypt(nonce, secret.encode(), user_id.bytes)
 
 
 def test_the_legacy_key_is_auth_secret_key():
@@ -156,3 +164,31 @@ def test_the_recordings_key_is_its_own():
     assert len(key) == 32
     assert key != legacy_key()
     assert key != notification_key()
+
+
+TOTP_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+
+
+def test_an_old_authenticator_secret_opens_only_for_its_person():
+    user_id = uuid4()
+    blob = old_totp_blob(TOTP_SECRET, user_id)
+    assert TOTP_SECRET.encode() not in blob
+    assert open_totp_secret(blob, user_id) == TOTP_SECRET
+    with pytest.raises(LegacyUndecryptable):
+        open_totp_secret(blob, uuid4())
+
+
+@pytest.mark.parametrize("length", [0, 12, 20])
+def test_a_truncated_authenticator_blob_does_not_open(length):
+    user_id = uuid4()
+    with pytest.raises(LegacyUndecryptable):
+        open_totp_secret(old_totp_blob(TOTP_SECRET, user_id)[:length], user_id)
+
+
+def test_an_authenticator_blob_under_another_auth_secret_key_does_not_open(monkeypatch, clear_settings):
+    user_id = uuid4()
+    blob = old_totp_blob(TOTP_SECRET, user_id)
+    monkeypatch.setenv("AUTH_SECRET_KEY", "ff" * 32)
+    get_settings.cache_clear()
+    with pytest.raises(LegacyUndecryptable):
+        open_totp_secret(blob, user_id)
