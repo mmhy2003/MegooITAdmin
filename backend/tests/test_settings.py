@@ -196,6 +196,27 @@ def test_the_executor_token_is_never_in_a_repr(monkeypatch):
     assert token not in repr(settings)
 
 
+def test_the_gateway_settings_have_their_defaults(monkeypatch):
+    for name in ("GATEWAY_SESSION_KEY", "GATEWAY_PORT", "DATABASE_GATEWAY_URL"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(database_url=URL)
+    assert (settings.gateway_session_key, settings.gateway_port, settings.database_gateway_url) == (None, 8200, None)
+
+
+def test_the_gateway_session_key_is_never_in_a_repr(monkeypatch):
+    key = "k" * 40
+    monkeypatch.setenv("GATEWAY_SESSION_KEY", key)
+    settings = Settings(database_url=URL)
+    assert settings.gateway_session_key == key
+    assert key not in repr(settings)
+
+
+def test_the_gateway_port_must_be_a_port(monkeypatch):
+    monkeypatch.setenv("GATEWAY_PORT", "0")
+    with pytest.raises(ValidationError):
+        Settings(database_url=URL)
+
+
 @pytest.mark.parametrize("name", EXECUTOR_LIMITS)
 def test_the_executor_limits_must_be_positive(monkeypatch, name):
     monkeypatch.setenv(name, "0")
