@@ -6,7 +6,10 @@ Migrations 0003, 0009, 0012 and 0020 create the roles without login. `python -m 
 role LOGIN and the password of DATABASE_COLLECTOR_URL, then the logs role LOGIN and the password of DATABASE_LOGS_URL,
 then the executor role LOGIN and the password of DATABASE_EXECUTOR_URL; without one of the last three variables its
 role is left as it is. Each password is sent as a SCRAM-SHA-256 verifier, as
-psql's \\password does, so the plain password never reaches the database or its log."""
+psql's \\password does, so the plain password never reaches the database or its log.
+
+Migration 0024 creates the agent worker's role megooitadmin_agent and the gateway's role megooitadmin_gateway without
+login; no step here gives them a password until their services arrive."""
 
 import asyncio
 import base64
@@ -28,6 +31,8 @@ API_ROLE = "megooitadmin_api"
 COLLECTOR_ROLE = "megooitadmin_collector"
 LOGS_ROLE = "megooitadmin_logs"
 EXECUTOR_ROLE = "megooitadmin_executor"
+AGENT_ROLE = "megooitadmin_agent"
+GATEWAY_ROLE = "megooitadmin_gateway"
 SCRAM_ITERATIONS = 4096
 UNDEFINED_OBJECT = "42704"
 # Only base64, digits, $ and :, so the verifier is safe between the quotes of ALTER ROLE.

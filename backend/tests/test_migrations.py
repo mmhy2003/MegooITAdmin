@@ -907,5 +907,25 @@ def test_0023_goes_down_and_up_again():
     assert _vault_door_objects() == [(True, True, True)]
 
 
+AGENT_TABLES = ("agent_profiles", "agent_sessions", "tool_calls", "agent_messages")
+
+
+def _agent_objects() -> list:
+    return _fetch(
+        f"SELECT {', '.join(f'to_regclass({t!r})' for t in AGENT_TABLES)},"
+        " EXISTS (SELECT FROM pg_roles WHERE rolname = 'megooitadmin_agent'),"
+        " EXISTS (SELECT FROM pg_roles WHERE rolname = 'megooitadmin_gateway')"
+    )
+
+
+def test_0024_goes_down_and_up_again():
+    command.downgrade(_config(), "0023")
+    try:
+        assert _agent_objects() == [(None,) * 4 + (False, False)]
+    finally:
+        upgrade_to_head()
+    assert _agent_objects() == [(*AGENT_TABLES, True, True)]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())
