@@ -67,9 +67,15 @@ Run these before any merge:
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
-  socket-coverage, remote-access, vault-storage, secret-leak, secret-api and canary suites. The approval-bypass suite
-  joins it with Phase 4. The canary suite (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of
-  every vault-held kind (the platform's SSH key, a desktop password, a webhook URL, a Telegram bot token, the email
+  socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary and approval-bypass suites. The
+  approval-bypass suite (`tests/security/test_approval_bypass.py`) tries, as the executor's role and as the owner,
+  every way the design names to insert an execution without an approved, unexpired approval for the same server,
+  command and secret names, or a live allowlist entry for the same server and command with no secret. It also checks
+  that an approval is used once (two connections too), that only a pending approval changes and approved is final,
+  that a destructive approval needs a different second approver or a second factor, that executions and allowlist
+  entries keep their content, and which role may insert, decide or delete what. The canary suite
+  (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of every vault-held kind (the platform's SSH
+  key, a desktop password, a webhook URL, a Telegram bot token, the email
   password, a recording key, authenticator secrets) and an agent secret. It runs every feature that opens one once:
   a code sign-in and an enrolment, a desktop, a channel test and a delivery, a terminal and its replay, a connection
   test, a collector stream, a log source and an execution. It also asks every opening the collector and the logs
@@ -122,7 +128,11 @@ that file. CI does not replace the checks above: run them before you push.
   without a grant stays closed to the backend. A table the collector needs is granted to `megooitadmin_collector`
   in its migration too, and declared in `COLLECTOR_GRANTS` (column grants in `COLLECTOR_COLUMN_GRANTS`).
   A table the executor needs is granted to `megooitadmin_executor` in its migration and declared in
-  `EXECUTOR_GRANTS` (column grants in `EXECUTOR_COLUMN_GRANTS`).
+  `EXECUTOR_GRANTS` (column grants in `EXECUTOR_COLUMN_GRANTS`). The worker's role `megooitadmin_agent` and the
+  gateway's role `megooitadmin_gateway` come from migration 0024, created without login until their services
+  arrive. A table either needs is granted in its migration and declared in `AGENT_GRANTS` or `GATEWAY_GRANTS`
+  (column grants in `AGENT_COLUMN_GRANTS` or `GATEWAY_COLUMN_GRANTS`) in
+  `backend/tests/security/test_db_privileges.py`.
 
 ## Safety
 
