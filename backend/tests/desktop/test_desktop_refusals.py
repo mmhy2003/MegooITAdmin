@@ -29,7 +29,7 @@ from desktop_helpers import desktop_server, next_text, open_desktop
 from remote_helpers import a_source, session_rows, set_policy
 from socket_helpers import close_code, connect, serving
 from sqlalchemy import func, update
-from vault_door_helpers import BACKEND_TOKEN
+from vault_door_helpers import BACKEND_TOKEN, forget_master_key
 
 from app.auth.sessions import COOKIE
 from app.core.config import get_settings
@@ -445,6 +445,17 @@ async def test_a_desktop_with_the_door_down_fails_vault_unavailable(api, clock, 
     async with signed_in(api, clock, OWNER, "owner") as (_, browser):
         server, account_id = await desktop_server(browser, fake_desktop, group.id, "vnc")
         use_door(VaultDoor("http://vault-door:8101", BACKEND_TOKEN, transport=httpx.MockTransport(refuse)))
+        async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
+            await assert_failed(ws, server.id, account_id, "vault_unavailable")
+    await assert_attempt(server, "vault_unavailable", account=LABELS["vnc"], protocol="vnc",
+                         port=fake_desktop.vnc_port)
+
+
+async def test_a_session_whose_key_cannot_be_sealed_fails_vault_unavailable(api, clock, socket_base, fake_desktop):
+    group = await make_group("staging")
+    async with signed_in(api, clock, OWNER, "owner") as (_, browser):
+        server, account_id = await desktop_server(browser, fake_desktop, group.id, "vnc")
+        await forget_master_key()
         async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
             await assert_failed(ws, server.id, account_id, "vault_unavailable")
     await assert_attempt(server, "vault_unavailable", account=LABELS["vnc"], protocol="vnc",

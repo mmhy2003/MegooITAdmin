@@ -17,7 +17,8 @@ Backend to browser:
     {"type":"accepted"}: the open is allowed and the backend connects.
     {"type":"failed","detail"}: the desktop did not open: unreachable, sign_in_refused, host_key_changed (an RDP
         server presented another certificate: the server is flagged), undecryptable (the account's password cannot
-        be read), vault_unavailable (the vault door did not hand over the password), guacd_unavailable or
+        be read), vault_unavailable (the vault door did not hand over the password, or the session's recording key
+        cannot be sealed: no master key is registered), guacd_unavailable or
         desktop_error.
     {"type":"opened","session_id","protocol","idle_seconds","clipboard","drive"}: the remote screen is up and its row
         recorded; instructions flow from now, those guacd sent before it first.
@@ -145,7 +146,7 @@ from app.remote.terminal import (
 )
 from app.ssh import hostkeys
 from app.vault.crypto import VaultError
-from app.vault.door import door, reason_of
+from app.vault.door import VaultUnavailable, door, reason_of
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -686,6 +687,10 @@ async def _session(
                     server, signed.user, account=account, reason=asked.reason, source=source,
                     protocol=admitted.protocol, port=admitted.port,
                 )
+            except VaultUnavailable:
+                await _hang_up(conn, drive)
+                await _attempt_failed(websocket, signed, asked, admitted, source, "vault_unavailable")
+                return
             except Exception:
                 logger.exception("Closed a desktop socket, its session cannot be recorded")
                 await _close(websocket, AUDIT_CLOSE)

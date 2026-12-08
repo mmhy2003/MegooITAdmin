@@ -11,13 +11,13 @@ from conftest import owner_session
 from fake_desktop import PASSWORD, USER, VNC_PASSWORD, FakeDesktop
 from remote_helpers import next_text
 from sqlalchemy import select, update
+from vault_door_helpers import open_column
 
 from app.core.db import SessionLocal
 from app.desktop.guac import Instruction, Parser
 from app.inventory.models import Server
 from app.remote import recording
 from app.remote.models import RemoteSession
-from app.remote.recording_crypto import unwrap_key
 
 __all__ = ["desktop_server", "frames_until", "next_text", "open_desktop", "recording_dump"]
 
@@ -81,13 +81,13 @@ async def frames_until(ws, opcode: str, timeout: float = 30) -> list[Instruction
 
 
 async def recording_dump(session_id: UUID) -> bytes:
-    """A desktop session's recording as the replay streams it: its key read as the owner and unwrapped, then the
+    """A desktop session's recording as the replay streams it: its key read as the owner and opened, then the
     Guacamole dump."""
     async with owner_session() as session:
-        wrapped, size = (
+        sealed, size = (
             await session.execute(
                 select(RemoteSession.recording_key, RemoteSession.recording_bytes).where(RemoteSession.id == session_id)
             )
         ).one()
-    key = unwrap_key(wrapped, session_id)
+    key = open_column("recording-key", session_id, sealed)
     return b"".join([part async for part in recording.guac_stream(session_id, key, size)])

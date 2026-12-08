@@ -21,6 +21,7 @@ from collector_helpers import eventually
 from remote_helpers import next_text, open_terminal, read_until, session_rows, set_accounts, set_policy, terminal_server
 from socket_helpers import close_code, connect, serving
 from sqlalchemy import select
+from vault_door_helpers import forget_master_key
 from websockets.exceptions import InvalidStatus
 
 from app.auth.models import AuthSession
@@ -321,6 +322,19 @@ async def test_a_changed_host_key_fails_and_flags_the_server(api, clock, socket_
     await assert_attempt(server, "host_key_changed")
     assert len(await events("server.host_key_mismatch")) == 1
     assert fake_server.sign_ins() == sign_ins
+
+
+async def test_a_session_whose_key_cannot_be_sealed_fails_vault_unavailable(api, clock, socket_base, fake_server):
+    group = await make_group("staging")
+    async with signed_in(api, clock, OWNER, "owner") as (_, browser):
+        server = await terminal_server(browser, fake_server, group.id)
+        await forget_master_key()
+        async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
+            assert await open_terminal(ws, server.id) == {"type": "accepted"}
+            assert await next_text(ws) == {"type": "failed", "detail": "vault_unavailable"}
+            assert await close_code(ws) == 1000
+    await assert_attempt(server, "vault_unavailable")
+    await eventually(lambda: fake_server.processes("ops") == 0, timeout=10)
 
 
 async def test_opened_says_whether_file_transfer_is_on(api, clock, socket_base, fake_server):

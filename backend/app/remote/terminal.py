@@ -12,7 +12,8 @@ Backend to browser:
         reason_required, second_factor_required or invalid_message.
     {"type":"accepted"}: the open is allowed and the backend connects.
     {"type":"failed","detail"}: the connection or the shell did not open: unreachable, key_refused, ssh_error,
-        host_key_changed or vault_unavailable (the vault door did not hand over the platform's SSH key).
+        host_key_changed or vault_unavailable (the vault door did not hand over the platform's SSH key, or the
+        session's recording key cannot be sealed: no master key is registered).
     {"type":"opened","session_id","idle_seconds","file_transfer"}: the shell is up and its row recorded; bytes flow
         from now. file_transfer is the group's File transfer switch at open.
     Binary frames: the shell's output, each sent before the next is read, so a slow browser holds the SSH window back.
@@ -84,6 +85,7 @@ from app.remote.live import LiveSession
 from app.remote.policy import SessionPolicy, clean_reason, first_refusal, policy_of
 from app.remote.recording import Recorder, RecordingFailed, RecordingLimit
 from app.ssh import client
+from app.vault.door import VaultUnavailable
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -494,6 +496,8 @@ async def _session(
                 opened = await sessions.open_session(
                     server, signed.user, account=asked.account, reason=asked.reason, source=source
                 )
+            except VaultUnavailable:
+                raise  # the shell and the connection close, and the attempt fails vault_unavailable below
             except Exception:
                 logger.exception("Closed a terminal socket, its session cannot be recorded")
                 ended = _Ended("error", AUDIT_CLOSE)
@@ -508,12 +512,17 @@ async def _session(
                 )
                 live.register(live_session)
                 ended = await _bridge(websocket, signed, asked, shell, opened, policy, recorder, live_session)
-    except (ConnectionRefused, client.SshFailure) as error:
+    except (ConnectionRefused, client.SshFailure, VaultUnavailable) as error:
         if opened is not None:  # closing the connection failed: the session ran
             ended = _Ended("connection_lost", NORMAL)
         else:
             refused = isinstance(error, ConnectionRefused)
-            detail = error.detail if refused else error.reason
+            if refused:
+                detail = error.detail
+            elif isinstance(error, VaultUnavailable):  # the recording's key could not be sealed
+                detail = "vault_unavailable"
+            else:
+                detail = error.reason
             event = sessions.attempt_event(
                 server, signed.user, account=asked.account, reason=asked.reason, source=source, refusal=detail
             )
