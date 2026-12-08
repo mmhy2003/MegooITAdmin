@@ -86,6 +86,12 @@ async def test_the_executor_role_logs_in_and_is_not_a_superuser():
     assert [tuple(row) for row in rows] == [("megooitadmin_executor", False)]
 
 
+async def test_the_gateway_role_logs_in_and_is_not_a_superuser():
+    sql = "SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user"
+    rows = await _fetch(sql, variable="IMAGE_GATEWAY_DATABASE_URL")
+    assert [tuple(row) for row in rows] == [("megooitadmin_gateway", False)]
+
+
 def _url(credentials: str) -> str:
     return f"postgresql+asyncpg://{credentials}@db:5432/{_env('DB_NAME')}"
 

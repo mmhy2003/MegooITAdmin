@@ -50,8 +50,9 @@ Run these before any merge:
 - **Backend** (`backend/`): `megoocolab-runner services run test -- uv run pytest`, then the container start-up
   tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts PostgreSQL with
   TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
-  `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role and
-  `TEST_DATABASE_EXECUTOR_URL` for the executor's role. The `image` set sets `IMAGE_EXECUTOR_DATABASE_URL` too.
+  `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role,
+  `TEST_DATABASE_EXECUTOR_URL` for the executor's role and `TEST_DATABASE_GATEWAY_URL` for the gateway's role. The
+  `image` set sets `IMAGE_EXECUTOR_DATABASE_URL` and `IMAGE_GATEWAY_DATABASE_URL` too.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start; its tests call `sweep()` themselves.
 - **Frontend** (`frontend/`): `npx tsc --noEmit`, `npx eslint <changed files>` and `npm test`, then the image
@@ -129,9 +130,10 @@ that file. CI does not replace the checks above: run them before you push.
   in its migration too, and declared in `COLLECTOR_GRANTS` (column grants in `COLLECTOR_COLUMN_GRANTS`).
   A table the executor needs is granted to `megooitadmin_executor` in its migration and declared in
   `EXECUTOR_GRANTS` (column grants in `EXECUTOR_COLUMN_GRANTS`). The worker's role `megooitadmin_agent` and the
-  gateway's role `megooitadmin_gateway` come from migration 0024, created without login until their services
-  arrive. A table either needs is granted in its migration and declared in `AGENT_GRANTS` or `GATEWAY_GRANTS`
-  (column grants in `AGENT_COLUMN_GRANTS` or `GATEWAY_COLUMN_GRANTS`) in
+  gateway's role `megooitadmin_gateway` come from migration 0024, created without login. The gateway's role now signs
+  in: the entrypoint gives it the password of `DATABASE_GATEWAY_URL`, for the gateway service MITA-46 adds. The
+  worker's role keeps no login until its service arrives. A table either needs is granted in its migration and
+  declared in `AGENT_GRANTS` or `GATEWAY_GRANTS` (column grants in `AGENT_COLUMN_GRANTS` or `GATEWAY_COLUMN_GRANTS`) in
   `backend/tests/security/test_db_privileges.py`.
 
 ## Safety

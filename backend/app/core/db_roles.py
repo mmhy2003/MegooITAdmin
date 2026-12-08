@@ -1,15 +1,16 @@
-"""The API role megooitadmin_api, the collector role megooitadmin_collector, the logs role megooitadmin_logs and the
-executor role megooitadmin_executor, and the entrypoint step that gives them their passwords.
+"""The API role megooitadmin_api, the collector role megooitadmin_collector, the logs role megooitadmin_logs, the
+executor role megooitadmin_executor and the gateway role megooitadmin_gateway, and the entrypoint step that gives them
+their passwords.
 
-Migrations 0003, 0009, 0012 and 0020 create the roles without login. `python -m app.core.db_roles` runs after
+Migrations 0003, 0009, 0012, 0020 and 0024 create the roles without login. `python -m app.core.db_roles` runs after
 `alembic upgrade head`, as the owner. It gives the API role LOGIN and the password of DATABASE_URL, then the collector
 role LOGIN and the password of DATABASE_COLLECTOR_URL, then the logs role LOGIN and the password of DATABASE_LOGS_URL,
-then the executor role LOGIN and the password of DATABASE_EXECUTOR_URL; without one of the last three variables its
-role is left as it is. Each password is sent as a SCRAM-SHA-256 verifier, as
-psql's \\password does, so the plain password never reaches the database or its log.
+then the executor role LOGIN and the password of DATABASE_EXECUTOR_URL, then the gateway role LOGIN and the password of
+DATABASE_GATEWAY_URL; without one of the last four variables its role is left as it is. Each password is sent as a
+SCRAM-SHA-256 verifier, as psql's \\password does, so the plain password never reaches the database or its log.
 
-Migration 0024 creates the agent worker's role megooitadmin_agent and the gateway's role megooitadmin_gateway without
-login; no step here gives them a password until their services arrive."""
+Migration 0024 also creates the agent worker's role megooitadmin_agent without login; no step here gives it a password
+until the worker arrives."""
 
 import asyncio
 import base64
@@ -140,6 +141,16 @@ def sync_executor_role_password(settings: Settings | None = None) -> bool:
     return True
 
 
+def sync_gateway_role_password(settings: Settings | None = None) -> bool:
+    """Gives the gateway role LOGIN and the password of DATABASE_GATEWAY_URL. False, and nothing changes, when the
+    variable is not set."""
+    settings = settings or _settings()
+    if not settings.database_gateway_url:
+        return False
+    _sync(settings, settings.database_gateway_url, GATEWAY_ROLE, "DATABASE_GATEWAY_URL")
+    return True
+
+
 def main() -> int:
     role = API_ROLE
     try:
@@ -151,6 +162,8 @@ def main() -> int:
         logs_set = sync_logs_role_password()
         role = EXECUTOR_ROLE
         executor_set = sync_executor_role_password()
+        role = GATEWAY_ROLE
+        gateway_set = sync_gateway_role_password()
     except ApiRoleError as exc:
         print(f"Could not set the password of {role}: {exc}", file=sys.stderr)
         return 1
@@ -168,6 +181,10 @@ def main() -> int:
         print(f"Set the password of {EXECUTOR_ROLE}.")
     else:
         print(f"DATABASE_EXECUTOR_URL is not set: {EXECUTOR_ROLE} keeps no login, so the executor cannot sign in.")
+    if gateway_set:
+        print(f"Set the password of {GATEWAY_ROLE}.")
+    else:
+        print(f"DATABASE_GATEWAY_URL is not set: {GATEWAY_ROLE} keeps no login, so the gateway cannot sign in.")
     return 0
 
 
