@@ -6,9 +6,17 @@ from auth_helpers import add_grant, events, make_group, make_user, other_client,
 from fastapi import Depends
 from httpx import ASGITransport, AsyncClient
 
-from app.access.deps import require_grant, require_group_admin, require_group_visible, require_owner
+from app.access.deps import (
+    access_of,
+    load_access,
+    require_grant,
+    require_group_admin,
+    require_group_visible,
+    require_owner,
+)
 from app.access.permissions import Permission
 from app.audit import AuditChainBusy
+from app.core.db import SessionLocal
 from app.main import create_app
 
 CLIENT = ("127.0.0.1", 50000)
@@ -214,3 +222,16 @@ async def test_each_admin_refusal_leaves_one_access_denied_event(probe_api, cloc
 
         assert (await admin.get(f"/api/probe/{staging.id}/admin")).status_code == 200
         assert len(await events("access.denied")) == len(refusals)
+
+
+async def test_access_of_reads_the_same_access_as_load_access_from_the_id_and_platform_role(clean_auth):
+    group = await make_group("production")
+    operator, _ = await make_user(email="op@example.com", name="op", platform_role=None)
+    await add_grant(operator.id, group.id, "operator")
+    auditor, _ = await make_user(email="au@example.com", name="au", platform_role="auditor")
+
+    async with SessionLocal() as session:
+        for user in (operator, auditor):
+            assert await access_of(session, user.id, user.platform_role) == await load_access(session, user)
+        seen = await access_of(session, operator.id, None)
+    assert seen.sees(group.id) and not seen.is_owner
