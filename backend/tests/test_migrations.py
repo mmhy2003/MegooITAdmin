@@ -968,5 +968,21 @@ def test_0025_goes_down_and_up_again():
     assert _gate_objects() == [(len(GATE_FUNCTIONS), len(GATE_TRIGGERS))]
 
 
+def _gateway_reads() -> list:
+    return _fetch(
+        "SELECT has_table_privilege('megooitadmin_gateway', 'servers', 'SELECT'),"
+        " has_column_privilege('megooitadmin_gateway', 'users', 'name', 'SELECT')"
+    )
+
+
+def test_0026_goes_down_and_up_again():
+    command.downgrade(_config(), "0025")
+    try:
+        assert _gateway_reads() == [(False, False)]
+    finally:
+        upgrade_to_head()
+    assert _gateway_reads() == [(True, True)]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())
