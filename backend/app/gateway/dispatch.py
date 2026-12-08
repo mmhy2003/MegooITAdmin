@@ -52,6 +52,8 @@ class ToolSpec:
     arguments: type[BaseModel]  # extra="forbid"
     risk_class: RiskClass
     run: Callable[[AsyncSession, Identity, Any, datetime], Awaitable[ToolResult]]
+    # A reason more precise than invalid_arguments for some validation errors, or None to keep invalid_arguments.
+    refusal_of: Callable[[ValidationError], str | None] | None = None
 
 
 class ToolRefused(Exception):
@@ -178,14 +180,15 @@ async def _outcome(
 ) -> _Outcome:
     try:
         args = spec.arguments.model_validate(sent)
-    except ValidationError:
+    except ValidationError as error:
+        reason = (spec.refusal_of(error) if spec.refusal_of is not None else None) or INVALID_ARGUMENTS
         return _Outcome(
             state="failed",
-            detail=INVALID_ARGUMENTS,
+            detail=reason,
             action=audit.TOOL_CALL_FAILED,
-            event_detail={"tool": spec.name, "reason": INVALID_ARGUMENTS, "arguments": sorted(sent)},
+            event_detail={"tool": spec.name, "reason": reason, "arguments": sorted(sent)},
             server=None,
-            answer=Answer(False, {"error": INVALID_ARGUMENTS}),
+            answer=Answer(False, {"error": reason}),
         )
     try:
         result = await spec.run(db, identity, args, now)
