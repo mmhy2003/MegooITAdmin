@@ -5,8 +5,13 @@ server and a missing one answer alike; no answer holds a server's address, port,
 import json
 
 import pytest
+from approvals_helpers import as_role
+from conftest import owner_session
 from gateway_helpers import call, gateway_settings, make_inventory, mcp_client, running
+from sqlalchemy import select
+from vault_helpers import make_secret
 
+from app.agents.models import ToolCall
 from app.gateway.main import create_app
 
 HIDDEN_KEYS = {"address", "port", "connection_settings", "host_key"}
@@ -179,3 +184,129 @@ async def test_an_unknown_tool_is_refused(world):
     is_error, answer = await call_as(url, inventory.owner_token, "format_disk", {})
 
     assert (is_error, answer) == (True, {"error": "unknown_tool"})
+
+
+@pytest.fixture
+async def vault_world(clean_vault, gateway_sessions):
+    """The world with secrets: a platform secret allowed on both servers, a group secret allowed on production only,
+    a secret without an environment variable and a secret with only a tool grant."""
+    inventory = await make_inventory()
+    shared = await make_secret("deploy-key", type="ssh_key", env_var="DEPLOY_KEY")
+    prod_only = await make_secret("db-pass", inventory.production.server_group_id, env_var="DB_PASS")
+    no_env = await make_secret("no-env", type="password")
+    tool_only = await make_secret("tool-only", env_var="TOOL_ONLY")
+    await as_role("UPDATE secrets SET description = 'Deploys the web app' WHERE id = :id", {"id": shared})
+    for secret, server in [
+        (shared, inventory.staging.id),
+        (shared, inventory.production.id),
+        (prod_only, inventory.production.id),
+        (no_env, inventory.staging.id),
+    ]:
+        await as_role(
+            "INSERT INTO secret_grants (id, secret_id, server_id) VALUES (gen_random_uuid(), :secret, :server)",
+            {"secret": secret, "server": server},
+        )
+    await as_role(
+        "INSERT INTO secret_grants (id, secret_id, tool) VALUES (gen_random_uuid(), :secret, 'run_command')",
+        {"secret": tool_only},
+    )
+    async with running(create_app(gateway_settings(), sessions=gateway_sessions)) as url:
+        yield url, inventory
+
+
+async def test_tools_list_names_the_four_read_tools_each_with_a_schema(vault_world):
+    url, inventory = vault_world
+
+    async with mcp_client(url, inventory.owner_token) as session:
+        listed = (await session.list_tools()).tools
+
+    assert {tool.name for tool in listed} == {"list_servers", "get_server", "query_metrics", "list_secrets"}
+    assert all(tool.input_schema["type"] == "object" for tool in listed)
+
+
+async def test_list_secrets_shows_a_staging_person_only_their_servers(vault_world):
+    url, inventory = vault_world
+
+    is_error, answer = await call_as(url, inventory.operator_token, "list_secrets", {})
+
+    assert not is_error
+    assert answer == {
+        "secrets": [
+            {
+                "name": "deploy-key",
+                "description": "Deploys the web app",
+                "type": "ssh_key",
+                "env_var": "DEPLOY_KEY",
+                "servers": ["web-1"],
+            }
+        ]
+    }
+
+
+async def test_list_secrets_shows_the_owner_every_server_a_secret_is_allowed_on(vault_world):
+    url, inventory = vault_world
+
+    _, answer = await call_as(url, inventory.owner_token, "list_secrets")
+
+    assert answer["secrets"] == [
+        {"name": "db-pass", "description": None, "type": "password", "env_var": "DB_PASS", "servers": ["db-1"]},
+        {
+            "name": "deploy-key",
+            "description": "Deploys the web app",
+            "type": "ssh_key",
+            "env_var": "DEPLOY_KEY",
+            "servers": ["db-1", "web-1"],
+        },
+    ]
+
+
+async def test_list_secrets_narrows_to_one_server(vault_world):
+    url, inventory = vault_world
+
+    _, answer = await call_as(url, inventory.owner_token, "list_secrets", {"server": "WEB-1"})
+
+    assert [(s["name"], s["servers"]) for s in answer["secrets"]] == [("deploy-key", ["web-1"])]
+
+
+async def test_list_secrets_on_a_hidden_server_is_refused_and_recorded_blocked(vault_world):
+    url, inventory = vault_world
+
+    is_error, answer = await call_as(url, inventory.admin_token, "list_secrets", {"server": "db-1"})
+
+    assert (is_error, answer) == (True, {"error": "server_not_found"})
+    async with owner_session() as session:
+        [row] = (await session.scalars(select(ToolCall))).all()
+    assert (row.tool, row.state, row.detail) == ("list_secrets", "blocked", "not_visible")
+
+
+async def test_list_secrets_on_a_missing_server_is_refused(vault_world):
+    url, inventory = vault_world
+
+    is_error, answer = await call_as(url, inventory.owner_token, "list_secrets", {"server": "nothing-here"})
+
+    assert (is_error, answer) == (True, {"error": "server_not_found"})
+
+
+def keys(value) -> set[str]:
+    if isinstance(value, dict):
+        return set(value) | {key for item in value.values() for key in keys(item)}
+    if isinstance(value, list):
+        return {key for item in value for key in keys(item)}
+    return set()
+
+
+async def test_no_answer_of_a_read_tool_holds_a_value(vault_world):
+    url, inventory = vault_world
+    calls = [
+        ("list_servers", {}),
+        ("get_server", {"server": "web-1"}),
+        ("query_metrics", {"server": "web-1", "metrics": ["cpu.used_percent"], "last": "1h"}),
+        ("list_secrets", {}),
+    ]
+
+    async with mcp_client(url, inventory.owner_token) as session:
+        answers = [await call(session, name, arguments) for name, arguments in calls]
+
+    assert [is_error for is_error, _ in answers] == [False] * 4
+    assert answers[3][1]["secrets"]
+    assert not [key for _, answer in answers for key in keys(answer) if key.lower().endswith("value")]
