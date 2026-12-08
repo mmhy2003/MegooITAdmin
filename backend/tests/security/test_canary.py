@@ -1,27 +1,66 @@
 """The canary suite (PRD §10.5, §16.1): a fresh canary of each kind is planted through the API, every column that
-keeps one holds a sealed blob, and each place to look of canary.py finds a canary put there on purpose."""
+keeps one holds a sealed blob, and each place to look of canary.py finds a canary put there on purpose. Then every
+feature that opens a credential runs once, every opening a caller may not ask is refused, and no form of any canary is
+in any place to look; no value is left outside the vault, and nothing but the re-seal reads the old key."""
 
+import ast
+import base64
 import logging
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from auth_helpers import PASSWORD, code_for, make_group, make_user, other_client, signed_in
+from alerts_helpers import make_alert, make_rule
+from auth_helpers import (
+    PASSWORD,
+    code_for,
+    make_group,
+    make_server,
+    make_user,
+    other_client,
+    sign_in,
+    signed_in,
+)
 from canary import PLACES, Canary, Seen, assert_nowhere, fresh, ssh_canaries
+from collector_helpers import FAST, eventually, metric_rows, parts, pinned_server, streaming
 from conftest import owner_session
-from desktop_helpers import desktop_server
+from desktop_helpers import desktop_server, open_desktop
+from executor_helpers import bearer, stored_secret
+from executor_helpers import server as executor_server
+from logs_helpers import log_file
 from remote_helpers import next_text, open_terminal, terminal_server
+from sinks import HttpSink, SmtpSink
 from socket_helpers import connect, serving
 from sqlalchemy import text
+from vault_door_helpers import (
+    BACKEND_TOKEN,
+    COLLECTOR_TOKEN,
+    LOGS_TOKEN,
+    caller_door,
+    open_column,
+    vault_app,
+    vault_client,
+)
 
 from app.audit import Actor, Event
 from app.audit.writer import record_alone
 from app.auth.sessions import COOKIE
+from app.collector.stream import Stream, Target
 from app.core.config import get_settings
+from app.core.db import SessionLocal
 from app.core.valkey import valkey_client
+from app.logs.sources import SOURCES, source_key
+from app.logs.worker.links import Links
+from app.logs.worker.source import Limits, RunningSource
 from app.main import create_app
+from app.notify import transports
+from app.notify.sender import Sender
+from app.ssh import keys as ssh_keys
 from app.vault.crypto import is_sealed_blob
+from app.vault.door import use_door
 
 pytestmark = pytest.mark.usefixtures("clean_alerts")
 
@@ -47,12 +86,21 @@ async def seen(api, caplog):
         yield found
 
 
-async def plant_all(api, clock, seen: Seen, fake_server, fake_desktop) -> tuple[list[Canary], dict[str, Stored]]:
-    """Plants through the API a canary desktop password, webhook URL, Telegram bot token and email password, enrols a
-    second person's authenticator and opens a terminal for a recording key. Returns the canaries and where each kind is
-    kept."""
+async def plant_all(
+    api,
+    clock,
+    seen: Seen,
+    fake_server,
+    fake_desktop,
+    *,
+    hook_base: str = "https://hooks.example.com",
+    mail: tuple[str, int, str] = ("mail.example.com", 587, "starttls"),
+) -> tuple[list[Canary], dict[str, Stored]]:
+    """Plants through the API a canary desktop password, webhook URL path (at hook_base), Telegram bot token and email
+    password (for the mail server at mail: host, port, security), enrols a second person's authenticator and opens a
+    terminal for a recording key. Returns the canaries and where each kind is kept."""
     desktop = fresh("desktop")
-    webhook = Canary("webhook", b"https://hooks.example.com/" + fresh("webhook").value)
+    webhook = fresh("webhook")
     telegram = Canary("telegram", b"987654:" + fresh("telegram").value)
     email = fresh("email")
     stored: dict[str, Stored] = {}
@@ -67,14 +115,15 @@ async def plant_all(api, clock, seen: Seen, fake_server, fake_desktop) -> tuple[
         stored["desktop"] = Stored("server_desktop_accounts", "password", uuid.UUID(added.json()["id"]))
 
         for canary, body in (
-            (webhook, {"name": "Hook", "kind": "webhook_json", "url": webhook.value.decode()}),
+            (webhook, {"name": "Hook", "kind": "webhook_json", "url": f"{hook_base}/{webhook.value.decode()}"}),
             (telegram, {"name": "Chat", "kind": "telegram", "bot_token": telegram.value.decode(), "chat_id": "-100"}),
         ):
             created = await browser.post("/api/notification-channels", json=body)
             assert created.status_code == 200, created.text
             stored[canary.kind] = Stored("notification_channels", "secret", uuid.UUID(created.json()["id"]))
 
-        settings = {"enabled": True, "host": "mail.example.com", "port": 587, "security": "starttls",
+        host, port, security = mail
+        settings = {"enabled": True, "host": host, "port": port, "security": security,
                     "username": "alerts", "password": email.value.decode(), "from_address": "alerts@example.com"}
         saved = await browser.put("/api/notifications/email", json=settings)
         assert saved.status_code == 200, saved.text
@@ -242,3 +291,216 @@ async def test_the_platform_key_is_found_as_its_pem_lines_and_as_hex(api, seen, 
     logging.getLogger("app.canary").debug("hex %s", canaries[1].value.decode())
     with pytest.raises(AssertionError):
         await assert_nowhere(canaries[1:], seen, places=[PLACE["log_records"]])
+
+
+@pytest.fixture
+async def sinks(monkeypatch):
+    """The outside world of notifications, local: an HTTP sink for webhooks and Telegram, an SMTP sink for mail, and
+    plain HTTP allowed for webhooks. Returns (http sink, smtp sink, settings)."""
+    settings = get_settings().model_copy(update={"webhook_allow_http": True})
+    monkeypatch.setattr("app.notify.service.get_settings", lambda: settings)
+    async with SmtpSink() as smtp, HttpSink(mail=smtp) as http:
+        monkeypatch.setattr(transports, "TELEGRAM_API", http.url)
+        yield http, smtp, settings
+
+
+async def _owner_scalar(sql: str, **params):
+    async with owner_session() as session:
+        return await session.scalar(text(sql), params)
+
+
+def _door_texts(answer) -> str:
+    headers = "\n".join(f"{name}: {value}" for name, value in answer.headers.multi_items())
+    return headers + "\n\n" + answer.text
+
+
+@contextmanager
+def asking_as(app, token: str):
+    """No key held, and door() pointed at the vault door with this caller's token, so the next sign-in asks for it."""
+    ssh_keys.forget()
+    use_door(caller_door(app, token))
+    try:
+        yield
+    finally:
+        ssh_keys.forget()
+        use_door(caller_door(app, BACKEND_TOKEN))
+
+
+async def test_no_canary_leaks_through_any_feature(
+    api, clock, seen, vault_door, executor_door, executor_sessions, fake_server, fake_desktop, platform_ssh_key,
+    no_held_key, collector_sessions, logs_sessions, sinks,
+):
+    http, smtp, settings = sinks
+    app = vault_app(executor_sessions)
+    use_door(caller_door(app, BACKEND_TOKEN))
+    seen.watch(executor_door)
+
+    # 1. Every canary planted; the backend asks the vault door for the platform key at the terminal's sign-in.
+    canaries, stored = await plant_all(
+        api, clock, seen, fake_server, fake_desktop,
+        hook_base=f"{http.url}/hooks", mail=("127.0.0.1", smtp.port, "none"),
+    )
+    session_id = stored["recording"].row_id
+    recording_key = open_column(
+        "recording-key", session_id,
+        await _owner_scalar("SELECT recording_key FROM remote_sessions WHERE id = :id", id=session_id),
+    )
+    canaries += [Canary("recording-key", recording_key.hex().encode()),
+                 Canary("recording-key-b64", base64.b64encode(recording_key))]
+    canaries += ssh_canaries(platform_ssh_key.openssh)
+    target = await executor_server(fake_server, "canary-exec")
+    agent = fresh("agent")
+    await stored_secret("CANARY_SECRET", agent.value, server_id=target.id)
+    canaries.append(agent)
+
+    # 2. A sign-in with a code, checked by the executor, by a person whose secret is a canary too.
+    keeper, keeper_secret = await make_user(email="keeper@example.com", name="Keeper", platform_role="owner")
+    canaries.append(Canary("totp-keeper", keeper_secret.encode()))
+    async with other_client(api) as browser:
+        seen.watch(browser)
+        await sign_in(browser, clock, keeper_secret, email="keeper@example.com")
+
+        # 3. A desktop on the fake desktop, with the canary password: guacd gets it, the desktop refuses it.
+        account_id = stored["desktop"].row_id
+        server_id = await _owner_scalar("SELECT server_id FROM server_desktop_accounts WHERE id = :id", id=account_id)
+        async with serving(create_app()) as base:
+            async with connect(base, "/api/ws/desktop", browser.cookies.get(COOKIE)) as ws:
+                assert await open_desktop(ws, server_id, account_id) == {"type": "accepted"}
+                assert await next_text(ws, timeout=40) == {"type": "failed", "detail": "sign_in_refused"}
+
+        # 4. A channel test, and one delivery to every channel and the mail.
+        tested = await browser.post(f"/api/notification-channels/{stored['webhook'].row_id}/test")
+        assert tested.status_code == 200 and tested.json()["ok"], tested.text
+        alerting = await make_server((await make_group("alerting")).id, "db-prod-01")
+        await make_alert(alerting.id, fired_at=datetime.now(UTC), rule=await make_rule())
+        sender = Sender(SessionLocal, settings=settings)
+        await sender.dispatch()
+        assert await sender.send_due() == 3
+
+        # 5. The terminal's recording, replayed once its session has ended.
+        await eventually(lambda: _owner_scalar(
+            "SELECT ended_at IS NOT NULL FROM remote_sessions WHERE id = :id", id=session_id
+        ))
+        replayed = await browser.get(f"/api/remote-sessions/{session_id}/recording")
+        assert replayed.status_code == 200, replayed.text
+
+        # 6. A connection test of the terminal's server.
+        shell_id = await _owner_scalar("SELECT server_id FROM remote_sessions WHERE id = :id", id=session_id)
+        connected = await browser.post(f"/api/servers/{shell_id}/connection-test")
+        assert connected.status_code == 200 and connected.json()["ok"], connected.text
+
+    # 7. One collector stream and one log source, each asking the vault door with its own token.
+    valkey = valkey_client()
+    try:
+        with asking_as(app, COLLECTOR_TOKEN):
+            metered = await pinned_server(fake_server, "canary-metrics")
+            publisher, writer, status = parts(collector_sessions, valkey)
+            stream = Stream(Target.of(metered), publisher=publisher, writer=writer, status=status, timings=FAST)
+            async with streaming(stream, writer):
+                await eventually(lambda: metric_rows(metered.id))
+        with asking_as(app, LOGS_TOKEN):
+            logged = await pinned_server(fake_server, "canary-logs")
+            path = log_file("canary")
+            fake_server.append(path, "one line\n")
+            source = SOURCES.validate_python({"server_id": str(logged.id), "kind": "file", "path": path})
+            running = RunningSource(source_key(source), source, logged, links=Links(), valkey=valkey,
+                                    limits=Limits(batch_every=0.05))
+            running.start(lambda _: None)
+            try:
+                await eventually(lambda: running.snapshot()[1] == 1)
+            finally:
+                await running.stop()
+    finally:
+        await valkey.aclose()
+
+    # 8. One execution with the agent secret, through the executor's door.
+    ran = await executor_door.post(
+        "/internal/executions",
+        json={"server_id": str(target.id), "command": 'echo "$CANARY_SECRET"', "secrets": ["CANARY_SECRET"]},
+        headers=bearer(),
+        timeout=60,
+    )
+    assert ran.status_code == 200 and ran.json()["output"] == "[REDACTED:CANARY_SECRET]\n", ran.text
+
+    # 9. Every opening the collector and the logs worker may not ask, each refused.
+    asks = {
+        "desktop-password": {"account_id": str(account_id)},
+        "channel-secret": {"channel_id": str(stored["webhook"].row_id)},
+        "email-password": None,
+        "recording-key": {"session_id": str(session_id)},
+        "totp-check": {"user_id": str(stored["totp"].row_id), "code": "123456", "pending": False, "last_step": None},
+    }
+    for caller, token in (("collector", COLLECTOR_TOKEN), ("logs", LOGS_TOKEN)):
+        async with vault_client(app, token) as client:
+            for kind, body in asks.items():
+                refused = await client.post(f"/internal/openings/{kind}", json=body)
+                assert (refused.status_code, refused.json()) == (403, {"detail": "not_allowed"}), (caller, kind)
+                seen.door_refusals.append((f"{caller} opens {kind}", _door_texts(refused)))
+
+    async with owner_session() as session:
+        callers = set(await session.scalars(text("SELECT DISTINCT caller FROM vault_openings WHERE kind = 'ssh-key'")))
+    assert callers == {"backend", "collector", "logs"}
+
+    # 10. No form of any canary anywhere it must not be.
+    await assert_nowhere(canaries, seen)
+
+    # 11. The webhook got its URL: an allowed place, and proof that the delivery ran.
+    webhook = next(canary for canary in canaries if canary.kind == "webhook")
+    assert any(webhook.value.decode() in post["path"] for post in http.received)
+
+
+SEALED_COLUMNS = (
+    ("server_desktop_accounts", "password"),
+    ("notification_channels", "secret"),
+    ("notification_email", "password"),
+    ("remote_sessions", "recording_key"),
+    ("users", "totp_secret"),
+    ("users", "totp_pending_secret"),
+    ("platform_ssh_keys", "sealed"),
+)
+APP = Path(__file__).resolve().parents[2] / "app"
+
+
+def _calls_and_imports() -> tuple[set[str], set[str]]:
+    """The files of app/ that call auth_key, and those that import app.vault.legacy, relative to app/."""
+    calling, importing = set(), set()
+    for path in APP.rglob("*.py"):
+        name = str(path.relative_to(APP))
+        for node in ast.walk(ast.parse(path.read_text(), filename=name)):
+            if isinstance(node, ast.Call):
+                called = node.func
+                if (isinstance(called, ast.Attribute) and called.attr == "auth_key") or (
+                    isinstance(called, ast.Name) and called.id == "auth_key"
+                ):
+                    calling.add(name)
+            elif isinstance(node, ast.Import):
+                if any(alias.name == "app.vault.legacy" for alias in node.names):
+                    importing.add(name)
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "app.vault.legacy" or (
+                    node.module == "app.vault" and any(alias.name == "legacy" for alias in node.names)
+                ) or (node.level > 0 and (node.module or "").endswith("legacy")):
+                    importing.add(name)
+    return calling, importing
+
+
+async def test_nothing_remains_outside_the_vault(api, clock, seen, fake_server, fake_desktop):
+    await plant_all(api, clock, seen, fake_server, fake_desktop)
+    await make_user(email="bea@example.com", name="Bea", enrolled=False, platform_role=None)
+    async with other_client(api) as person:
+        signed = await person.post("/api/auth/login", json={"email": "bea@example.com", "password": PASSWORD})
+        assert signed.json() == {"status": "enrolment_required"}
+        started = await person.post("/api/auth/mfa/enrol", json={})
+        assert started.status_code == 200, started.text
+
+    async with owner_session() as session:
+        for table, column in SEALED_COLUMNS:
+            values = list(await session.scalars(text(f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL")))
+            assert values, f"no {table}.{column} was planted"
+            assert all(is_sealed_blob(value) for value in values), f"{table}.{column} holds a value outside the vault"
+
+    calling, importing = _calls_and_imports()
+    assert calling == {"vault/legacy.py"}
+    assert importing == {"vault/reseal.py"}
+    for kind in ("desktop", "notify", "auth"):
+        assert not (APP / kind / "crypto.py").exists(), f"app/{kind}/crypto.py is back"

@@ -60,10 +60,18 @@ Run these before any merge:
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
-  socket-coverage, remote-access, vault-storage, secret-leak and secret-api suites. The approval-bypass suite
-  joins it with Phase 4. The secret-API suite sends a canary value through every secrets route and refusal and finds
-  it in no answer, event, log or table; no response model has a value field; and a secret created through the API is
-  injected by the executor and its use shows in the usage log.
+  socket-coverage, remote-access, vault-storage, secret-leak, secret-api and canary suites. The approval-bypass suite
+  joins it with Phase 4. The canary suite (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of
+  every vault-held kind (the platform's SSH key, a desktop password, a webhook URL, a Telegram bot token, the email
+  password, a recording key, authenticator secrets) and an agent secret. It runs every feature that opens one once:
+  a code sign-in and an enrolment, a desktop, a channel test and a delivery, a terminal and its replay, a connection
+  test, a collector stream, a log source and an execution. It also asks every opening the collector and the logs
+  worker may not ask. It then finds no form of any canary in any table, audit event, log record, API answer, vault
+  door refusal, Valkey key or message, and no file in the old SSH key folder. Every credential column holds only
+  sealed blobs, only `app/vault/legacy.py` calls `auth_key()`, and only the re-seal imports it. Phase 4 adds prompts
+  and transcripts to its places to look, and Phase 6 the search index. The secret-API suite sends a canary value
+  through every secrets route and refusal and finds it in no answer, event, log or table; no response model has a
+  value field; and a secret created through the API is injected by the executor and its use shows in the usage log.
   The secret-leak suite runs commands through the executor's door and checks that an injected value stays out of
   `ps`, `/proc/<pid>/cmdline`, the shell history and every file on the server, the returned output in any common
   form, every table, the executor's logs, and a value cut across the cap. The vault-storage suite covers
