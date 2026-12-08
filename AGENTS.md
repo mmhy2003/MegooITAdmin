@@ -58,6 +58,13 @@ Run these before any merge:
   check: `megoocolab-runner services run web -- npm run test:image`.
 - **Stack** (`backend/`): `megoocolab-runner services run stack -- uv run pytest -m stack`. It starts the whole
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
+  The `stack` set passes three throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
+  `VAULT_TOKEN_LOGS`, in `megoocolab.toml`): only the executor holds all three, and each caller only its own as
+  `VAULT_TOKEN`. The checks prove that the internal `vault` network holds exactly the executor and its three
+  callers, that `vault-door:8101` answers there and not on the executor's `servers` or `exec` address, that no
+  caller holds `AUTH_SECRET_KEY`, and that no container's log holds a canary after a code sign-in and a terminal.
+  The backend tests set `VAULT_RESEAL=false` and point the callers' vault door client at the vault door app
+  in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
   socket-coverage, remote-access, vault-storage, secret-leak, secret-api and canary suites. The approval-bypass suite

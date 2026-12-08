@@ -31,13 +31,14 @@ missing. The app is then at `http://<this host>/`, and `curl http://localhost/ap
   the backend out. `make up` and `make upgrade` add the four role passwords to an older `.env` when they are
   missing and change nothing else.
   `.env.example` explains every variable.
-  `make up` also writes `AUTH_SECRET_KEY`, which encrypts the authenticator secrets. Keep it: with another key no
-  code can be checked and everyone needs `make reset-mfa`. `make up` adds it to an older `.env`.
-  It also protects the session recordings and the desktop passwords: with another key no recording can be
-  replayed, and every desktop password has to be set again.
+  `make up` also writes `VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR` and `VAULT_TOKEN_LOGS`: the backend, the
+  collector and the logs worker each ask the executor's vault door with their own one. `make up` and
+  `make upgrade` add a missing one to an older `.env`.
 - **The vault's master key.** The executor makes the vault's master key at its first start and keeps it in the
-  `vault_key` Docker volume, which only the executor mounts. Back it up next to the `ssh_key` volume: every stored
-  secret is wrapped by this key, so losing it loses every stored secret.
+  `vault_key` Docker volume, which only the executor mounts. Every credential the platform keeps is sealed to it:
+  the stored secrets, the platform's SSH key, the desktop passwords, the notification secrets, the recordings' keys
+  and the authenticator secrets. Only the executor opens them. Losing the volume loses all of them: see
+  [Backup](#backup).
 - **The port.** Caddy is the only service with a published port, 80 by default. Set `MEGOOITADMIN_HTTP_PORT` in
   `.env` to use another one, or an address and port such as `127.0.0.1:8080` (for example when port 80 is taken
   or Docker is rootless).
@@ -64,9 +65,41 @@ missing. The app is then at `http://<this host>/`, and `curl http://localhost/ap
   to act. Run one `logs` service.
 - It also adds `POSTGRES_EXECUTOR_PASSWORD` to `.env` when it is missing and starts the `executor` service. Its
   door stays shut, since `.env` gets no `EXECUTOR_TOKEN`, until Phase 4 brings the gateway that calls it.
+- It also adds the three `VAULT_TOKEN_*` lines to `.env` when they are missing. At the first start after the
+  upgrade the executor takes over the platform's SSH key: it seals the key file in the `ssh_key` volume to the
+  vault, opens the sealed copy again to prove it, then deletes the file. The backend then re-seals, once, every
+  desktop password, notification secret, recording key and authenticator secret that `AUTH_SECRET_KEY` still
+  encrypts. Nobody has to act, and the servers keep the same key.
+- The re-seal reads `AUTH_SECRET_KEY` from `.env`, so keep the line until the audit log holds `vault.resealed`,
+  which counts what was re-sealed and what could not be read, per kind. Then delete the line: nothing reads it any
+  more, and a new `.env` never gets one. (With nothing to re-seal the event is not written, and the line can go at
+  once.) A value that the key in `.env` cannot open is left as it is: put the right key back and restart the
+  backend to re-seal it.
 - To stay on a release, set `MEGOOITADMIN_VERSION=0.1.0` in `.env`. `make upgrade` then pulls that version until
   the line changes.
 - Each release note's "Upgrading" says what else the release needs.
+
+### Backup
+
+- Back up the database and the `vault_key` Docker volume, together. The database holds every credential, sealed;
+  the volume holds the master key that opens them. One without the other opens nothing, and a database restored
+  from before the takeover holds no SSH key, so the executor makes a new one that every server then needs.
+- The `ssh_key` volume is empty after the takeover. It needs no backup any more.
+- After the upgrade, destroy the older backups of the `ssh_key` volume, which hold the platform's private key in
+  clear, and of the database from before the upgrade, whose values the old `AUTH_SECRET_KEY` opens.
+
+### When the executor is down
+
+- Only the executor opens what the vault holds, so while it is down:
+  - signing in with an authenticator code, and the code that Remote access asks for, fail with "Your code cannot
+    be checked right now: the vault is not answering." Such a try is not counted as a failed attempt, and a
+    recovery code still signs in;
+  - desktops do not open and recordings do not replay. A notification is tried again on its schedule;
+  - a collector, a logs worker or a backend that restarts makes no new SSH connection until the executor answers.
+- What keeps working: open terminals, desktops, metric streams and live logs; recovery codes; saving a desktop
+  account or a channel; everything that needs no credential.
+- `make logs` shows why the executor stopped. Until it is back, people sign in with recovery codes, and
+  `make reset-mfa email=<email>` clears a lost authenticator; setting up the new one needs the executor again.
 
 ### Lost access
 
@@ -137,8 +170,9 @@ missing. The app is then at `http://<this host>/`, and `curl http://localhost/ap
   `session_idle_minutes`. The live socket and the 60-second re-read of the charts never count as activity either: a
   Dashboard or Performance tab left open signs out after `SESSION_IDLE_MINUTES`, so a wall screen needs a higher
   value.
-- Back up the `ssh_key` Docker volume: it holds the platform's private key, and a lost key means a new one has to
-  go on every server.
+- The executor makes the platform's SSH key at its first start and keeps it sealed in the vault, in the
+  database. It is backed up with the database and the `vault_key` volume (see [Backup](#backup)): a lost key means
+  a new one has to go on every server.
 - Windows servers are not monitored. Their desktop opens in the browser: see [Desktops](#desktops).
 
 ### Browser terminal
@@ -159,8 +193,8 @@ missing. The app is then at `http://<this host>/`, and `curl http://localhost/ap
 - Every terminal is recorded, with what was typed and what was printed. The terminal shows Recorded while it is
   open.
 - Recordings live in PostgreSQL (`session_recording_chunks`), compressed and encrypted with AES-256-GCM under a key
-  of their own, which is wrapped by a key derived from `AUTH_SECRET_KEY`. Changing `AUTH_SECRET_KEY` makes the
-  older recordings unreadable. They are part of the database backup.
+  of their own, which is sealed to the vault. Only the executor opens it, for a replay. They are part of the
+  database backup, and a replay also needs the `vault_key` volume.
 - Each group keeps its recordings as long as its Remote access says (Keep recordings for, 90 days by default). The
   backend deletes older ones at start-up and every hour, each with a `remote_session.recording_deleted` event.
 - `RECORDING_MAX_MB` (256) caps the terminal data of one session: the session ends when it passes it, and also when
@@ -203,9 +237,8 @@ missing. The app is then at `http://<this host>/`, and `curl http://localhost/ap
   them: `GUACD_HOST` (`guacd`) and `GUACD_PORT` (4822) name the daemon, and `DESKTOP_DRIVE_DIR`
   (`/var/lib/megooitadmin/drive`) is where the `desktop_drive` volume is mounted.
 - The Owner or the group's Admin adds up to 8 desktop accounts on the server page (Desktop accounts). Desktops are
-  off while the list is empty. A password is written once and never shown again. Until the vault exists, passwords
-  are sealed in the database with AES-256-GCM under a key derived from `AUTH_SECRET_KEY`: changing that key means
-  setting every desktop password again.
+  off while the list is empty. A password is written once and never shown again. It is sealed to the vault, and
+  only the executor opens it, when a desktop opens.
 - A Windows server's RDP certificate is pinned like a host key. A changed certificate blocks its desktops until the
   Owner or the group's Admin reviews the new fingerprint.
 - Every desktop is recorded like a terminal: the screen and the pointer, never the keys, so a password typed into a
@@ -270,9 +303,8 @@ missing. The app is then at `http://<this host>/`, and `curl http://localhost/ap
   - Email and each channel are "Warning and Critical" or "Critical only".
 - A message that fails is tried six times over about an hour (at once, then after 30 seconds, 2, 5, 15 and 40
   minutes), then marked failed, and the channel's row shows the error.
-- The SMTP password, webhook URLs and bot tokens are encrypted in the database with a key derived from
-  `AUTH_SECRET_KEY`, and never shown again: the page shows only the host or the chat. A new `AUTH_SECRET_KEY`
-  means typing them again.
+- The SMTP password, webhook URLs and bot tokens are sealed to the vault, and never shown again: the page shows
+  only the host or the chat. Only the executor opens them, for each message and each test.
 - A webhook URL must be `https://`. `WEBHOOK_ALLOW_HTTP=true` in `.env` also allows `http://`: set it on test
   stacks only (the dev, e2e and stack-test stacks do).
 

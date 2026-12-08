@@ -1,12 +1,14 @@
 """Checks of the whole Compose stack, through Caddy. They start nothing themselves: the stack service set has
 built the stack from this checkout through docker-compose.build.yml and waited until every service was healthy."""
 
+import base64
 import hashlib
 import json
 import os
 import re
 import subprocess
 import time
+import urllib.parse
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import cache
@@ -100,6 +102,8 @@ def test_before_setup_every_page_redirects_to_setup(path):
 
 OWNER_EMAIL = "owner@stack.invalid"
 OWNER_PASSWORD = "correct horse battery staple"
+# The owner fixture's authenticator secret and the step its confirming code used: the secret is a canary.
+ENROLMENT: dict[str, str | int] = {}
 
 
 @pytest.fixture(scope="module")
@@ -115,7 +119,10 @@ def owner():
         assert response.status_code == 200, response.text
         response = client.post("/api/auth/mfa/enrol", json={})
         assert response.status_code == 200, response.text
-        code = pyotp.TOTP(response.json()["secret"]).now()
+        ENROLMENT["secret"] = response.json()["secret"]
+        now = time.time()
+        ENROLMENT["step"] = int(now) // 30
+        code = pyotp.TOTP(ENROLMENT["secret"]).at(now)
         response = client.post("/api/auth/mfa/enrol/confirm", json={"code": code})
         assert response.status_code == 200, response.text
         yield client
@@ -581,6 +588,44 @@ def test_the_backend_cannot_connect_to_the_executors_port():
     assert _resolves("backend", "executor") is True
     probe = "import socket; socket.create_connection(('executor', 8100), timeout=3)"
     assert _compose("exec", "-T", "backend", "python", "-c", probe).returncode != 0
+
+
+def _executor_address(network: str) -> str:
+    container = _compose("ps", "-q", "executor").stdout.strip()
+    inspected = subprocess.run(
+        ["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert inspected.returncode == 0, inspected.stderr
+    address = json.loads(inspected.stdout)[f"{_env('MEGOO_SERVICES_PROJECT')}_{network}"]["IPAddress"]
+    assert address, network
+    return address
+
+
+def _connects(service: str, host: str, port: int) -> bool:
+    probe = f"import socket; socket.create_connection(({host!r}, {port}), timeout=3)"
+    return _compose("exec", "-T", service, "python", "-c", probe).returncode == 0
+
+
+def test_the_vault_door_answers_on_vault_and_not_on_servers_or_exec():
+    assert _connects("backend", "vault-door", 8101) is True
+    # The backend shares servers with the executor, but the vault door does not listen there.
+    assert _connects("backend", _executor_address("servers"), 8101) is False
+    # Only the executor is on exec and vault both: on exec its own address does not answer on 8101.
+    assert _connects("executor", _executor_address("vault"), 8101) is True
+    assert _connects("executor", _executor_address("exec"), 8101) is False
+    # The database shares exec with the executor and finds it there, but not the name it has on vault.
+    assert _compose("exec", "-T", "db", "getent", "hosts", "executor").returncode == 0
+    assert _compose("exec", "-T", "db", "getent", "hosts", "vault-door").returncode != 0
+
+
+def test_no_caller_holds_auth_secret_key():
+    # Only an upgraded instance's .env still has it, for the backend's re-seal: a fresh stack passes it empty.
+    # Tested outside the assert, so a failure never prints the backend's environment or a key.
+    holds_a_key = bool(_environ_of("backend").get("AUTH_SECRET_KEY"))
+    assert not holds_a_key
+    for service in ("collector", "logs", "executor"):
+        assert "AUTH_SECRET_KEY" not in _environ_of(service), service
 
 
 def test_the_api_role_can_read_metrics_1m():
@@ -1524,6 +1569,69 @@ def test_the_owner_works_a_desktop_replays_it_and_ends_another_through_caddy(own
     vnc_id, vnc_account = _desktop_lab(owner, "desktop-vnc-lab", "desk-vnc", "vnc")
     with _open_desktop(owner, vnc_id, vnc_account, "vnc") as (socket, opened):
         _instructions_until_sync(socket)
+
+
+# The platform key's private half, opened by the executor's own vault door with the backend's token: only the test
+# reads what it prints, and never prints it.
+OPEN_SSH_KEY = """
+import json, os, urllib.request
+request = urllib.request.Request(
+    "http://vault-door:8101/internal/openings/ssh-key", data=b"", method="POST",
+    headers={"Authorization": "Bearer " + os.environ["VAULT_TOKEN_BACKEND"]},
+)
+with urllib.request.urlopen(request, timeout=10) as answer:
+    print(json.load(answer)["private_key"])
+"""
+
+
+def _forms(value: bytes) -> list[str]:
+    """forms() of tests/security/test_secret_leak.py, which this file cannot import: it loads the app's settings, and
+    the stack run has no database URL."""
+    return [
+        value.decode(),
+        base64.b64encode(value).decode(),
+        base64.urlsafe_b64encode(value).decode(),
+        value.hex(),
+        value.hex().upper(),
+        urllib.parse.quote(value, safe=""),
+        json.dumps(value.decode())[1:-1],
+    ]
+
+
+def test_no_container_log_holds_a_canary_after_a_code_sign_in_and_a_terminal(owner):
+    # The steps of a code are 30 s: the owner fixture's confirmation used one, which is refused a second time.
+    _wait(lambda: int(time.time()) // 30 > ENROLMENT["step"], 35, "the next authenticator step", every=1)
+    with httpx.Client(base_url=_env("STACK_URL"), timeout=10) as client:
+        response = client.post("/api/auth/login", json={"email": OWNER_EMAIL, "password": OWNER_PASSWORD})
+        assert response.status_code == 200, response.text
+        response = client.post("/api/auth/login/mfa", json={"code": pyotp.TOTP(ENROLMENT["secret"]).now()})
+        assert (response.status_code, response.json()) == (200, {"status": "active"}), response.text
+    server_id = _terminal_lab(owner, "canary-lab")
+    with _open_terminal(owner, server_id) as (socket, opened):
+        socket.send(b"echo canary-$((40+4))\n")
+        _output_until(socket, "canary-44")
+        socket.send(b"exit\n")
+        _ended_from(socket)
+    opened_key = _compose("exec", "-T", "executor", "python", "-c", OPEN_SSH_KEY)
+    opened = opened_key.returncode == 0  # outside the assert, which would print the CompletedProcess and its stdout
+    assert opened, opened_key.stderr
+    # The canaries of canary.ssh_canaries: the key's base64 body without whitespace, and the bytes it holds as hex.
+    lines = [line.strip() for line in opened_key.stdout.splitlines()]
+    body = "".join(line for line in lines if line and not line.startswith("-----"))
+    canaries = {
+        "ssh-key": body.encode(),
+        "ssh-key-hex": base64.b64decode(body).hex().encode(),
+        "totp-secret": str(ENROLMENT["secret"]).encode(),
+    }
+    logs = _compose("logs", "--no-color", "--no-log-prefix")
+    assert logs.returncode == 0, logs.stderr
+    # A key's body wrapped over lines is found too, with the whitespace and escaped line breaks removed.
+    flat = "".join(logs.stdout.replace("\\n", "").split())
+    # Each test outside the assert: pytest would print both sides of an `in`, the canary and the logs.
+    for kind, value in canaries.items():
+        for form in _forms(value):
+            leaked = form in logs.stdout or form in flat
+            assert not leaked, f"a {kind} canary in the containers' logs"
 
 
 def test_after_sign_out_pages_redirect_to_login(owner):
