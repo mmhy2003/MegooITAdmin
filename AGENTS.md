@@ -68,8 +68,8 @@ Run these before any merge:
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
-  socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary and approval-bypass suites. The
-  approval-bypass suite (`tests/security/test_approval_bypass.py`) tries, as the executor's role and as the owner,
+  socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass and gateway suites.
+  The approval-bypass suite (`tests/security/test_approval_bypass.py`) tries, as the executor's role and as the owner,
   every way the design names to insert an execution without an approved, unexpired approval for the same server,
   command and secret names, or a live allowlist entry for the same server and command with no secret. It also checks
   that an approval is used once (two connections too), that only a pending approval changes and approved is final,
@@ -101,7 +101,10 @@ Run these before any merge:
   recordings, and the Shared drive routes (`/api/remote-sessions/{id}/drive…`): only the desktop's own person, while
   the group's drive switch is on. The host-key-pinning suite covers a Windows server's RDP certificate. The
   process-actions suite also covers unit and container actions: a unit or a container with a protected member, or
-  whose members cannot be read, refuses them, and Manage services and containers guards both routes.
+  whose members cannot be read, refuses them, and Manage services and containers guards both routes. The gateway
+  suite (`tests/security/test_gateway.py`) finds no canary value or session token in any tool answer, tool call
+  row, event or log; the gateway's role cannot read `secret_values`, `agent_messages` or people's credentials, and
+  cannot insert an execution; and a hidden server answers as a missing one.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
   `python tools/release/versions.py check`. `make release-check` runs `check` and `plan` and belongs to a release
   (step 6 below), because `plan` passes only there.
