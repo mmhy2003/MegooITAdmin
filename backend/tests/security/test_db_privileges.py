@@ -1,5 +1,6 @@
-"""The API role megooitadmin_api, the collector role megooitadmin_collector, the logs role megooitadmin_logs and the
-executor role megooitadmin_executor have only the grants declared here.
+"""The API role megooitadmin_api, the collector role megooitadmin_collector, the logs role megooitadmin_logs, the
+executor role megooitadmin_executor, the agent worker's role megooitadmin_agent and the gateway's role
+megooitadmin_gateway have only the grants declared here.
 A migration that creates a table grants the API role what the table needs, and adds the table to API_GRANTS (an empty
 set keeps a table closed on purpose)."""
 
@@ -10,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 
 import app.models  # noqa: F401  (registers every table on Base.metadata)
 from app.core.db import Base
-from app.core.db_roles import API_ROLE, EXECUTOR_ROLE, LOGS_ROLE
+from app.core.db_roles import AGENT_ROLE, API_ROLE, EXECUTOR_ROLE, GATEWAY_ROLE, LOGS_ROLE
 
 pytestmark = pytest.mark.usefixtures("database_at_head")
 
@@ -68,7 +69,46 @@ API_GRANTS: dict[str, frozenset[str]] = {
     # The API shows the platform's public key and never selects its sealed half; the executor records each opening.
     "platform_ssh_keys": frozenset(),
     "vault_openings": frozenset({"SELECT"}),
+    # The Owner and the Admins add, change and delete agent profiles.
+    "agent_profiles": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
+    # A person starts a conversation, renames and ends it; it is kept as the record.
+    "agent_sessions": frozenset({"SELECT", "INSERT"}),
+    # A person's messages are added to the transcript, which is never changed in place.
+    "agent_messages": frozenset({"SELECT", "INSERT"}),
+    # The gateway writes tool calls; the API only shows them.
+    "tool_calls": frozenset({"SELECT"}),
+    # A person decides an approval in place, or edits its command into a new one that replaces it. The API shows the
+    # executions and never makes one.
+    "approvals": frozenset({"SELECT", "INSERT"}),
+    "executions": frozenset({"SELECT"}),
+    # An allowlist entry is added and removed by a person, and kept as the record.
+    "command_allowlist": frozenset({"SELECT", "INSERT"}),
 }
+# An approval's decision is set in place, never what it asks to run.
+DECISION_COLUMNS = (
+    "state",
+    "approver_id",
+    "approved_at",
+    "second_approver_id",
+    "second_approved_at",
+    "second_factor_at",
+    "rejected_by_id",
+    "reason",
+    "decided_at",
+    "expires_at",
+)
+# An execution's result is recorded in place, never what it ran.
+RESULT_COLUMNS = (
+    "finished_at",
+    "exit_status",
+    "timed_out",
+    "error",
+    "output",
+    "output_bytes",
+    "truncated",
+    "duration_ms",
+    "shell",
+)
 # The sender claims an event FOR UPDATE and sets its dispatched_at, and changes nothing else of it.
 # A secret's fields are changed in place, never its id or group. A value is replaced in place (an upsert on its
 # secret_id), and the API never selects the encrypted columns.
@@ -82,6 +122,11 @@ API_COLUMN_GRANTS = (
     | {("secret_values", "secret_id", "SELECT")}
     | {("secret_values", column, "UPDATE") for column in ("vault_key_id", "wrapped_key", "ciphertext")}
     | {("platform_ssh_keys", column, "SELECT") for column in ("id", "public_key", "origin", "created_at")}
+    # A conversation is renamed and ended in place, nothing else of it.
+    | {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at")}
+    | {("approvals", column, "UPDATE") for column in DECISION_COLUMNS}
+    # An allowlist entry is removed in place, nothing else of it.
+    | {("command_allowlist", column, "UPDATE") for column in ("removed_at", "removed_by_id")}
 )
 COLLECTOR_ROLE = "megooitadmin_collector"
 # The collector writes samples, its state table, the check results and the containers it finds, and flags a changed host key with its audit event.
@@ -117,8 +162,8 @@ LOGS_COLUMN_GRANTS = {
     ("servers", column, "UPDATE") for column in ("host_key_changed_at", "host_key_offered", "host_key_offered_at")
 }
 # The executor is the only role that selects the encrypted columns. It logs each use, registers the master key's
-# public half with its audit event, reads the server it runs a command on and flags a changed host key, and reads
-# nothing else.
+# public half with its audit event, reads the server it runs a command on and flags a changed host key, reads the
+# approval or allowlist entry its execution names and records the execution, and reads nothing else.
 EXECUTOR_GRANTS: dict[str, frozenset[str]] = {
     "servers": frozenset({"SELECT"}),
     "secrets": frozenset({"SELECT"}),
@@ -131,6 +176,9 @@ EXECUTOR_GRANTS: dict[str, frozenset[str]] = {
     # It makes or takes over the platform's SSH key, and deletes it again when a takeover's proof fails (MITA-44).
     "platform_ssh_keys": frozenset({"SELECT", "INSERT", "DELETE"}),
     "vault_openings": frozenset({"INSERT"}),
+    "approvals": frozenset({"SELECT"}),
+    "executions": frozenset({"SELECT", "INSERT"}),
+    "command_allowlist": frozenset({"SELECT"}),
 }
 # Behind the vault door it reads each sealed blob by its row's ID, and nothing else of those rows.
 EXECUTOR_COLUMN_GRANTS = (
@@ -140,7 +188,26 @@ EXECUTOR_COLUMN_GRANTS = (
     | {("notification_email", column, "SELECT") for column in ("id", "password")}
     | {("remote_sessions", column, "SELECT") for column in ("id", "recording_key")}
     | {("users", column, "SELECT") for column in ("id", "totp_secret", "totp_pending_secret")}
+    | {("executions", column, "UPDATE") for column in RESULT_COLUMNS}
 )
+# The agent worker reads its profile, renames and ends its conversation, and writes the transcript. It writes no tool
+# call and no approval.
+AGENT_GRANTS: dict[str, frozenset[str]] = {
+    "agent_profiles": frozenset({"SELECT"}),
+    "agent_sessions": frozenset({"SELECT"}),
+    "agent_messages": frozenset({"SELECT", "INSERT"}),
+}
+AGENT_COLUMN_GRANTS = {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at")}
+# The gateway records each tool call with its risk class, and never reads a transcript.
+GATEWAY_GRANTS: dict[str, frozenset[str]] = {
+    "agent_sessions": frozenset({"SELECT"}),
+    "tool_calls": frozenset({"SELECT", "INSERT"}),
+    # It asks for an approval of each command a tool call would run, and checks the allowlist; it decides none.
+    "approvals": frozenset({"SELECT", "INSERT"}),
+    "command_allowlist": frozenset({"SELECT"}),
+}
+# A tool call's outcome is set in place, never its tool, arguments or risk class.
+GATEWAY_COLUMN_GRANTS = {("tool_calls", column, "UPDATE") for column in ("state", "detail", "finished_at")}
 ROLE_OID = "(SELECT oid FROM pg_roles WHERE rolname = :role)"
 TABLE_GRANTS_SQL = (
     "SELECT c.relname, a.privilege_type FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
@@ -236,6 +303,8 @@ async def test_the_column_grants_are_the_declared_ones():
     assert set(await _rows(COLUMN_GRANTS_SQL, LOGS_ROLE)) == LOGS_COLUMN_GRANTS
     assert set(await _rows(COLUMN_GRANTS_SQL)) == API_COLUMN_GRANTS
     assert set(await _rows(COLUMN_GRANTS_SQL, EXECUTOR_ROLE)) == EXECUTOR_COLUMN_GRANTS
+    assert set(await _rows(COLUMN_GRANTS_SQL, AGENT_ROLE)) == AGENT_COLUMN_GRANTS
+    assert set(await _rows(COLUMN_GRANTS_SQL, GATEWAY_ROLE)) == GATEWAY_COLUMN_GRANTS
 
 
 async def test_the_logs_role_is_not_a_superuser_and_owns_nothing():
@@ -267,6 +336,26 @@ async def test_the_executor_roles_table_grants_are_the_declared_ones():
     actual = _by_table(await _rows(TABLE_GRANTS_SQL, EXECUTOR_ROLE))
     assert actual == {t: set(p) for t, p in EXECUTOR_GRANTS.items()}, (
         f"{EXECUTOR_ROLE}'s grants differ from EXECUTOR_GRANTS: grant only what the executor needs"
+    )
+
+
+@pytest.mark.parametrize("role", [AGENT_ROLE, GATEWAY_ROLE], ids=["agent", "gateway"])
+async def test_the_agent_and_gateway_roles_are_not_superusers_and_own_nothing(role: str):
+    rows = await _rows(
+        "SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = :role",
+        role,
+    )
+    assert rows == [(False, False, False, False, False)]
+    assert await _rows(f"SELECT relname FROM pg_class WHERE relowner = {ROLE_OID}", role) == []
+
+
+@pytest.mark.parametrize(
+    ("role", "grants"), [(AGENT_ROLE, AGENT_GRANTS), (GATEWAY_ROLE, GATEWAY_GRANTS)], ids=["agent", "gateway"]
+)
+async def test_the_agent_and_gateway_roles_table_grants_are_the_declared_ones(role: str, grants: dict):
+    actual = _by_table(await _rows(TABLE_GRANTS_SQL, role))
+    assert actual == {t: set(p) for t, p in grants.items()}, (
+        f"{role}'s grants differ from its declared grants: grant only what its service needs"
     )
 
 

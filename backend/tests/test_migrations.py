@@ -907,5 +907,66 @@ def test_0023_goes_down_and_up_again():
     assert _vault_door_objects() == [(True, True, True)]
 
 
+AGENT_TABLES = (
+    "agent_profiles",
+    "agent_sessions",
+    "tool_calls",
+    "agent_messages",
+    "command_allowlist",
+    "approvals",
+    "executions",
+)
+
+
+def _agent_objects() -> list:
+    return _fetch(
+        f"SELECT {', '.join(f'to_regclass({t!r})' for t in AGENT_TABLES)},"
+        " EXISTS (SELECT FROM pg_roles WHERE rolname = 'megooitadmin_agent'),"
+        " EXISTS (SELECT FROM pg_roles WHERE rolname = 'megooitadmin_gateway')"
+    )
+
+
+def test_0024_goes_down_and_up_again():
+    command.downgrade(_config(), "0023")
+    try:
+        assert _agent_objects() == [(None,) * len(AGENT_TABLES) + (False, False)]
+    finally:
+        upgrade_to_head()
+    assert _agent_objects() == [(*AGENT_TABLES, True, True)]
+
+
+GATE_FUNCTIONS = (
+    "approval_request_hash",
+    "approvals_check_state",
+    "executions_check_approval",
+    "executions_refuse_change",
+    "command_allowlist_refuse_change",
+)
+GATE_TRIGGERS = (
+    "approvals_state_check",
+    "executions_approval_check",
+    "executions_immutable_check",
+    "command_allowlist_immutable_check",
+)
+
+
+def _gate_objects() -> list:
+    functions = ", ".join(repr(f) for f in GATE_FUNCTIONS)
+    triggers = ", ".join(repr(t) for t in GATE_TRIGGERS)
+    return _fetch(
+        f"SELECT (SELECT count(*) FROM pg_proc WHERE proname IN ({functions})),"
+        f" (SELECT count(*) FROM pg_trigger WHERE tgname IN ({triggers}))"
+    )
+
+
+def test_0025_goes_down_and_up_again():
+    command.downgrade(_config(), "0024")
+    try:
+        assert _gate_objects() == [(0, 0)]
+    finally:
+        upgrade_to_head()
+    assert _gate_objects() == [(len(GATE_FUNCTIONS), len(GATE_TRIGGERS))]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())
