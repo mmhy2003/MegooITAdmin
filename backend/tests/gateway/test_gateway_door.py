@@ -17,6 +17,8 @@ from gateway_helpers import (
 )
 from httpx import ASGITransport, AsyncClient
 
+from app.core.config import get_settings
+from app.gateway import __main__ as process
 from app.gateway import tokens
 from app.gateway.main import MAX_BODY, create_app
 
@@ -132,7 +134,7 @@ async def test_a_good_token_initializes_and_lists_the_tools(gateway):
     async with running(gateway) as url, mcp_client(url, token) as session:
         listed = await session.list_tools()
 
-    assert sorted(tool.name for tool in listed.tools) == ["get_server", "list_servers", "query_metrics"]
+    assert sorted(tool.name for tool in listed.tools) == ["get_server", "list_secrets", "list_servers", "query_metrics"]
     assert await events("gateway.access_denied") == []
 
 
@@ -141,3 +143,18 @@ def test_a_short_key_stops_the_start():
 
     with pytest.raises(RuntimeError, match="GATEWAY_SESSION_KEY"):
         create_app(settings)
+
+
+@pytest.mark.parametrize("key", ["k" * 31, None], ids=["short", "missing"])
+def test_the_gateway_does_not_start_with_a_short_key(monkeypatch: pytest.MonkeyPatch, capsys, key):
+    settings = get_settings().model_copy(update={"gateway_session_key": key})
+    monkeypatch.setattr(process, "get_settings", lambda: settings)
+
+    with pytest.raises(SystemExit) as stopped:
+        process.main()
+
+    assert stopped.value.code == 1
+    err = capsys.readouterr().err
+    assert "GATEWAY_SESSION_KEY" in err
+    if key:
+        assert key not in err

@@ -249,6 +249,72 @@ def test_the_executor_refuses_to_start_without_vault_tokens():
     assert "Uvicorn running" not in output
 
 
+# The gateway's key in these tests. A throwaway, never a real installation's key.
+GATEWAY_KEY = "image-gateway-session-key-not-a-secret-0"
+
+# Asks POST /mcp on the gateway's core alias without a token, from inside the container, and prints the status.
+_UNSIGNED_MCP = """
+import urllib.error, urllib.request
+request = urllib.request.Request("http://gateway-core:8200/mcp", data=b"{}", method="POST")
+try:
+    print(urllib.request.urlopen(request, timeout=5).status)
+except urllib.error.HTTPError as error:
+    print(error.code)
+"""
+
+
+def test_the_image_runs_the_gateway_which_answers_health():
+    name = f"{_env('MEGOO_SERVICES_PROJECT')}-gateway-probe"
+
+    def probe(*command: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["docker", "exec", name, *command], capture_output=True, text=True, timeout=30)
+
+    def logs() -> str:
+        result = subprocess.run(["docker", "logs", name], capture_output=True, text=True, timeout=30)
+        return result.stdout + result.stderr
+
+    try:
+        subprocess.run(
+            [
+                "docker", "run", "-d", "--name", name, "--network", _env("BACKEND_NETWORK"),
+                # The aliases the gateway's listeners are found from, as on the stack's core and sandbox networks.
+                "--network-alias", "gateway-core", "--network-alias", "gateway-sandbox",
+                "-e", f"DATABASE_URL={_url('megooitadmin_gateway:megooitadmingateway')}",
+                "-e", f"GATEWAY_SESSION_KEY={GATEWAY_KEY}",
+                "--entrypoint", "python", _env("BACKEND_IMAGE"), "-m", "app.gateway",
+            ],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        deadline = time.monotonic() + 60
+        while probe("python", "-m", "app.gateway.health").returncode != 0:
+            if time.monotonic() > deadline:
+                pytest.fail(f"The gateway never answered health:\n{logs()}")
+            time.sleep(1)
+        answer = probe("python", "-c", _UNSIGNED_MCP)
+        assert answer.stdout.strip() == "401", (answer.stdout, answer.stderr, logs())
+        output = logs()
+        assert ":8200 (Press CTRL+C to quit)" in output, output
+        assert GATEWAY_KEY not in output
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+
+
+def test_the_gateway_refuses_to_start_with_a_short_key():
+    result = _run_once(
+        {
+            "DATABASE_URL": _url("megooitadmin_gateway:megooitadmingateway"),
+            "GATEWAY_SESSION_KEY": "short-key0",
+        },
+        "--entrypoint", "python",
+        command=("-m", "app.gateway"),
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "GATEWAY_SESSION_KEY" in output
+    assert "short-key0" not in output
+    assert "Uvicorn running" not in output
+
+
 def _container() -> str:
     """The id of the image set's backend container."""
     project = _env("MEGOO_SERVICES_PROJECT")

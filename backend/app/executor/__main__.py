@@ -13,6 +13,7 @@ import uvicorn
 
 from app.core.config import get_settings
 from app.core.db import SessionLocal
+from app.core.serve import serve_all
 from app.executor.auth import check_token_setting
 from app.executor.main import create_app, exec_address, vault_address
 from app.executor.vault_auth import check_vault_tokens
@@ -53,18 +54,8 @@ async def _start() -> None:
         proxy_headers=False,
         log_level="info",
     )
-    await _serve([uvicorn.Server(execution), uvicorn.Server(vault)])
-
-
-async def _serve(servers: list[uvicorn.Server]) -> None:
-    """Runs the servers until one of them ends, then stops the others and fails the start. On a stop signal uvicorn
-    re-raises the signal once its server is down, so the process ends by the signal before this raises."""
-    tasks = {asyncio.create_task(server.serve()) for server in servers}
-    _, running = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-    for server in servers:
-        server.should_exit = True
-    await asyncio.gather(*running, return_exceptions=True)
-    raise RuntimeError("A door of the executor stopped, so the executor stopped.")
+    servers = [uvicorn.Server(execution), uvicorn.Server(vault)]
+    await serve_all(servers, "A door of the executor stopped, so the executor stopped.")
 
 
 def main() -> None:
