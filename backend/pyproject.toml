@@ -11,6 +11,7 @@ dependencies = [
     "cryptography>=50.0.2",
     "fastapi>=0.165.0",
     "httpx>=0.28.1",
+    "litellm>=1.105",
     "mcp>=2,<3",
     "pydantic-settings>=2.16.3",
     "pyotp>=2.12.1",
@@ -43,3 +44,5 @@ markers = [
     "stack: checks the whole Compose stack through Caddy; run with megoocolab-runner services run stack -- uv run pytest -m stack",
 ]
 addopts = "-m 'not docker and not stack'"
+# As app/decision/client.py does: pydantic warns about each ReadOnly item of LiteLLM's types.
+filterwarnings = ["ignore:.*using the `ReadOnly` qualifier:UserWarning"]

@@ -90,12 +90,21 @@ def test_either_question_answered_as_a_refusal_is_refused(question):
     assert silent_reason(response) == "refused"
 
 
+@pytest.mark.parametrize("question", ["risk_class", "steering"])
+def test_either_question_left_out_is_refused(question):
+    """LiteLLM's own refusal: a question the provider refused, or answered with another type, has no answer."""
+    assert silent_reason(changed(lambda r: r["answers"].pop(question))) == "refused"
+
+
+def test_no_answer_at_all_is_refused():
+    assert silent_reason(changed(lambda r: r.update(answers={}))) == "refused"
+
+
 @pytest.mark.parametrize(
     "edit",
     [
         pytest.param(lambda r: r.pop("answers"), id="no answers"),
         pytest.param(lambda r: r.update(answers=["risk_class"]), id="answers not a dict"),
-        pytest.param(lambda r: r["answers"].pop("risk_class"), id="missing class answer"),
         pytest.param(lambda r: r["answers"].update(risk_class="server_read"), id="class answer not a dict"),
         pytest.param(lambda r: r["answers"]["risk_class"].pop("probabilities"), id="no probabilities"),
         pytest.param(
@@ -110,7 +119,6 @@ def test_either_question_answered_as_a_refusal_is_refused(question):
             ),
             id="sum 0.5",
         ),
-        pytest.param(lambda r: r["answers"].pop("steering"), id="missing steering answer"),
         pytest.param(lambda r: r["answers"]["steering"].update(noul=1.2), id="steering 1.2"),
         pytest.param(lambda r: r["answers"]["steering"].update(noul=True), id="steering True"),
         pytest.param(lambda r: r["answers"]["steering"].pop("noul"), id="no steering value"),

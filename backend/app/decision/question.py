@@ -42,7 +42,8 @@ def _refused(value: object) -> bool:
 
 def read(response: Mapping[str, Any]) -> Answer:
     """The answer in a System One response (plain dicts). Raises Silent("refused") when the response or either
-    question's answer has type "refusal", Silent("out_of_shape") for anything else that does not fit."""
+    question's answer has type "refusal", or either question has no answer (LiteLLM's form of a refusal), and
+    Silent("out_of_shape") for anything else that does not fit."""
     if _refused(response):
         raise Silent("refused")
     answers = response.get("answers")
@@ -50,7 +51,7 @@ def read(response: Mapping[str, Any]) -> Answer:
         raise Silent("out_of_shape")
     risk_class = answers.get(CLASS_QUESTION)
     steering = answers.get(STEERING_QUESTION)
-    if _refused(risk_class) or _refused(steering):
+    if risk_class is None or steering is None or _refused(risk_class) or _refused(steering):
         raise Silent("refused")
     if not isinstance(risk_class, dict) or not isinstance(steering, dict):
         raise Silent("out_of_shape")
