@@ -3,10 +3,12 @@ the state and the two questions; each way of failing is silent with its reason, 
 
 import copy
 import logging
+import logging.config
 import socket
 from uuid import uuid4
 
 import pytest
+import uvicorn.config
 from decision_stub import READ_ANSWER, REFUSAL_ANSWER, STEERED_READ_ANSWER, DecisionStub
 
 from app.decision.client import ask
@@ -137,5 +139,19 @@ async def test_nothing_of_the_key_or_the_command_reaches_the_log(caplog):
         assert await silent_reason(stub, key=key) == "key_refused"
     for record in caplog.records:
         text = record.getMessage() + repr(record.args) + str(record.exc_info)
+        assert key not in text
+        assert "uptime" not in text
+
+
+async def test_nothing_reaches_the_log_after_uvicorn_configured_logging(caplog, capsys):
+    # The gateway's process builds a uvicorn.Config, whose logging config enables every existing logger again.
+    logging.config.dictConfig(uvicorn.config.LOGGING_CONFIG)
+    key = "canary-key-" + uuid4().hex
+    caplog.set_level(logging.DEBUG)
+    async with DecisionStub() as stub:
+        stub.status = 401
+        assert await silent_reason(stub, key=key) == "key_refused"
+    captured = capsys.readouterr()
+    for text in [r.getMessage() + repr(r.args) + str(r.exc_info) for r in caplog.records] + [captured.out, captured.err]:
         assert key not in text
         assert "uptime" not in text

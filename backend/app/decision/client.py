@@ -26,6 +26,8 @@ litellm.suppress_debug_info = True
 litellm.turn_off_message_logging = True
 for _name in ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy"):
     logging.getLogger(_name).disabled = True
+    # A logging config such as uvicorn's enables every existing logger again; it keeps a logger's filters.
+    logging.getLogger(_name).addFilter(lambda record: False)
 
 
 async def ask(model: str, api_base: str | None, key: str | None, command: str, timeout: float) -> Answer:
