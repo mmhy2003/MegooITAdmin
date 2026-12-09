@@ -2,6 +2,9 @@
 services:
   db:
     image: timescale/timescaledb-ha:pg18
+    # A throwaway database (the test, migrate and image sets all use this file): nothing survives the run, so it
+    # skips durability and spends no time syncing to disk.
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
     environment:
       POSTGRES_USER: megooitadmin
       POSTGRES_PASSWORD: megooitadmin
