@@ -222,6 +222,9 @@ async def test_a_code_is_checked_by_the_executor(api, clock, monkeypatch):
     assert is_sealed_blob(stored.totp_secret) and secret.encode() not in stored.totp_secret
     spy = SpyDoor(vault_door_client.door())
     monkeypatch.setattr("app.auth.service.door", lambda: spy)
+    # Openings recorded by earlier tests stay; the check must add none.
+    async with owner_session() as db:
+        openings = await db.scalar(select(func.count()).select_from(VaultOpening))
     await login(api)
 
     response = await mfa(api, code_for(secret, clock.now))
@@ -230,7 +233,7 @@ async def test_a_code_is_checked_by_the_executor(api, clock, monkeypatch):
     assert (await load_user()).totp_last_step == int(clock.now.timestamp()) // totp.PERIOD
     async with owner_session() as db:
         # A code check hands no value over, so it is no opening.
-        assert await db.scalar(select(func.count()).select_from(VaultOpening)) == 0
+        assert await db.scalar(select(func.count()).select_from(VaultOpening)) == openings
 
 
 async def test_a_used_step_is_refused(api, clock):
