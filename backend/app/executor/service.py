@@ -12,7 +12,7 @@ import time
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, insert, select
+from sqlalchemy import insert, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -27,8 +27,9 @@ from app.inventory.models import Server
 from app.ssh import client
 from app.vault.backend import DatabaseSecretBackend
 from app.vault.crypto import MasterKey, VaultError
-from app.vault.models import Secret, SecretGrant, SecretUsage
+from app.vault.models import Secret, SecretUsage
 from app.vault.redactor import Redactor, ValueTooShort
+from app.vault.usable import usable_secrets
 from app.vault.value import SecretValue
 
 logger = logging.getLogger("app.executor")
@@ -136,7 +137,7 @@ class Executor:
                 reason = "host_key_changed"
             secrets: list[Secret] = []
             if reason is None and request.secrets:
-                reason, secrets = await self._secrets(session, server, request.secrets)
+                reason, secrets = await usable_secrets(session, server.id, request.secrets)
         if reason is not None:
             raise await self._refuse(execution_id, server.id, server, 409, reason, request)
         names = tuple(secret.name for secret in secrets)
@@ -262,27 +263,3 @@ class Executor:
             shell=info.shell,
             duration_ms=duration_ms,
         )
-
-    async def _secrets(
-        self, session: AsyncSession, server: Server, asked: list[str]
-    ) -> tuple[str | None, list[Secret]]:
-        """The secrets asked for, in request order, or the reason one of them may not be used here."""
-        rows = await session.scalars(select(Secret).where(func.lower(Secret.name).in_([n.lower() for n in asked])))
-        by_key = {secret.name.lower(): secret for secret in rows}
-        if any(name.lower() not in by_key for name in asked):
-            return "unknown_secret", []
-        secrets = [by_key[name.lower()] for name in asked]
-        if any(secret.env_var is None for secret in secrets):
-            return "secret_not_exportable", []
-        if len({secret.env_var for secret in secrets}) != len(secrets):
-            return "duplicate_env_var", []
-        allowed = set(
-            await session.scalars(
-                select(SecretGrant.secret_id).where(
-                    SecretGrant.server_id == server.id, SecretGrant.secret_id.in_([s.id for s in secrets])
-                )
-            )
-        )
-        if any(secret.id not in allowed for secret in secrets):
-            return "secret_not_allowed", []
-        return None, secrets

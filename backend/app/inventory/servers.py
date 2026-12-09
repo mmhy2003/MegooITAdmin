@@ -69,7 +69,7 @@ def _event(
     )
 
 
-async def _tags_of(db: AsyncSession, server_ids: Iterable[UUID]) -> dict[UUID, list[str]]:
+async def tags_of(db: AsyncSession, server_ids: Iterable[UUID]) -> dict[UUID, list[str]]:
     """The tags of each server, sorted, in one query."""
     tags: dict[UUID, list[str]] = {}
     query = select(ServerTag.server_id, ServerTag.tag).where(ServerTag.server_id.in_(list(server_ids)))
@@ -184,10 +184,10 @@ async def list_servers(db: AsyncSession, access: Access, group_id: UUID | None, 
         query = query.where(Server.id.in_(select(ServerTag.server_id).where(ServerTag.tag == tag)))
     rows = (await db.execute(query.order_by(func.lower(Server.name), Server.id))).all()
     ids = [server.id for server, _, _ in rows]
-    tags_of = await _tags_of(db, ids)
+    server_tags = await tags_of(db, ids)
     counts = await accounts.account_count(db, ids)
     return [
-        _out(server, group_name, tags_of.get(server.id, []), access, status, counts.get(server.id, 0))
+        _out(server, group_name, server_tags.get(server.id, []), access, status, counts.get(server.id, 0))
         for server, group_name, status in rows
     ]
 
@@ -211,7 +211,7 @@ async def get_server(db: AsyncSession, access: Access, server_id: UUID) -> Serve
             .where(Server.id == server_id)
         )
     ).one()
-    tags = await _tags_of(db, [server.id])
+    tags = await tags_of(db, [server.id])
     counts = await accounts.account_count(db, [server.id])
     return _out(server, group_name, tags.get(server.id, []), access, status, counts.get(server.id, 0))
 
@@ -257,7 +257,7 @@ async def update_server(
     if server is None:
         raise HTTPException(404, "not_found")
     group = await _group(db, server.server_group_id)
-    tags = (await _tags_of(db, [server.id])).get(server.id, [])
+    tags = (await tags_of(db, [server.id])).get(server.id, [])
 
     before = _fields(server)
     sent = body.model_dump(include=set(FIELDS) & body.model_fields_set)
@@ -326,7 +326,7 @@ async def delete_server(db: AsyncSession, request: Request, user: User, server_i
     if server is None:
         raise HTTPException(404, "not_found")
     group = await _group(db, server.server_group_id)
-    tags = (await _tags_of(db, [server.id])).get(server.id, [])
+    tags = (await tags_of(db, [server.id])).get(server.id, [])
     fingerprint = hostkeys.fingerprint(server.host_key) if server.host_key is not None else None
     change = changes(_fields(server) | {"group": group.name, "tags": tags, "host_key_fingerprint": fingerprint}, {})
     event = _event(request, user, actions.SERVER_DELETED, server, change=change)

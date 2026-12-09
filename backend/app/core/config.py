@@ -52,6 +52,13 @@ class Settings(BaseSettings):
     executor_max_timeout_seconds: int = Field(default=3600, ge=1, le=86400)
     # The most output an execution returns, in KiB; the rest is cut.
     executor_max_output_kb: int = Field(default=1024, ge=1)
+    # The gateway only, and later the worker. The key that signs agent session tokens (app/gateway/tokens.py checks
+    # its length at the gateway's start).
+    gateway_session_key: str | None = Field(default=None, repr=False)
+    # The gateway's port on the core and sandbox networks.
+    gateway_port: int = Field(default=8200, ge=1, le=65535)
+    # The gateway role's URL, for the entrypoint's password step only (DATABASE_GATEWAY_URL). The API never gets it.
+    database_gateway_url: str | None = None
     # Touched by the collector after each read of servers; its healthcheck reads its age.
     collector_heartbeat_file: str = "/tmp/megooitadmin-collector.heartbeat"
     # Touched by the logs worker's hub every second; its healthcheck reads its age.

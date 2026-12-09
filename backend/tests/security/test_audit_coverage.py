@@ -1,13 +1,16 @@
 """Every state-changing route declares the audit events it records, so the guard can roll back one that does not."""
 
 from fastapi import APIRouter, FastAPI, WebSocket
+from gateway_helpers import gateway_settings
 from routes import api_routes, declared_actions, unaudited_routes, unknown_routes
+from starlette.routing import Route
 from test_socket_coverage import SOCKETS
 from vault_door_helpers import vault_settings
 
 from app.audit import audited
 from app.executor.main import create_app as create_executor_app
 from app.executor.vault_door import create_vault_app
+from app.gateway.main import create_app as create_gateway_app
 from app.main import create_app
 from app.vault.crypto import generate_master_key
 
@@ -40,6 +43,20 @@ def test_the_executor_app_has_exactly_its_two_routes():
     app = create_executor_app(private_half=generate_master_key())
     routes = {f"{method} {route.path}" for route in api_routes(app) for method in route.methods}
     assert routes == {"POST /internal/executions", "GET /internal/health"}
+
+
+def test_the_gateway_app_has_exactly_its_two_routes():
+    # The gateway writes its own events in its own transactions, so audited() does not apply: this pins its routes.
+    # FastAPI adds HEAD to each GET route; it is left out.
+    app = create_gateway_app(gateway_settings())
+    routes = {
+        f"{method} {route.path}"
+        for route in app.routes
+        if isinstance(route, Route)
+        for method in route.methods
+        if method != "HEAD"
+    }
+    assert routes == {"POST /mcp", "GET /health"}
 
 
 def test_the_vault_door_has_exactly_its_seven_routes():

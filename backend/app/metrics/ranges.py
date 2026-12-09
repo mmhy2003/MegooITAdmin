@@ -32,6 +32,12 @@ RANGES: dict[str, Range] = {
 }
 MAX_METRICS = 16
 
+# How long each source is kept: the retention policies of migration 0008 (metrics 48 hours, metrics_1m 30 days,
+# metrics_1h 13 months).
+RAW_KEPT = timedelta(hours=48)
+MINUTE_KEPT = timedelta(days=30)
+HOUR_KEPT_MONTHS = 13
+
 MetricName = Literal[
     "load.1m", "load.5m", "load.15m", "mem.total_bytes", "mem.available_bytes", "mem.used_bytes", "mem.used_percent",
     "swap.total_bytes", "swap.used_bytes", "disk.total_bytes", "disk.used_bytes", "disk.used_percent",

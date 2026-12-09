@@ -28,15 +28,20 @@ FORBIDDEN = "forbidden"
 NOT_FOUND = "not_found"
 
 
-async def load_access(db: AsyncSession, user: User) -> Access:
-    """One query for the person's group roles (none for an Owner or an Auditor)."""
+async def access_of(db: AsyncSession, user_id: UUID, platform_role: str | None) -> Access:
+    """One query for the person's group roles (none for an Owner or an Auditor). The gateway calls it with the two
+    columns it reads, never the whole users row."""
     groups: dict[UUID, GroupGrant] = {}
-    if user.platform_role is None:
-        for grant in await db.scalars(select(RoleGrant).where(RoleGrant.user_id == user.id)):
+    if platform_role is None:
+        for grant in await db.scalars(select(RoleGrant).where(RoleGrant.user_id == user_id)):
             permissions = frozenset(p for p in Permission if getattr(grant, p.value))
             groups[grant.server_group_id] = GroupGrant(role=GroupRole(grant.role), permissions=permissions)
-    platform_role = None if user.platform_role is None else PlatformRole(user.platform_role)
-    return Access(user_id=user.id, platform_role=platform_role, groups=MappingProxyType(groups))
+    role = None if platform_role is None else PlatformRole(platform_role)
+    return Access(user_id=user_id, platform_role=role, groups=MappingProxyType(groups))
+
+
+async def load_access(db: AsyncSession, user: User) -> Access:
+    return await access_of(db, user.id, user.platform_role)
 
 
 async def current_access(db: DbSession, user: CurrentUser) -> Access:

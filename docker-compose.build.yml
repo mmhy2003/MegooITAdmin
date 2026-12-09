@@ -19,3 +19,7 @@ services:
     # And again.
     image: megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}
     pull_policy: never
+  gateway:
+    # And again.
+    image: megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}
+    pull_policy: never

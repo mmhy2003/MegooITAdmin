@@ -7,13 +7,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.metrics.models import Metric, metrics_1h, metrics_1m
 from app.metrics.overview import OVERVIEW_METRICS, Overview, summarize
-from app.metrics.ranges import Range
+from app.metrics.ranges import Range, Source
 from app.metrics.samples import Reading, Sample
 
 Resolution = Literal["1m", "1h"]
@@ -44,6 +44,17 @@ class Series:
     avg: list[float]
     min: list[float | None]  # None for live, which returns every sample
     max: list[float | None]
+
+
+@dataclass(frozen=True)
+class WindowLine:
+    metric: str
+    instance: str
+    time: list[datetime]
+    avg: list[float]
+    min: list[float | None]  # None without a step, which returns every sample
+    max: list[float | None]
+    samples: list[int]  # raw: count(*), or 1 per sample without a step; rollups: sum(samples)
 
 
 @dataclass(frozen=True)
@@ -107,50 +118,83 @@ async def read_rollup(
     return [Bucket(*row) for row in rows]
 
 
-async def read_series(
-    session: AsyncSession, server_id: uuid.UUID, metrics: Sequence[str], range_: Range, *, now: datetime
-) -> list[Series]:
-    """Every instance of each metric with now - window <= time < now, sorted by (metric, instance), oldest first.
-    A step without samples is left out."""
-    start = now - range_.window
-    if range_.source == "raw":
+async def read_window(
+    session: AsyncSession,
+    server_id: uuid.UUID,
+    metrics: Sequence[str],
+    start: datetime,
+    end: datetime,
+    source: Source,
+    step: timedelta | None,
+    *,
+    origin: datetime | None = None,
+    instance: str | None = None,
+) -> list[WindowLine]:
+    """Every instance of each metric (only `instance` when given) with start <= time < end, sorted by (metric,
+    instance), oldest first. A step without samples is left out. Without an origin, steps fall on multiples of the
+    step since the epoch; with one, on origin + k * step. step None (raw only) returns every sample."""
+
+    def bucket(column):
+        args = (step, column) if origin is None else (step, column, origin)
+        return func.time_bucket(*args).label("t")
+
+    if source == "raw":
         m = Metric
-        where = (m.server_id == server_id, m.metric.in_(metrics), m.time >= start, m.time < now)
-        if range_.step is None:
-            query = select(m.metric, m.instance, m.time.label("t"), m.value, None, None).where(*where)
+        where = [m.server_id == server_id, m.metric.in_(metrics), m.time >= start, m.time < end]
+        if instance is not None:
+            where.append(m.instance == instance)
+        if step is None:
+            query = select(m.metric, m.instance, m.time.label("t"), m.value, None, None, literal(1)).where(*where)
         else:
-            t = func.time_bucket(range_.step, m.time).label("t")
+            t = bucket(m.time)
             query = (
-                select(m.metric, m.instance, t, func.avg(m.value), func.min(m.value), func.max(m.value))
+                select(
+                    m.metric, m.instance, t, func.avg(m.value), func.min(m.value), func.max(m.value), func.count()
+                )
                 .where(*where)
                 .group_by(m.metric, m.instance, t)
             )
         query = query.order_by(m.metric, m.instance, "t")
     else:
-        c = _ROLLUPS[range_.source].c
-        t = func.time_bucket(range_.step, c.bucket).label("t")
+        if step is None:
+            raise ValueError(f"The {source} rollup needs a step")
+        c = _ROLLUPS[source].c
+        where = [c.server_id == server_id, c.metric.in_(metrics), c.bucket >= start, c.bucket < end]
+        if instance is not None:
+            where.append(c.instance == instance)
+        t = bucket(c.bucket)
         # Weighted by sample counts: a minute of two samples weighs twice a minute of one.
         avg = func.sum(c.avg_value * c.samples) / func.sum(c.samples)
         query = (
-            select(c.metric, c.instance, t, avg, func.min(c.min_value), func.max(c.max_value))
-            .where(c.server_id == server_id, c.metric.in_(metrics), c.bucket >= start, c.bucket < now)
+            select(c.metric, c.instance, t, avg, func.min(c.min_value), func.max(c.max_value), func.sum(c.samples))
+            .where(*where)
             .group_by(c.metric, c.instance, t)
             .order_by(c.metric, c.instance, t)
         )
-    series = []
-    for (metric, instance), group in itertools.groupby(await session.execute(query), lambda row: row[:2]):
+    lines = []
+    for (metric, line_instance), group in itertools.groupby(await session.execute(query), lambda row: row[:2]):
         rows = list(group)
-        series.append(
-            Series(
+        lines.append(
+            WindowLine(
                 metric=metric,
-                instance=instance,
+                instance=line_instance,
                 time=[row[2] for row in rows],
                 avg=[float(row[3]) for row in rows],  # the weighted sum may come back as a Decimal
-                min=[row[4] for row in rows],
-                max=[row[5] for row in rows],
+                min=[None if row[4] is None else float(row[4]) for row in rows],
+                max=[None if row[5] is None else float(row[5]) for row in rows],
+                samples=[int(row[6]) for row in rows],
             )
         )
-    return series
+    return lines
+
+
+async def read_series(
+    session: AsyncSession, server_id: uuid.UUID, metrics: Sequence[str], range_: Range, *, now: datetime
+) -> list[Series]:
+    """Every instance of each metric with now - window <= time < now, sorted by (metric, instance), oldest first.
+    A step without samples is left out."""
+    lines = await read_window(session, server_id, metrics, now - range_.window, now, range_.source, range_.step)
+    return [Series(line.metric, line.instance, line.time, line.avg, line.min, line.max) for line in lines]
 
 
 def _trend_start(now: datetime) -> datetime:

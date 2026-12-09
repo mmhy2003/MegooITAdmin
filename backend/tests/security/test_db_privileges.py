@@ -205,9 +205,27 @@ GATEWAY_GRANTS: dict[str, frozenset[str]] = {
     # It asks for an approval of each command a tool call would run, and checks the allowlist; it decides none.
     "approvals": frozenset({"SELECT", "INSERT"}),
     "command_allowlist": frozenset({"SELECT"}),
+    # The gateway reads the inventory and the metrics for its read tools, and the person's roles to limit them.
+    "servers": frozenset({"SELECT"}),
+    "server_groups": frozenset({"SELECT"}),
+    "server_tags": frozenset({"SELECT"}),
+    "server_status": frozenset({"SELECT"}),
+    "metrics": frozenset({"SELECT"}),
+    "metrics_1m": frozenset({"SELECT"}),
+    "metrics_1h": frozenset({"SELECT"}),
+    "role_grants": frozenset({"SELECT"}),
+    # The gateway reads secrets' names for list_secrets and where each is allowed for the secret check; never a value.
+    "secrets": frozenset({"SELECT"}),
+    "secret_grants": frozenset({"SELECT"}),
+    # It audits each tool call, as the collector and the executor do.
+    "audit_log": frozenset({"INSERT"}),
+    "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
 }
-# A tool call's outcome is set in place, never its tool, arguments or risk class.
-GATEWAY_COLUMN_GRANTS = {("tool_calls", column, "UPDATE") for column in ("state", "detail", "finished_at")}
+# A tool call's outcome is set in place, never its tool, arguments or risk class. Of a person, the gateway reads their
+# name, role and whether they are disabled, never a hash or an authenticator's secret.
+GATEWAY_COLUMN_GRANTS = {("tool_calls", column, "UPDATE") for column in ("state", "detail", "finished_at")} | {
+    ("users", column, "SELECT") for column in ("id", "name", "platform_role", "disabled_at")
+}
 ROLE_OID = "(SELECT oid FROM pg_roles WHERE rolname = :role)"
 TABLE_GRANTS_SQL = (
     "SELECT c.relname, a.privilege_type FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"

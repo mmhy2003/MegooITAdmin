@@ -1,0 +1,239 @@
+"""One tool call, after the door has checked the session token, the agent session and the person (steps 1 to 3):
+
+4. the arguments, checked against the tool's schema;
+5. the risk class, from the gateway's own table of tools;
+6. the read, limited to what the person sees;
+7. the record: one tool_calls row and one audit event in one transaction, the event last;
+8. the answer, only after the commit.
+
+This is the only writer of tool_calls. A call whose record cannot be written gets no data: a tool call never answers
+without its record. The log holds the agent session, the tool, the outcome and the duration, never a token, an
+argument's value or an answer."""
+
+import logging
+import time
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.agents.models import ToolCall
+from app.audit import AuditChainBusy, Event, Result, RiskClass, Source, record
+from app.gateway import audit
+from app.gateway.identity import Identity
+from app.inventory.models import Server
+
+logger = logging.getLogger("app.gateway")
+
+UNKNOWN_TOOL = "unknown_tool"
+INVALID_ARGUMENTS = "invalid_arguments"
+NOT_VISIBLE = "not_visible"
+RECORD_FAILED = "record_failed"
+RECORD_ERRORS = (AuditChainBusy, SQLAlchemyError, OSError)
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    answer: dict[str, Any]  # JSON-ready: times are already strings
+    counts: dict[str, int]  # what the answer holds, for the event: {"servers": 3}
+    truncated: bool = False
+    server: Server | None = None  # the one server the call named, for the event's target and group
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    description: str
+    arguments: type[BaseModel]  # extra="forbid"
+    risk_class: RiskClass
+    run: Callable[[AsyncSession, Identity, Any, datetime], Awaitable[ToolResult]]
+    # A reason more precise than invalid_arguments for some validation errors, or None to keep invalid_arguments.
+    refusal_of: Callable[[ValidationError], str | None] | None = None
+
+
+class ToolRefused(Exception):
+    """The tool cannot answer. `blocked` when the call named a server the person does not see: the agent gets the
+    reason, as for a server that does not exist, and the record says it was blocked."""
+
+    def __init__(self, reason: str, *, blocked: bool = False, server: Server | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.blocked = blocked
+        self.server = server
+
+
+@dataclass(frozen=True)
+class Answer:
+    ok: bool
+    body: dict[str, Any] = field(default_factory=dict)  # the tool's answer, or {"error": reason}
+
+
+@dataclass(frozen=True)
+class _Outcome:
+    state: str
+    detail: str | None
+    action: str
+    event_detail: dict[str, Any]
+    server: Server | None
+    answer: Answer
+
+
+def _tools() -> Mapping[str, ToolSpec]:
+    from app.gateway.tools import TOOLS
+
+    return TOOLS
+
+
+async def call(
+    sessions: async_sessionmaker[AsyncSession],
+    identity: Identity,
+    name: str,
+    arguments: dict[str, Any] | None,
+    source: Source,
+    tools: Mapping[str, ToolSpec] | None = None,
+) -> Answer:
+    started = time.monotonic()
+    sent = arguments or {}
+    spec = (_tools() if tools is None else tools).get(name)
+    try:
+        if spec is None:
+            answer, outcome = await _unknown(sessions, identity, name, source), UNKNOWN_TOOL
+        else:
+            answer, outcome = await _run(sessions, identity, spec, sent, source)
+    except RECORD_ERRORS as exc:
+        logger.warning("tool call session=%s tool=%s: the record failed: %s", identity.session_id, name[:64], exc)
+        answer, outcome = Answer(False, {"error": RECORD_FAILED}), RECORD_FAILED
+    logger.info(
+        "tool call session=%s tool=%s outcome=%s ms=%d",
+        identity.session_id,
+        name[:64],
+        outcome,
+        (time.monotonic() - started) * 1000,
+    )
+    return answer
+
+
+async def _unknown(sessions: async_sessionmaker[AsyncSession], identity: Identity, name: str, source: Source) -> Answer:
+    """No row: the platform gave the call no risk class, and its name may not fit the column."""
+    event = audit.tool_call_event(
+        audit.TOOL_CALL_FAILED,
+        identity,
+        None,
+        result=Result.FAILURE,
+        risk_class=None,
+        server=None,
+        detail={"tool": name[:64], "reason": UNKNOWN_TOOL},
+        source=source,
+    )
+    async with sessions() as db:
+        try:
+            await record(db, event)
+            await db.commit()
+        except RECORD_ERRORS:
+            await db.rollback()
+            raise
+    return Answer(False, {"error": UNKNOWN_TOOL})
+
+
+async def _run(
+    sessions: async_sessionmaker[AsyncSession],
+    identity: Identity,
+    spec: ToolSpec,
+    sent: dict[str, Any],
+    source: Source,
+) -> tuple[Answer, str]:
+    now = datetime.now(UTC)
+    async with sessions() as db:
+        try:
+            outcome = await _outcome(db, identity, spec, sent, now)
+            row_id = uuid4()
+            db.add(
+                ToolCall(
+                    id=row_id,
+                    session_id=identity.session_id,
+                    tool=spec.name,
+                    arguments=sent,
+                    risk_class=spec.risk_class.value,
+                    state=outcome.state,
+                    detail=outcome.detail,
+                    finished_at=now,
+                )
+            )
+            await db.flush()
+            event = _event(identity, row_id, spec, outcome, source)
+            # record() last: it holds the audit chain lock until the commit.
+            await record(db, event)
+            await db.commit()
+        except RECORD_ERRORS:
+            await db.rollback()
+            raise
+    return outcome.answer, outcome.detail or outcome.state
+
+
+async def _outcome(
+    db: AsyncSession, identity: Identity, spec: ToolSpec, sent: dict[str, Any], now: datetime
+) -> _Outcome:
+    try:
+        args = spec.arguments.model_validate(sent)
+    except ValidationError as error:
+        reason = (spec.refusal_of(error) if spec.refusal_of is not None else None) or INVALID_ARGUMENTS
+        return _Outcome(
+            state="failed",
+            detail=reason,
+            action=audit.TOOL_CALL_FAILED,
+            event_detail={"tool": spec.name, "reason": reason, "arguments": sorted(sent)},
+            server=None,
+            answer=Answer(False, {"error": reason}),
+        )
+    try:
+        result = await spec.run(db, identity, args, now)
+    except ToolRefused as refused:
+        if refused.blocked:
+            server_id = str(refused.server.id) if refused.server is not None else None
+            return _Outcome(
+                state="blocked",
+                detail=NOT_VISIBLE,
+                action=audit.TOOL_CALL_BLOCKED,
+                event_detail={"tool": spec.name, "reason": NOT_VISIBLE, "server_id": server_id},
+                server=refused.server,
+                answer=Answer(False, {"error": refused.reason}),
+            )
+        return _Outcome(
+            state="failed",
+            detail=refused.reason,
+            action=audit.TOOL_CALL_FAILED,
+            event_detail={"tool": spec.name, "reason": refused.reason},
+            server=refused.server,
+            answer=Answer(False, {"error": refused.reason}),
+        )
+    return _Outcome(
+        state="run",
+        detail=None,
+        action=audit.TOOL_CALL_RUN,
+        event_detail={
+            "tool": spec.name,
+            "arguments": args.model_dump(mode="json", exclude_none=True),
+            **result.counts,
+            "truncated": result.truncated,
+        },
+        server=result.server,
+        answer=Answer(True, result.answer),
+    )
+
+
+def _event(identity: Identity, row_id: UUID, spec: ToolSpec, outcome: _Outcome, source: Source) -> Event:
+    return audit.tool_call_event(
+        outcome.action,
+        identity,
+        row_id,
+        result=Result.SUCCESS if outcome.state == "run" else Result.FAILURE,
+        risk_class=spec.risk_class,
+        server=outcome.server,
+        detail=outcome.event_detail,
+        source=source,
+    )

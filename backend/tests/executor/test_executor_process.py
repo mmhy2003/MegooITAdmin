@@ -7,6 +7,7 @@ import urllib.error
 import pytest
 
 from app.core.config import get_settings
+from app.core.serve import serve_all
 from app.executor import __main__ as process
 from app.executor import health
 from app.executor.main import vault_address
@@ -89,6 +90,6 @@ class _FakeServer:
 
 async def test_when_one_door_stops_the_other_stops_and_the_start_fails():
     execution, vault = _FakeServer(), _FakeServer(ends=True)
-    with pytest.raises(RuntimeError, match="stopped"):
-        await asyncio.wait_for(process._serve([execution, vault]), timeout=5)
+    with pytest.raises(RuntimeError, match="^A door stopped.$"):
+        await asyncio.wait_for(serve_all([execution, vault], "A door stopped."), timeout=5)
     assert execution.should_exit and execution.stopped

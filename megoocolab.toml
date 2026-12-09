@@ -10,6 +10,7 @@ TEST_DATABASE_OWNER_URL = "postgresql+asyncpg://megooitadmin:megooitadmin@localh
 TEST_DATABASE_COLLECTOR_URL = "postgresql+asyncpg://megooitadmin_collector:megooitadmincollector@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_LOGS_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_EXECUTOR_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin_test"
+TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
 
 [services.migrate]
@@ -37,6 +38,7 @@ IMAGE_API_DATABASE_URL = "postgresql+asyncpg://megooitadmin_api:megooitadminapi@
 IMAGE_COLLECTOR_DATABASE_URL = "postgresql+asyncpg://megooitadmin_collector:megooitadmincollector@localhost:${DB_PORT}/megooitadmin"
 IMAGE_LOGS_DATABASE_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin"
 IMAGE_EXECUTOR_DATABASE_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin"
+IMAGE_GATEWAY_DATABASE_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin"
 
 [services.web]
 description = "The frontend image built from this checkout, for npm run test:image"
@@ -59,6 +61,8 @@ POSTGRES_API_PASSWORD = "megooitadminapi"
 POSTGRES_COLLECTOR_PASSWORD = "megooitadmincollector"
 POSTGRES_LOGS_PASSWORD = "megooitadminlogs"
 POSTGRES_EXECUTOR_PASSWORD = "megooitadminexecutor"
+POSTGRES_GATEWAY_PASSWORD = "megooitadmingateway"
+GATEWAY_SESSION_KEY = "stack-gateway-session-key-not-a-secret-01"
 EXECUTOR_TOKEN = "stack-executor-token-not-a-secret-01"
 VAULT_TOKEN_BACKEND = "stack-vault-backend-token-not-a-secret"
 VAULT_TOKEN_COLLECTOR = "stack-vault-collector-token-not-a-secret"
