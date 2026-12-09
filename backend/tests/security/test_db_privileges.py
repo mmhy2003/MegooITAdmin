@@ -524,6 +524,7 @@ async def test_the_collector_cannot_read_the_channel_tables(table: str):
     assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
 
 
+@pytest.mark.usefixtures("clean_decision_model")
 async def test_the_gateway_reads_the_decision_models_settings_and_not_its_key():
     async with owner_session() as session:
         await session.execute(text(f"SET LOCAL ROLE {GATEWAY_ROLE}"))
