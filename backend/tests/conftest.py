@@ -4,7 +4,8 @@
 the app serves with, TEST_DATABASE_OWNER_URL, the owner's URL that Alembic migrates with,
 TEST_DATABASE_COLLECTOR_URL, the collector role's URL, TEST_DATABASE_LOGS_URL, the logs role's URL,
 TEST_DATABASE_EXECUTOR_URL, the executor role's URL, and TEST_DATABASE_GATEWAY_URL, the gateway role's URL. The set
-also starts Valkey and sets TEST_VALKEY_URL, passed on as VALKEY_URL.
+also starts Valkey and sets TEST_VALKEY_URL, passed on as VALKEY_URL. Under -n, worker gwK first takes the variables
+of its own extra set test-K (see worker_sets.py), so it reads that set's TEST_* instead.
 """
 
 import os
@@ -15,6 +16,8 @@ from functools import cache
 from pathlib import Path
 
 import pytest
+
+import worker_sets
 
 RUN_TESTS = "megoocolab-runner services run test -- uv run pytest"
 # The throwaway key of every test set. Never a real installation's key.
@@ -47,9 +50,42 @@ def _test_url(name: str) -> str:
     return url
 
 
+# The extra set this worker holds (gw1 … gw7), released when the worker ends.
+_held: worker_sets.Held | None = None
+
+
+def _check_workers(config: pytest.Config) -> None:
+    """In the controller: a run that asks for more workers than there are test sets stops before any test."""
+    workers = config.getoption("numprocesses", None)
+    limit = worker_sets.max_workers()
+    if isinstance(workers, int) and workers > limit:
+        message = f"-n {workers} asks for more than {limit} workers: megoocolab.toml has a test set for {limit}."
+        pytest.exit(message, returncode=2)
+
+
+def _use_own_set(config: pytest.Config) -> None:
+    """In worker gwK: start the extra set test-K and take its variables, so the lines below read its TEST_*."""
+    global _held
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    name = worker_sets.extra_set(worker)
+    if name is None:
+        return
+    if int(worker.removeprefix("gw")) >= config.workerinput["workercount"] or name not in worker_sets.extra_sets():
+        pytest.exit(f"Worker {worker} has no extra set: it replaced a worker that crashed.", returncode=2)
+    try:
+        _held = worker_sets.start(name, Path(tempfile.mkdtemp(prefix="megooitadmin-set-")))
+    except worker_sets.SetError as error:
+        pytest.exit(str(error), returncode=2)
+    os.environ.update(_held.variables)
+
+
 def pytest_configure(config: pytest.Config) -> None:
     if _own_file(config):
         return
+    if hasattr(config, "workerinput"):
+        _use_own_set(config)
+    else:
+        _check_workers(config)
     os.environ["DATABASE_URL"] = _test_url("TEST_DATABASE_URL")
     os.environ["DATABASE_OWNER_URL"] = _test_url("TEST_DATABASE_OWNER_URL")
     os.environ["DATABASE_COLLECTOR_URL"] = _test_url("TEST_DATABASE_COLLECTOR_URL")
@@ -74,6 +110,28 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["GUACD_PORT"] = _required("TEST_GUACD_PORT")
     # Each run keeps its desktops' drive folders in a fresh directory.
     os.environ["DESKTOP_DRIVE_DIR"] = tempfile.mkdtemp(prefix="megooitadmin-drive-")
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    global _held
+    if _held is not None:
+        worker_sets.finish(_held)
+        _held = None
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
+    return worker_sets.auto_workers(worker_sets.cpus())
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_xdist_make_scheduler(config: pytest.Config, log):
+    """Whole files go to one worker, so tests inside a file keep today's order, unless the command names --dist."""
+    if config.getoption("dist") == "load" and not any(a.startswith("--dist") for a in config.invocation_params.args):
+        from xdist.scheduler import LoadFileScheduling
+
+        return LoadFileScheduling(config, log)
+    return None
 
 
 def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:

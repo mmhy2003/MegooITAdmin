@@ -195,7 +195,7 @@ async def test_a_desktop_is_not_a_terminal(socket_base, person):
 @pytest.mark.parametrize(
     "message",
     ["not json", json.dumps({"type": "watch"}), json.dumps({"type": "watch", "session_id": "x"}),
-     json.dumps({"type": "open", "session_id": str(uuid4())}), b"\x00binary"],
+     json.dumps({"type": "open", "session_id": "6f1c2e0a-4b7d-4c1e-9a3f-2d5e8b7c9a10"}), b"\x00binary"],
 )
 async def test_an_invalid_first_message_is_refused(api, clock, socket_base, message):
     async with signed_in(api, clock, OWNER, "owner") as (_, browser):
