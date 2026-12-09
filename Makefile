@@ -47,10 +47,10 @@ help:
 	@echo ""
 	@echo "Without STACK, up, upgrade, down, logs, migrate, shell-backend, setup-code, reset-mfa, reset-password and ssh-public-key act on the real instance."
 
-# Only the real instance reads .env. A missing file is created with the six passwords, the three vault door tokens
+# Only the real instance reads .env. A missing file is created with the six passwords, the four vault door tokens
 # and the gateway's session key. A file without POSTGRES_API_PASSWORD, POSTGRES_COLLECTOR_PASSWORD,
 # POSTGRES_LOGS_PASSWORD, POSTGRES_EXECUTOR_PASSWORD, VAULT_TOKEN_BACKEND, VAULT_TOKEN_COLLECTOR, VAULT_TOKEN_LOGS,
-# POSTGRES_GATEWAY_PASSWORD or GATEWAY_SESSION_KEY gets the missing line appended. No line is ever changed or
+# POSTGRES_GATEWAY_PASSWORD, GATEWAY_SESSION_KEY or VAULT_TOKEN_GATEWAY gets the missing line appended. No line is ever changed or
 # removed: an older file keeps its AUTH_SECRET_KEY, which the backend's re-seal reads once, but that key is never
 # written. Nor is EXECUTOR_TOKEN: the executor's door stays shut until the gateway runs commands (Phase 4).
 .env:
@@ -61,10 +61,11 @@ help:
 		vback=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); vcol=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
 		vlogs=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
 		gw=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); gwkey=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
-		if ! printf '%s%s%s%s%s%s%s%s%s%s' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" | grep -Eqx '[0-9a-f]{448}'; then \
+		vgw=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+		if ! printf '%s%s%s%s%s%s%s%s%s%s%s' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" "$$vgw" | grep -Eqx '[0-9a-f]{512}'; then \
 			echo "Could not read a random password from /dev/urandom: .env was not written." >&2; exit 1; \
 		fi; \
-		(umask 077; printf 'POSTGRES_PASSWORD=%s\nPOSTGRES_API_PASSWORD=%s\nPOSTGRES_COLLECTOR_PASSWORD=%s\nPOSTGRES_LOGS_PASSWORD=%s\nPOSTGRES_EXECUTOR_PASSWORD=%s\nVAULT_TOKEN_BACKEND=%s\nVAULT_TOKEN_COLLECTOR=%s\nVAULT_TOKEN_LOGS=%s\nPOSTGRES_GATEWAY_PASSWORD=%s\nGATEWAY_SESSION_KEY=%s\n' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" > .env); \
+		(umask 077; printf 'POSTGRES_PASSWORD=%s\nPOSTGRES_API_PASSWORD=%s\nPOSTGRES_COLLECTOR_PASSWORD=%s\nPOSTGRES_LOGS_PASSWORD=%s\nPOSTGRES_EXECUTOR_PASSWORD=%s\nVAULT_TOKEN_BACKEND=%s\nVAULT_TOKEN_COLLECTOR=%s\nVAULT_TOKEN_LOGS=%s\nPOSTGRES_GATEWAY_PASSWORD=%s\nGATEWAY_SESSION_KEY=%s\nVAULT_TOKEN_GATEWAY=%s\n' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" "$$vgw" > .env); \
 		echo "Created .env with new database passwords, the vault door's tokens and the gateway's session key. Keep this file: the database keeps the owner's password it was first started with."; \
 	else \
 		if ! grep -q '^POSTGRES_API_PASSWORD=' .env; then \
@@ -147,6 +148,15 @@ help:
 			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
 			printf 'GATEWAY_SESSION_KEY=%s\n' "$$gwkey" >> .env; \
 			echo "Added GATEWAY_SESSION_KEY to .env: the gateway checks agent sessions' tokens with it."; \
+		fi; \
+		if ! grep -q '^VAULT_TOKEN_GATEWAY=' .env; then \
+			vgw=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+			if ! printf '%s' "$$vgw" | grep -Eqx '[0-9a-f]{64}'; then \
+				echo "Could not read a random token from /dev/urandom: .env was not changed." >&2; exit 1; \
+			fi; \
+			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
+			printf 'VAULT_TOKEN_GATEWAY=%s\n' "$$vgw" >> .env; \
+			echo "Added VAULT_TOKEN_GATEWAY to .env: the gateway asks the executor's vault door with it."; \
 		fi; \
 	fi
 

@@ -40,8 +40,9 @@ NETWORKS = {
     "logs": {"core", "servers", "vault"},
     # The execution door listens on exec only, the vault door on vault only; servers reaches the managed servers.
     "executor": {"exec", "servers", "vault"},
-    # MCP answers on core and sandbox only; on exec the gateway reaches the executor's door, and listens on nothing.
-    "gateway": {"core", "sandbox", "exec"},
+    # MCP answers on core and sandbox only. On exec the gateway reaches the executor's door, on vault the vault door,
+    # on model_egress the decision model; it listens on none of them.
+    "gateway": {"core", "sandbox", "exec", "vault", "model_egress"},
     "db": {"core", "exec"},
     "valkey": {"core"},
     "guacd": {"desktop", "desktop_egress"},
@@ -178,18 +179,25 @@ def test_each_service_is_only_on_its_own_networks():
         assert set(_model()["services"][name]["networks"]) == networks, name
 
 
-def test_core_exec_sandbox_desktop_and_vault_are_internal_and_edge_servers_and_desktop_egress_are_not():
+def test_core_exec_sandbox_desktop_and_vault_are_internal_and_edge_servers_and_the_egress_networks_are_not():
     networks = _declared()["networks"]
-    assert set(networks) == {"edge", "core", "servers", "exec", "sandbox", "desktop", "desktop_egress", "vault"}
+    assert set(networks) == {
+        "edge", "core", "servers", "exec", "sandbox", "desktop", "desktop_egress", "vault", "model_egress"
+    }
     internal = {name for name, network in networks.items() if network.get("internal")}
     assert internal == {"core", "exec", "sandbox", "desktop", "vault"}
 
 
-def test_the_vault_network_holds_exactly_the_executor_and_its_three_callers():
+def test_the_vault_network_holds_exactly_the_executor_and_its_four_callers():
     services = _model()["services"]
     assert {name for name, service in services.items() if "vault" in service["networks"]} == {
-        "backend", "collector", "logs", "executor"
+        "backend", "collector", "logs", "gateway", "executor"
     }
+
+
+def test_the_model_egress_network_holds_exactly_the_gateway():
+    services = _model()["services"]
+    assert {name for name, service in services.items() if "model_egress" in service["networks"]} == {"gateway"}
 
 
 def test_vault_door_resolves_to_the_executors_address_on_vault():
@@ -350,7 +358,10 @@ def test_the_gateway_runs_the_backends_image_as_its_own_role():
     for variables in (gateway["environment"], _environ_of("gateway")):
         assert variables.get("DATABASE_URL", "").startswith("postgresql+asyncpg://megooitadmin_gateway:") is True
         assert not set(variables) & {"AUTH_SECRET_KEY", "DATABASE_OWNER_URL", "DATABASE_GATEWAY_URL", "EXECUTOR_TOKEN"}
-        assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN")}
+        assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN_")}
+    # Its own vault door token, compared, never printed.
+    assert (_environ_of("gateway").get("VAULT_TOKEN") == _env("VAULT_TOKEN_GATEWAY")) is True
+    # It does not wait for the executor: while the door does not answer, the model is silent (vault_unavailable).
     assert {name: d["condition"] for name, d in gateway["depends_on"].items()} == {"backend": "service_healthy"}
     assert gateway["healthcheck"]["test"] == ["CMD", "python", "-m", "app.gateway.health"]
     assert not gateway.get("volumes")
@@ -370,7 +381,12 @@ def test_the_gateway_answers_health():
     assert _compose("exec", "-T", "gateway", "python", "-m", "app.gateway.health").returncode == 0
 
 
-VAULT_TOKENS = {"backend": "VAULT_TOKEN_BACKEND", "collector": "VAULT_TOKEN_COLLECTOR", "logs": "VAULT_TOKEN_LOGS"}
+VAULT_TOKENS = {
+    "backend": "VAULT_TOKEN_BACKEND",
+    "collector": "VAULT_TOKEN_COLLECTOR",
+    "logs": "VAULT_TOKEN_LOGS",
+    "gateway": "VAULT_TOKEN_GATEWAY",
+}
 
 
 def test_each_caller_holds_only_its_own_vault_token():
@@ -382,7 +398,7 @@ def test_each_caller_holds_only_its_own_vault_token():
         assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN_")}, service
 
 
-def test_only_the_executor_holds_the_three_vault_tokens():
+def test_only_the_executor_holds_the_four_vault_tokens():
     variables = _environ_of("executor")
     for name in VAULT_TOKENS.values():
         assert (variables.get(name) == _env(name)) is True, name
@@ -681,10 +697,11 @@ def test_the_gateway_answers_401_without_a_token_on_core_and_sandbox():
     assert result.stdout.splitlines() == ["gateway-core 401", "gateway-sandbox 401"]
 
 
-def test_nothing_answers_on_the_gateways_exec_address():
-    # The gateway is on exec to reach the executor's door; it serves only on core and sandbox.
+def test_nothing_answers_on_the_gateways_exec_vault_and_model_egress_addresses():
+    # The gateway is on exec, vault and model_egress to reach out; it serves only on core and sandbox.
     assert _connects("gateway", _address_of("gateway", "core"), 8200) is True
-    assert _connects("gateway", _address_of("gateway", "exec"), 8200) is False
+    for network in ("exec", "vault", "model_egress"):
+        assert _connects("gateway", _address_of("gateway", network), 8200) is False, network
 
 
 def test_no_caller_holds_auth_secret_key():
@@ -961,6 +978,46 @@ def test_the_collector_checks_the_fake_server_and_lists_its_containers(owner):
         ("shop", "shop-web-1"),
         (None, "hello-adhoc"),
     ]
+
+
+READ_DECISION_STUB = """
+import urllib.request
+print(urllib.request.urlopen("http://127.0.0.1:8090/received", timeout=5).read().decode())
+"""
+
+
+def test_the_gateway_asks_the_decision_model_on_its_own_way_out(owner):
+    # The stack's decision stub is on model_egress, which only the gateway joins. The key is a throwaway.
+    key = "stack-model-key-not-a-secret-" + uuid4().hex
+    settings = {"enabled": True, "model": "typesafe/jev-1.13", "api_base": "http://decision-stub:8090", "api_key": key}
+    response = owner.put("/api/decision-model", json=settings)
+    assert response.status_code == 200, response.text
+    # The gateway opens the key through the vault door with its own token, then asks the stub.
+    result = _compose_with_fake_server("exec", "-T", "gateway", "python", "-m", "app.gateway.decision_check")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.startswith("ok "), result.stdout
+    assert key not in result.stdout + result.stderr
+    received = _compose_with_fake_server("exec", "-T", "decision-stub", "python", "-c", READ_DECISION_STUB)
+    assert received.returncode == 0, received.stderr
+    requests = json.loads(received.stdout)
+    # Compared, never printed.
+    assert (requests[-1]["authorization"] == f"Bearer {key}") is True
+    assert requests[-1]["body"]["state"] == "df -h"
+
+
+@pytest.mark.parametrize("address", [("decision-stub", 8090), ("1.1.1.1", 443)], ids=["decision_stub", "internet"])
+def test_a_container_on_sandbox_reaches_neither_the_decision_model_nor_the_internet(address):
+    probe = f"import socket; socket.create_connection({address!r}, timeout=3)"
+    result = subprocess.run(
+        [
+            "docker", "run", "--rm", "--network", f"{_env('MEGOO_SERVICES_PROJECT')}_sandbox", "python:3.13-slim",
+            "python", "-c", probe,
+        ],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode != 0, result.stdout
+    # The probe ran and failed to connect: not a missing image or network.
+    assert "Traceback" in result.stderr and "docker:" not in result.stderr, result.stderr
 
 
 FILL = "/var/tmp/megoo-fill"

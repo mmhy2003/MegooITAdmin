@@ -172,6 +172,7 @@ EXECUTOR_TOKEN = "stack-executor-token-not-a-secret-01"
 VAULT_TOKEN_BACKEND = "stack-vault-backend-token-not-a-secret"
 VAULT_TOKEN_COLLECTOR = "stack-vault-collector-token-not-a-secret"
 VAULT_TOKEN_LOGS = "stack-vault-logs-token-not-a-secret"
+VAULT_TOKEN_GATEWAY = "stack-vault-gateway-token-not-a-secret"
 STACK_URL = "http://localhost:${STACK_PORT}"
 # The sink of the staged disk-fill check takes webhooks over http.
 WEBHOOK_ALLOW_HTTP = "true"

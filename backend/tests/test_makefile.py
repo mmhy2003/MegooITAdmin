@@ -188,16 +188,19 @@ VAULT_TOKEN_ADDED = [
 COMPLETE_VAULT_TOKENS = "".join(
     f"VAULT_TOKEN_{caller}={digit * 64}\n" for caller, digit in (("BACKEND", "1"), ("COLLECTOR", "2"), ("LOGS", "3"))
 )
-# The gateway's role password and its session key come last, after the vault tokens.
-GATEWAY_LINES = r"POSTGRES_GATEWAY_PASSWORD=[0-9a-f]{32}\nGATEWAY_SESSION_KEY=[0-9a-f]{64}\n"
+# The gateway's role password, its session key and its vault door token come last, after the other vault tokens.
+GATEWAY_LINES = (
+    r"POSTGRES_GATEWAY_PASSWORD=[0-9a-f]{32}\nGATEWAY_SESSION_KEY=[0-9a-f]{64}\nVAULT_TOKEN_GATEWAY=[0-9a-f]{64}\n"
+)
 GATEWAY_ADDED = [
     "Added POSTGRES_GATEWAY_PASSWORD to .env: the gateway reads as the restricted role megooitadmin_gateway.",
     "Added GATEWAY_SESSION_KEY to .env: the gateway checks agent sessions' tokens with it.",
+    "Added VAULT_TOKEN_GATEWAY to .env: the gateway asks the executor's vault door with it.",
 ]
-COMPLETE_GATEWAY = f"POSTGRES_GATEWAY_PASSWORD=pqr\nGATEWAY_SESSION_KEY={'4' * 64}\n"
+COMPLETE_GATEWAY = f"POSTGRES_GATEWAY_PASSWORD=pqr\nGATEWAY_SESSION_KEY={'4' * 64}\nVAULT_TOKEN_GATEWAY={'5' * 64}\n"
 
 
-def test_the_env_rule_writes_six_random_passwords_three_vault_tokens_and_a_session_key_only_its_owner_can_read(workdir):
+def test_the_env_rule_writes_six_random_passwords_four_vault_tokens_and_a_session_key_only_its_owner_can_read(workdir):
     first = make(workdir, ".env")
     assert first.returncode == 0, first.stderr
     assert "Created .env" in first.stdout
@@ -208,12 +211,13 @@ def test_the_env_rule_writes_six_random_passwords_three_vault_tokens_and_a_sessi
         r"POSTGRES_COLLECTOR_PASSWORD=([0-9a-f]{32})\nPOSTGRES_LOGS_PASSWORD=([0-9a-f]{32})\n"
         r"POSTGRES_EXECUTOR_PASSWORD=([0-9a-f]{32})\n"
         r"VAULT_TOKEN_BACKEND=([0-9a-f]{64})\nVAULT_TOKEN_COLLECTOR=([0-9a-f]{64})\nVAULT_TOKEN_LOGS=([0-9a-f]{64})\n"
-        r"POSTGRES_GATEWAY_PASSWORD=([0-9a-f]{32})\nGATEWAY_SESSION_KEY=([0-9a-f]{64})\n",
+        r"POSTGRES_GATEWAY_PASSWORD=([0-9a-f]{32})\nGATEWAY_SESSION_KEY=([0-9a-f]{64})\n"
+        r"VAULT_TOKEN_GATEWAY=([0-9a-f]{64})\n",
         env_file.read_text(),
     )
     assert match
     assert len({match.group(i) for i in (1, 2, 3, 4, 5, 9)}) == 6
-    assert len({match.group(i) for i in (6, 7, 8, 10)}) == 4
+    assert len({match.group(i) for i in (6, 7, 8, 10, 11)}) == 5
     assert "AUTH_SECRET_KEY" not in first.stdout
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
@@ -358,7 +362,7 @@ def test_the_env_rule_adds_only_the_missing_vault_token_to_an_older_env(workdir,
     assert_a_second_run_changes_nothing(workdir)
 
 
-@pytest.mark.parametrize("missing", [0, 1], ids=["gateway_password", "session_key"])
+@pytest.mark.parametrize("missing", [0, 1, 2], ids=["gateway_password", "session_key", "vault_token"])
 def test_the_env_rule_adds_only_the_missing_gateway_line_to_an_older_env(workdir, missing):
     env_file = workdir / ".env"
     lines = COMPLETE_GATEWAY.splitlines(keepends=True)
