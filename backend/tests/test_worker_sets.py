@@ -49,6 +49,15 @@ def test_auto_is_the_cpu_count_never_above_the_limit():
     assert worker_sets.auto_workers(0) == 1
 
 
+def test_the_cpus_are_counted_where_affinity_is_unknown(monkeypatch):
+    # macOS and Windows have no os.sched_getaffinity.
+    monkeypatch.delattr(os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 6)
+    assert worker_sets.cpus() == 6
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
+    assert worker_sets.cpus() == 1
+
+
 @pytest.fixture
 def config(tmp_path):
     path = tmp_path / "megoocolab.toml"
@@ -175,7 +184,8 @@ def test_a_set_that_exits_without_reporting_names_its_log(runner, folder):
 
 
 def test_a_set_that_never_reports_is_released_after_the_timeout(runner, folder, monkeypatch):
-    runner("exec sleep 60")
+    # It never reports, and ends once released, as the runner does.
+    runner("exec cat > /dev/null")
     started: list[worker_sets.Held] = []
     release = worker_sets.release
     monkeypatch.setattr(worker_sets, "release", lambda held: (started.append(held), release(held)))
@@ -199,7 +209,31 @@ def test_release_stops_a_runner_that_ignores_its_input(runner, folder):
         held.process.kill()
 
 
-ONE = "tests/test_worker_sets.py::test_each_worker_gets_its_set"
+def test_release_waits_for_a_runner_that_takes_its_time_to_remove_the_set(runner, folder):
+    # The real runner takes about 17 s to remove a set once its command ends; it gets no stop signal for that.
+    signalled = folder / "signalled"
+    runner(f"shift 4\necho '{{}}' > \"$5\"\ntrap 'touch {signalled}' TERM\ncat > /dev/null\nsleep 12")
+    held = worker_sets.start("test-1", folder)
+    try:
+        worker_sets.release(held)
+        assert held.process.returncode == 0
+        assert not signalled.exists()
+    finally:
+        held.process.kill()
+
+
+def test_finish_removes_the_sets_folder_once_released(runner, folder):
+    runner("shift 4\necho '{}' > \"$5\"\nexec cat > /dev/null")
+    held = worker_sets.start("test-1", folder)
+    try:
+        worker_sets.finish(held)
+        assert held.process.returncode is not None
+        assert not folder.exists()
+    finally:
+        held.process.kill()
+
+
+ONE ="tests/test_worker_sets.py::test_each_worker_gets_its_set"
 
 
 def run_pytest(workers: str, env: dict[str, str]) -> subprocess.CompletedProcess:

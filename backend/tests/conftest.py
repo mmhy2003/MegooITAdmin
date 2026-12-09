@@ -115,13 +115,13 @@ def pytest_configure(config: pytest.Config) -> None:
 def pytest_unconfigure(config: pytest.Config) -> None:
     global _held
     if _held is not None:
-        worker_sets.release(_held)
+        worker_sets.finish(_held)
         _held = None
 
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
-    return worker_sets.auto_workers(len(os.sched_getaffinity(0)))
+    return worker_sets.auto_workers(worker_sets.cpus())
 
 
 @pytest.hookimpl(optionalhook=True)

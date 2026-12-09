@@ -9,6 +9,7 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import stat
 import subprocess
@@ -24,6 +25,8 @@ RUNNER = "megoocolab-runner"
 # A set that is not ready after 10 minutes counts as failed.
 START_TIMEOUT = 600.0
 RELEASE_TIMEOUT = 120.0
+# The runner takes about 17 s to remove a set once its command ends; only a runner slower than this gets a stop signal.
+STOP_WAIT = 30.0
 # The runner's exit code for a set that already runs in this worktree.
 BUSY = 125
 
@@ -43,6 +46,13 @@ def extra_sets(config: Path = CONFIG) -> list[str]:
 
 def max_workers(config: Path = CONFIG) -> int:
     return 1 + len(extra_sets(config))
+
+
+def cpus() -> int:
+    """The CPUs this process may use. macOS and Windows have no affinity, so there it is the CPU count."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
 
 
 def auto_workers(cpus: int, config: Path = CONFIG) -> int:
@@ -106,7 +116,7 @@ def release(held: Held, timeout: float = RELEASE_TIMEOUT) -> None:
     except OSError:
         pass
     try:
-        held.process.wait(10)
+        held.process.wait(STOP_WAIT)
         return
     except subprocess.TimeoutExpired:
         # The runner passes the stop signal to the holder, then removes the set.
@@ -116,6 +126,13 @@ def release(held: Held, timeout: float = RELEASE_TIMEOUT) -> None:
     except subprocess.TimeoutExpired:
         held.process.kill()
         held.process.wait()
+
+
+def finish(held: Held) -> None:
+    """Releases the set and removes its folder (the values and the runner's log). A set that did not start never
+    gets here, so its log stays for the error message that names it."""
+    release(held)
+    shutil.rmtree(held.log.parent, ignore_errors=True)
 
 
 def _alive(pid: int) -> bool:
