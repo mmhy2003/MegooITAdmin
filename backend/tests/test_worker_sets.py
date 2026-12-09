@@ -98,6 +98,7 @@ def test_the_holder_ends_on_a_stop_signal(tmp_path, config):
         assert holder.wait(5) == 0
     finally:
         holder.kill()
+        holder.stdin.close()
 
 
 def test_the_holder_ends_when_the_worker_is_gone(tmp_path, config):
@@ -110,3 +111,89 @@ def test_the_holder_ends_when_the_worker_is_gone(tmp_path, config):
     finally:
         holder.kill()
         worker.kill()
+
+
+@pytest.fixture
+def runner(tmp_path, monkeypatch):
+    """Writes a fake megoocolab-runner with the given body and puts it first on PATH."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    def write(body: str) -> None:
+        fake = bin_dir / worker_sets.RUNNER
+        fake.write_text(f"#!/bin/sh\n{body}\n")
+        fake.chmod(0o755)
+
+    return write
+
+
+@pytest.fixture
+def folder(tmp_path):
+    path = tmp_path / "set"
+    path.mkdir()
+    return path
+
+
+def test_start_returns_the_variables_the_holder_reported(runner, folder):
+    names = worker_sets.names_of("test-1")
+    exports = "".join(f"export {name}=dummy-{name}\n" for name in names)
+    runner(
+        '[ "$1 $2 $3 $4" = "services run test-1 --" ] || { echo "unexpected arguments: $*"; exit 3; }\n'
+        f"{exports}shift 4\nexec \"$@\""
+    )
+    held = worker_sets.start("test-1", folder)
+    try:
+        assert held.variables == {name: f"dummy-{name}" for name in names}
+        began = time.monotonic()
+        worker_sets.release(held)
+        assert time.monotonic() - began < 15
+        assert held.process.returncode is not None
+        worker_sets.release(held)
+    finally:
+        held.process.kill()
+
+
+def test_a_busy_set_stops_with_the_clean_hint(runner, folder):
+    runner("echo 'test-1 is already running in this worktree'\nexit 125")
+    with pytest.raises(worker_sets.SetError) as error:
+        worker_sets.start("test-1", folder)
+    log = folder / "test-1.log"
+    assert "test-1" in str(error.value)
+    assert str(log) in str(error.value)
+    assert "megoocolab-runner services clean" in str(error.value)
+    assert "test-1 is already running in this worktree" in log.read_text()
+
+
+def test_a_set_that_exits_without_reporting_names_its_log(runner, folder):
+    runner("exit 1")
+    with pytest.raises(worker_sets.SetError) as error:
+        worker_sets.start("test-1", folder)
+    assert "exit 1" in str(error.value)
+    assert str(folder / "test-1.log") in str(error.value)
+    assert "services clean" not in str(error.value)
+
+
+def test_a_set_that_never_reports_is_released_after_the_timeout(runner, folder, monkeypatch):
+    runner("exec sleep 60")
+    started: list[worker_sets.Held] = []
+    release = worker_sets.release
+    monkeypatch.setattr(worker_sets, "release", lambda held: (started.append(held), release(held)))
+    began = time.monotonic()
+    with pytest.raises(worker_sets.SetError, match="not ready after 1 s"):
+        worker_sets.start("test-1", folder, timeout=1)
+    assert time.monotonic() - began < 15
+    assert len(started) == 1
+    assert started[0].process.returncode is not None
+
+
+def test_release_stops_a_runner_that_ignores_its_input(runner, folder):
+    # After the runner's own four arguments the values file is the holder's fifth: python, script, hold, set, file.
+    runner("shift 4\necho '{}' > \"$5\"\nexec sleep 60")
+    held = worker_sets.start("test-1", folder)
+    try:
+        assert held.variables == {}
+        worker_sets.release(held)
+        assert held.process.returncode is not None
+    finally:
+        held.process.kill()

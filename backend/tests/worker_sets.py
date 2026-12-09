@@ -11,13 +11,25 @@ import re
 import select
 import signal
 import stat
+import subprocess
 import sys
 import time
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / "megoocolab.toml"
+RUNNER = "megoocolab-runner"
+# A set that is not ready after 10 minutes counts as failed.
+START_TIMEOUT = 600.0
+RELEASE_TIMEOUT = 120.0
+# The runner's exit code for a set that already runs in this worktree.
+BUSY = 125
+
+
+class SetError(Exception):
+    """An extra set that could not start. The message is the one line the run stops with."""
 
 
 def services(config: Path = CONFIG) -> dict:
@@ -49,6 +61,61 @@ def names_of(name: str, config: Path = CONFIG) -> list[str]:
     """The variables a set gives its command: its ports, its env and MEGOO_SERVICES_PROJECT."""
     table = services(config)[name]
     return [*table.get("ports", []), *table.get("env", {}), "MEGOO_SERVICES_PROJECT"]
+
+
+@dataclass
+class Held:
+    name: str
+    process: subprocess.Popen
+    log: Path
+    variables: dict[str, str]
+
+
+def start(name: str, folder: Path, timeout: float = START_TIMEOUT) -> Held:
+    """Starts the extra set through the runner and returns once its holder reported the variables."""
+    values, log = folder / f"{name}.json", folder / f"{name}.log"
+    command = [RUNNER, "services", "run", name, "--", sys.executable, str(Path(__file__).resolve()), "hold", name,
+               str(values), str(os.getpid())]
+    with log.open("wb") as out:
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
+                                   cwd=ROOT / "backend")
+    held = Held(name, process, log, {})
+    deadline = time.monotonic() + timeout
+    while not values.exists():
+        code = process.poll()
+        if code is not None:
+            process.stdin.close()
+            hint = f" It is still held by an earlier run: run {RUNNER} services clean." if code == BUSY else ""
+            raise SetError(f"The extra set {name} did not start (exit {code}); the runner's output is in {log}.{hint}")
+        if time.monotonic() > deadline:
+            release(held)
+            raise SetError(
+                f"The extra set {name} was not ready after {timeout:.0f} s; the runner's output is in {log}."
+            )
+        time.sleep(0.5)
+    held.variables = json.loads(values.read_text())
+    return held
+
+
+def release(held: Held, timeout: float = RELEASE_TIMEOUT) -> None:
+    """Lets the set go and waits until the runner has removed it. Releasing twice is harmless."""
+    if held.process.poll() is not None:
+        return
+    try:
+        held.process.stdin.close()
+    except OSError:
+        pass
+    try:
+        held.process.wait(10)
+        return
+    except subprocess.TimeoutExpired:
+        # The runner passes the stop signal to the holder, then removes the set.
+        held.process.terminate()
+    try:
+        held.process.wait(timeout)
+    except subprocess.TimeoutExpired:
+        held.process.kill()
+        held.process.wait()
 
 
 def _alive(pid: int) -> bool:
