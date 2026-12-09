@@ -22,8 +22,9 @@ env:
 jobs:
   backend:
     runs-on: ubuntu-24.04
-    # The desktop tests open real RDP and VNC desktops through guacd, several seconds each: the suite takes about 15
-    # minutes, and the limit leaves room for a slow runner.
+    # The desktop tests open real RDP and VNC desktops through guacd, several seconds each, and the limit leaves room
+    # for a slow runner. Each pytest-xdist worker starts its own test set (test-1 … test-7 in megoocolab.toml); on
+    # this 4-CPU runner -n auto means 4 workers. Serially the suite took about 87 minutes on the workstation.
     timeout-minutes: 30
     defaults:
       run:
@@ -41,7 +42,7 @@ jobs:
           cache-dependency-glob: backend/uv.lock
       - name: Install megoocolab-runner
         run: curl -fsSL https://raw.githubusercontent.com/mmhy2003/MegooColab/main/runner/install.sh | MEGOO_RUNNER_VERSION="$MEGOO_RUNNER_VERSION" sh -s -- --system
-      - run: megoocolab-runner services run test -- uv run pytest
+      - run: megoocolab-runner services run test -- uv run pytest -n auto
 
   security:
     runs-on: ubuntu-24.04

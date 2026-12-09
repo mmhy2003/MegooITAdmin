@@ -438,7 +438,16 @@ def test_migration_without_a_valid_name_runs_nothing(workdir, args):
 def test_test_security_runs_the_security_suites(workdir):
     result = make(workdir, "-n", "test-security")
     assert result.returncode == 0, result.stderr
-    assert "cd backend && megoocolab-runner services run test -- uv run pytest tests/security" in result.stdout.splitlines()
+    assert "cd backend && megoocolab-runner services run test -- uv run pytest -n auto tests/security" in result.stdout.splitlines()
+
+
+def test_test_runs_the_backend_suite_in_parallel(workdir):
+    result = make(workdir, "-n", "test")
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.splitlines()
+    assert "cd backend && megoocolab-runner services run test -- uv run pytest -n auto" in lines
+    assert "cd backend && megoocolab-runner services run image -- uv run pytest -m docker" in lines
+    assert "cd backend && megoocolab-runner services run stack -- uv run pytest -m stack" in lines
 
 
 def test_setup_code_runs_the_command_in_the_chosen_stack(workdir):

@@ -211,7 +211,7 @@ migration:
 
 test:
 	$(REQUIRE_RUNNER)
-	cd backend && $(RUNNER) services run test -- uv run pytest
+	cd backend && $(RUNNER) services run test -- uv run pytest -n auto
 	cd frontend && if [ ! -d node_modules ]; then npm ci; fi && npx tsc --noEmit && npm test
 	cd backend && $(RUNNER) services run image -- uv run pytest -m docker
 	cd frontend && $(RUNNER) services run web -- npm run test:image
@@ -219,7 +219,7 @@ test:
 
 test-security:
 	$(REQUIRE_RUNNER)
-	cd backend && $(RUNNER) services run test -- uv run pytest tests/security
+	cd backend && $(RUNNER) services run test -- uv run pytest -n auto tests/security
 
 release-check:
 	python tools/release/versions.py check

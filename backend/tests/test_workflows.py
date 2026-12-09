@@ -15,7 +15,7 @@ INSTALL_STEP = "Install megoocolab-runner"
 
 # Each job: its working directory (None for the repository root) and the commands it runs, in order.
 JOBS = {
-    "backend": ("backend", ["megoocolab-runner services run test -- uv run pytest"]),
+    "backend": ("backend", ["megoocolab-runner services run test -- uv run pytest -n auto"]),
     "security": (None, ["make test-security"]),
     "frontend": ("frontend", ["npm ci", "npx tsc --noEmit", "npm run lint", "npm test", "npm run build"]),
     "release-tools": (None, ["uv run --project backend pytest tools/release", "python tools/release/versions.py check"]),

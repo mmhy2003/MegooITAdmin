@@ -47,14 +47,18 @@ this file says what each one means here. [docs/releasing.md](docs/releasing.md) 
 
 Run these before any merge:
 
-- **Backend** (`backend/`): `megoocolab-runner services run test -- uv run pytest`, then the container start-up
-  tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts PostgreSQL with
-  TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
+- **Backend** (`backend/`): `megoocolab-runner services run test -- uv run pytest -q -n auto`, then the container
+  start-up tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts
+  PostgreSQL with TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
   `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role,
   `TEST_DATABASE_EXECUTOR_URL` for the executor's role and `TEST_DATABASE_GATEWAY_URL` for the gateway's role. The
   `image` set sets `IMAGE_EXECUTOR_DATABASE_URL` and `IMAGE_GATEWAY_DATABASE_URL` too.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start; its tests call `sweep()` themselves.
+  Under `-n` each worker past gw0 starts its own copy of the test set (`test-1` … `test-7` in `megoocolab.toml`),
+  so 8 workers at most: a larger `-n` stops before any test. Whole files go to one worker. A focused run of one or
+  a few files goes without `-n`. Nobody starts a `test-K` set by hand; one left held by a killed run is removed
+  with `megoocolab-runner services clean`. `make test-security` runs with `-n auto` too.
 - **Frontend** (`frontend/`): `npx tsc --noEmit`, `npx eslint <changed files>` and `npm test`, then the image
   check: `megoocolab-runner services run web -- npm run test:image`.
 - **Stack** (`backend/`): `megoocolab-runner services run stack -- uv run pytest -m stack`. It starts the whole
