@@ -63,11 +63,14 @@ Run these before any merge:
   check: `megoocolab-runner services run web -- npm run test:image`.
 - **Stack** (`backend/`): `megoocolab-runner services run stack -- uv run pytest -m stack`. It starts the whole
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
-  The `stack` set passes three throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
-  `VAULT_TOKEN_LOGS`, in `megoocolab.toml`): only the executor holds all three, and each caller only its own as
-  `VAULT_TOKEN`. The checks prove that the internal `vault` network holds exactly the executor and its three
-  callers, that `vault-door:8101` answers there and not on the executor's `servers` or `exec` address, that no
-  caller holds `AUTH_SECRET_KEY`, and that no container's log holds a canary after a code sign-in and a terminal.
+  The `stack` set passes four throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
+  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY`, in `megoocolab.toml`): only the executor holds all four, and each caller
+  only its own as `VAULT_TOKEN`. The checks prove that the internal `vault` network holds exactly the executor and
+  its four callers (the backend, the collector, the logs worker and the gateway), that `vault-door:8101` answers
+  there and not on the executor's `servers` or `exec` address, that no caller holds `AUTH_SECRET_KEY`, and that no
+  container's log holds a canary after a code sign-in and a terminal. The `model_egress` network, which has a route
+  out, holds only the gateway: the stack set's `decision-stub` (`backend/tests/decision_stub.py`) stands in for the
+  decision model there, and a container on `sandbox` reaches neither it nor the internet.
   The backend tests set `VAULT_RESEAL=false` and point the callers' vault door client at the vault door app
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,

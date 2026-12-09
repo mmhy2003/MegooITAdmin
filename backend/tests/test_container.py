@@ -155,6 +155,7 @@ VAULT_TOKENS = {
     "VAULT_TOKEN_BACKEND": "image-vault-backend-token-not-a-secret",
     "VAULT_TOKEN_COLLECTOR": "image-vault-collector-token-not-a-secret",
     "VAULT_TOKEN_LOGS": "image-vault-logs-token-not-a-secret-0001",
+    "VAULT_TOKEN_GATEWAY": "image-vault-gateway-token-not-a-secret",
 }
 
 

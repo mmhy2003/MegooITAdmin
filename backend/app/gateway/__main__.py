@@ -12,7 +12,8 @@ import uvicorn
 from app.core.config import get_settings
 from app.core.serve import serve_all
 from app.gateway import tokens
-from app.gateway.main import CORE_ALIAS, SANDBOX_ALIAS, address_of, create_app
+from app.gateway.addresses import CORE_ALIAS, SANDBOX_ALIAS, address_of
+from app.gateway.main import create_app
 
 logger = logging.getLogger("app.gateway")
 

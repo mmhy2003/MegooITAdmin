@@ -5,7 +5,7 @@ import sys
 import urllib.request
 
 from app.core.config import get_settings
-from app.gateway.main import CORE_ALIAS, address_of
+from app.gateway.addresses import CORE_ALIAS, address_of
 
 
 def main() -> int:

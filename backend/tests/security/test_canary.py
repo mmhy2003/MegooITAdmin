@@ -1,7 +1,8 @@
 """The canary suite (PRD §10.5, §16.1): a fresh canary of each kind is planted through the API, every column that
 keeps one holds a sealed blob, and each place to look of canary.py finds a canary put there on purpose. Then every
 feature that opens a credential runs once, every opening a caller may not ask is refused, and no form of any canary is
-in any place to look; no value is left outside the vault, and nothing but the re-seal reads the old key."""
+in any place to look; no value is left outside the vault, and nothing but the re-seal reads the old key. A command
+sent to the decision model is in no log record, whether the model answers or not."""
 
 import ast
 import base64
@@ -27,6 +28,7 @@ from auth_helpers import (
 from canary import PLACES, Canary, Seen, assert_nowhere, fresh, ssh_canaries
 from collector_helpers import FAST, eventually, metric_rows, parts, pinned_server, streaming
 from conftest import owner_session
+from decision_stub import DecisionStub
 from desktop_helpers import desktop_server, open_desktop
 from executor_helpers import bearer, stored_secret
 from executor_helpers import server as executor_server
@@ -38,6 +40,7 @@ from sqlalchemy import text
 from vault_door_helpers import (
     BACKEND_TOKEN,
     COLLECTOR_TOKEN,
+    GATEWAY_TOKEN,
     LOGS_TOKEN,
     caller_door,
     open_column,
@@ -47,11 +50,15 @@ from vault_door_helpers import (
 
 from app.audit import Actor, Event
 from app.audit.writer import record_alone
+from app.audit import RiskClass
 from app.auth.sessions import COOKIE
 from app.collector.stream import Stream, Target
 from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.core.valkey import valkey_client
+from app.decision.client import TEST_TIMEOUT_SECONDS
+from app.gateway.classifier import classify
+from app.gateway.decision import DecisionModels, LiteLlmModel
 from app.logs.sources import SOURCES, source_key
 from app.logs.worker.links import Links
 from app.logs.worker.source import Limits, RunningSource
@@ -61,10 +68,12 @@ from app.notify.sender import Sender
 from app.ssh import keys as ssh_keys
 from app.vault.crypto import is_sealed_blob
 from app.vault.door import use_door
+from app.vault.value import SecretValue
 
-pytestmark = pytest.mark.usefixtures("clean_alerts")
+pytestmark = pytest.mark.usefixtures("clean_alerts", "clean_decision_model")
 
 PLACE = {place.__name__: place for place in PLACES}
+DECISION_MODEL = "typesafe/jev-1.13"
 
 
 @dataclass(frozen=True)
@@ -95,14 +104,17 @@ async def plant_all(
     *,
     hook_base: str = "https://hooks.example.com",
     mail: tuple[str, int, str] = ("mail.example.com", 587, "starttls"),
+    decision_base: str = "https://models.example.com",
 ) -> tuple[list[Canary], dict[str, Stored]]:
-    """Plants through the API a canary desktop password, webhook URL path (at hook_base), Telegram bot token and email
-    password (for the mail server at mail: host, port, security), enrols a second person's authenticator and opens a
-    terminal for a recording key. Returns the canaries and where each kind is kept."""
+    """Plants through the API a canary desktop password, webhook URL path (at hook_base), Telegram bot token, email
+    password (for the mail server at mail: host, port, security) and model key (for the decision model at
+    decision_base, switched on), enrols a second person's authenticator and opens a terminal for a recording key.
+    Returns the canaries and where each kind is kept."""
     desktop = fresh("desktop")
     webhook = fresh("webhook")
     telegram = Canary("telegram", b"987654:" + fresh("telegram").value)
     email = fresh("email")
+    model_key = fresh("model-key")
     stored: dict[str, Stored] = {}
 
     async with signed_in(api, clock, "owner@example.com", "owner") as (_, browser):
@@ -129,6 +141,12 @@ async def plant_all(
         assert saved.status_code == 200, saved.text
         stored["email"] = Stored("notification_email", "password", 1)
 
+        decision = {"enabled": True, "model": DECISION_MODEL, "api_base": decision_base,
+                    "api_key": model_key.value.decode()}
+        saved = await browser.put("/api/decision-model", json=decision)
+        assert saved.status_code == 200, saved.text
+        stored["model-key"] = Stored("decision_model", "api_key", 1)
+
         shell = await terminal_server(browser, fake_server, group.id)
         async with serving(create_app()) as base:
             async with connect(base, "/api/ws/terminal", browser.cookies.get(COOKIE)) as ws:
@@ -153,13 +171,13 @@ async def plant_all(
         assert confirmed.status_code == 200, confirmed.text
     stored["totp"] = Stored("users", "totp_secret", ada.id)
 
-    return [desktop, webhook, telegram, email, Canary("totp", secret.encode())], stored
+    return [desktop, webhook, telegram, email, model_key, Canary("totp", secret.encode())], stored
 
 
 async def test_every_kind_is_stored_as_a_sealed_blob(api, clock, seen, fake_server, fake_desktop):
     _, stored = await plant_all(api, clock, seen, fake_server, fake_desktop)
 
-    assert set(stored) == {"desktop", "webhook", "telegram", "email", "recording", "totp"}
+    assert set(stored) == {"desktop", "webhook", "telegram", "email", "model-key", "recording", "totp"}
     async with owner_session() as session:
         for kind, where in stored.items():
             blob = await session.scalar(
@@ -304,6 +322,13 @@ async def sinks(monkeypatch):
         yield http, smtp, settings
 
 
+@pytest.fixture
+async def decision_stub():
+    """A local decision model's provider, answering every question as a read."""
+    async with DecisionStub() as stub:
+        yield stub
+
+
 async def _owner_scalar(sql: str, **params):
     async with owner_session() as session:
         return await session.scalar(text(sql), params)
@@ -328,7 +353,7 @@ def asking_as(app, token: str):
 
 async def test_no_canary_leaks_through_any_feature(
     api, clock, seen, vault_door, executor_door, executor_sessions, fake_server, fake_desktop, platform_ssh_key,
-    no_held_key, collector_sessions, logs_sessions, sinks,
+    no_held_key, collector_sessions, logs_sessions, gateway_sessions, sinks, decision_stub,
 ):
     http, smtp, settings = sinks
     app = vault_app(executor_sessions)
@@ -338,7 +363,7 @@ async def test_no_canary_leaks_through_any_feature(
     # 1. Every canary planted; the backend asks the vault door for the platform key at the terminal's sign-in.
     canaries, stored = await plant_all(
         api, clock, seen, fake_server, fake_desktop,
-        hook_base=f"{http.url}/hooks", mail=("127.0.0.1", smtp.port, "none"),
+        hook_base=f"{http.url}/hooks", mail=("127.0.0.1", smtp.port, "none"), decision_base=decision_stub.url,
     )
     session_id = stored["recording"].row_id
     recording_key = open_column(
@@ -389,7 +414,12 @@ async def test_no_canary_leaks_through_any_feature(
         connected = await browser.post(f"/api/servers/{shell_id}/connection-test")
         assert connected.status_code == 200 and connected.json()["ok"], connected.text
 
-    # 7. One collector stream and one log source, each asking the vault door with its own token.
+        # 7. A test of the decision model: the backend opens the model key and sends it to the model.
+        model_tested = await browser.post("/api/decision-model/test")
+        assert model_tested.status_code == 200 and model_tested.json()["ok"], model_tested.text
+
+    # 8. One collector stream and one log source, each asking the vault door with its own token, and one command
+    # classified by the gateway, which asks for the model key with its own.
     valkey = valkey_client()
     try:
         with asking_as(app, COLLECTOR_TOKEN):
@@ -410,10 +440,17 @@ async def test_no_canary_leaks_through_any_feature(
                 await eventually(lambda: running.snapshot()[1] == 1)
             finally:
                 await running.stop()
+        with asking_as(app, GATEWAY_TOKEN):
+            model = await DecisionModels(gateway_sessions).model_now(timeout=TEST_TIMEOUT_SECONDS)
+            classified = await classify("frobnicate --all", [], model)
+        assert (classified.risk_class, classified.silent) == (RiskClass.SERVER_READ, None)
     finally:
         await valkey.aclose()
+    keys_sent = [request["authorization"] for request in decision_stub.requests]
+    model_key = next(canary for canary in canaries if canary.kind == "model-key")
+    assert keys_sent == [f"Bearer {model_key.value.decode()}"] * 2
 
-    # 8. One execution with the agent secret, through the executor's door.
+    # 9. One execution with the agent secret, through the executor's door.
     ran = await executor_door.post(
         "/internal/executions",
         json={"server_id": str(target.id), "command": 'echo "$CANARY_SECRET"', "secrets": ["CANARY_SECRET"]},
@@ -422,37 +459,66 @@ async def test_no_canary_leaks_through_any_feature(
     )
     assert ran.status_code == 200 and ran.json()["output"] == "[REDACTED:CANARY_SECRET]\n", ran.text
 
-    # 9. Every opening the collector and the logs worker may not ask, each refused.
+    # 10. Every opening the collector, the logs worker and the gateway may not ask, each refused.
     asks = {
+        "ssh-key": None,
         "desktop-password": {"account_id": str(account_id)},
         "channel-secret": {"channel_id": str(stored["webhook"].row_id)},
         "email-password": None,
         "recording-key": {"session_id": str(session_id)},
         "totp-check": {"user_id": str(stored["totp"].row_id), "code": "123456", "pending": False, "last_step": None},
+        "model-key": None,
     }
-    for caller, token in (("collector", COLLECTOR_TOKEN), ("logs", LOGS_TOKEN)):
+    callers_allowed = (
+        ("collector", COLLECTOR_TOKEN, "ssh-key"),
+        ("logs", LOGS_TOKEN, "ssh-key"),
+        ("gateway", GATEWAY_TOKEN, "model-key"),
+    )
+    for caller, token, allowed in callers_allowed:
         async with vault_client(app, token) as client:
             for kind, body in asks.items():
+                if kind == allowed:
+                    continue
                 refused = await client.post(f"/internal/openings/{kind}", json=body)
                 assert (refused.status_code, refused.json()) == (403, {"detail": "not_allowed"}), (caller, kind)
                 seen.door_refusals.append((f"{caller} opens {kind}", _door_texts(refused)))
 
     async with owner_session() as session:
         callers = set(await session.scalars(text("SELECT DISTINCT caller FROM vault_openings WHERE kind = 'ssh-key'")))
+        model_key_callers = set(
+            await session.scalars(text("SELECT DISTINCT caller FROM vault_openings WHERE kind = 'model-key'"))
+        )
     assert callers == {"backend", "collector", "logs"}
+    assert model_key_callers == {"backend", "gateway"}
 
-    # 10. No form of any canary anywhere it must not be.
+    # 11. No form of any canary anywhere it must not be.
     await assert_nowhere(canaries, seen)
 
-    # 11. The webhook got its URL: an allowed place, and proof that the delivery ran.
+    # 12. The webhook got its URL: an allowed place, and proof that the delivery ran.
     webhook = next(canary for canary in canaries if canary.kind == "webhook")
     assert any(webhook.value.decode() in post["path"] for post in http.received)
+
+
+async def test_no_command_sent_to_the_decision_model_is_in_a_log_record(seen, decision_stub):
+    canary = fresh("command")
+    model = LiteLlmModel(DECISION_MODEL, decision_stub.url, SecretValue(b"k" * 20), timeout=TEST_TIMEOUT_SECONDS)
+
+    decision_stub.status = 500
+    silent = await classify("frobnicate " + canary.value.decode(), [], model)
+    decision_stub.status = 200
+    answered = await classify("frobnicate " + canary.value.decode(), [], model)
+
+    assert (silent.risk_class, silent.silent) == (RiskClass.CHANGE, "provider_error")
+    assert (answered.risk_class, answered.silent) == (RiskClass.SERVER_READ, None)
+    assert [canary.value.decode() in request["body"]["state"] for request in decision_stub.requests] == [True, True]
+    await assert_nowhere([canary], seen, places=[PLACE["log_records"]])
 
 
 SEALED_COLUMNS = (
     ("server_desktop_accounts", "password"),
     ("notification_channels", "secret"),
     ("notification_email", "password"),
+    ("decision_model", "api_key"),
     ("remote_sessions", "recording_key"),
     ("users", "totp_secret"),
     ("users", "totp_pending_secret"),

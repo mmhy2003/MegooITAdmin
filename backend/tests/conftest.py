@@ -291,6 +291,21 @@ async def clean_alerts(clean_auth):
 
 
 @pytest.fixture
+async def clean_decision_model(clean_auth):
+    from sqlalchemy import text
+
+    # The owner puts the decision model's settings back to their defaults: off, not set up, no key.
+    async with owner_session() as session:
+        await session.execute(
+            text(
+                "UPDATE decision_model SET enabled = false, model = NULL, api_base = NULL, api_key = NULL,"
+                " key_changed_at = NULL, updated_at = now()"
+            )
+        )
+        await session.commit()
+
+
+@pytest.fixture
 async def collector_sessions(database_at_head, monkeypatch: pytest.MonkeyPatch):
     """Sessions as megooitadmin_collector, the collector's role. open_connection flags a changed host key through
     them too, as it does in the collector's process."""

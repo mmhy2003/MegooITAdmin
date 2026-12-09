@@ -32,3 +32,17 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+  # Stands in for the decision model the gateway asks, on model_egress (the gateway's own way out): it answers every
+  # POST with a read, and GET /received tells what it has received.
+  decision-stub:
+    image: python:3.13-slim
+    command: ["python", "/decision_stub.py"]
+    volumes:
+      - ./backend/tests/decision_stub.py:/decision_stub.py:ro
+    restart: unless-stopped
+    networks: [model_egress]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/received', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 5

@@ -32,14 +32,18 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   keeps the owner's password it was first started with, so a new one would lock the backend out. `make up` and
   `make upgrade` add the five role passwords to an older `.env` when they are missing and change nothing else.
   `.env.example` explains every variable.
-  `make up` also writes `VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR` and `VAULT_TOKEN_LOGS`: the backend, the
-  collector and the logs worker each ask the executor's vault door with their own one. `make up` and
-  `make upgrade` add a missing one to an older `.env`.
+  `make up` also writes the four vault door tokens, `VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
+  `VAULT_TOKEN_LOGS` and `VAULT_TOKEN_GATEWAY`: the backend, the collector, the logs worker and the gateway each ask
+  the executor's vault door with their own one. `make up` and `make upgrade` add a missing one to an older `.env`.
   `make up` also writes `GATEWAY_SESSION_KEY`, which only the gateway holds: it checks agent sessions' tokens with
   it. A new key ends every agent session's token when the gateway restarts. `make upgrade` adds it when missing.
 - **The gateway.** The `gateway` service is the one service agents call. It answers MCP on `POST /mcp`, port 8200,
   on its addresses on the internal `core` and `sandbox` networks only, publishes no port and never listens on
-  `exec`. Without `GATEWAY_SESSION_KEY`, or with one shorter than 32 characters, only the gateway fails to start.
+  `exec`, `vault` or `model_egress`. Without `GATEWAY_SESSION_KEY`, or with one shorter than 32 characters, only the
+  gateway fails to start. On `vault` it asks the vault door for the decision model's key, the only thing the door
+  gives it. `model_egress` is its own way out, which no other service joins: there it reaches the decision model.
+  `docker compose exec gateway python -m app.gateway.decision_check` asks the model once from the gateway and prints
+  the answer, or why the model was silent.
 - **The vault's master key.** The executor makes the vault's master key at its first start and keeps it in the
   `vault_key` Docker volume, which only the executor mounts. Every credential the platform keeps is sealed to it:
   the stored secrets, the platform's SSH key, the desktop passwords, the notification secrets, the recordings' keys
@@ -73,7 +77,9 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   door stays shut, since `.env` gets no `EXECUTOR_TOKEN`, until Phase 4 brings the gateway that calls it.
 - It also adds `POSTGRES_GATEWAY_PASSWORD` and `GATEWAY_SESSION_KEY` to `.env` when they are missing and starts
   the `gateway` service, so nobody has to act.
-- It also adds the three `VAULT_TOKEN_*` lines to `.env` when they are missing. At the first start after the
+- It also adds `VAULT_TOKEN_GATEWAY` to `.env` when it is missing: the gateway asks the executor's vault door for
+  the decision model's key with it. Without it the executor does not start.
+- It also adds the three older `VAULT_TOKEN_*` lines to `.env` when they are missing. At the first start after the
   upgrade the executor takes over the platform's SSH key: it seals the key file in the `ssh_key` volume to the
   vault, opens the sealed copy again to prove it, then deletes the file. The backend then re-seals, once, every
   desktop password, notification secret, recording key and authenticator secret that `AUTH_SECRET_KEY` still

@@ -59,7 +59,7 @@ def test_the_gateway_app_has_exactly_its_two_routes():
     assert routes == {"POST /mcp", "GET /health"}
 
 
-def test_the_vault_door_has_exactly_its_seven_routes():
+def test_the_vault_door_has_exactly_its_eight_routes():
     # The vault door writes its own events and openings in its own transactions: this pins its routes.
     app = create_vault_app(vault_settings(), private_half=generate_master_key())
     routes = {f"{method} {route.path}" for route in api_routes(app) for method in route.methods}
@@ -70,6 +70,7 @@ def test_the_vault_door_has_exactly_its_seven_routes():
         "POST /internal/openings/email-password",
         "POST /internal/openings/recording-key",
         "POST /internal/openings/totp-check",
+        "POST /internal/openings/model-key",
         "GET /internal/health",
     }
 
@@ -109,6 +110,17 @@ def test_the_secret_routes_declare_their_events():
     assert declared[("PUT", "/api/secrets/{secret_id}/servers")] == {"secret.grants_changed"}
     assert declared[("GET", "/api/secrets/{secret_id}/usage")] == set()
     assert declared[("DELETE", "/api/secrets/{secret_id}")] == {"secret.deleted"}
+
+
+def test_the_decision_model_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("GET", "/api/decision-model")] == set()
+    assert declared[("PUT", "/api/decision-model")] == {"decision_model.changed"}
+    assert declared[("POST", "/api/decision-model/test")] == {"decision_model.tested"}
 
 
 def test_the_protected_process_routes_declare_their_events():

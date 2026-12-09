@@ -134,8 +134,8 @@ class SecretUsage(Base):
 
 
 SSH_KEY_ORIGINS = ("created", "taken_over")
-OPENING_KINDS = ("ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key")
-OPENING_CALLERS = ("backend", "collector", "logs")
+OPENING_KINDS = ("ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key", "model-key")
+OPENING_CALLERS = ("backend", "collector", "logs", "gateway")
 
 
 def _in(values: tuple[str, ...]) -> str:
@@ -162,7 +162,7 @@ class PlatformSshKey(Base):
 
 class VaultOpening(Base):
     """One opening that returned a value, written by the executor before it opens the blob. The target is the account,
-    channel or session; none for the SSH key and the email password."""
+    channel or session; none for the SSH key, the email password and the model key."""
 
     __tablename__ = "vault_openings"
     __table_args__ = (

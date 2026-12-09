@@ -1,5 +1,5 @@
 """The vault door's tokens: each caller sends `Authorization: Bearer <its own token>`, and the token tells the executor
-which caller asks. The executor refuses to start unless all three are set, long enough and different, and its messages
+which caller asks. The executor refuses to start unless all four are set, long enough and different, and its messages
 name a variable, never a value."""
 
 import hmac
@@ -15,7 +15,7 @@ from app.executor.auth import MIN_TOKEN
 
 logger = logging.getLogger("app.executor.vault")
 
-CALLERS = ("backend", "collector", "logs")
+CALLERS = ("backend", "collector", "logs", "gateway")
 
 
 def _variable(caller: str) -> str:
@@ -33,8 +33,8 @@ def check_vault_tokens(settings: Settings) -> None:
 
 
 async def caller_of(request: Request) -> str:
-    """A route dependency: the caller whose token was sent. The header is compared with all three tokens, always all
-    three. No match is 401 with a vault.access_denied event that holds neither a caller nor what was sent."""
+    """A route dependency: the caller whose token was sent. The header is compared with all four tokens, always all
+    four. No match is 401 with a vault.access_denied event that holds neither a caller nor what was sent."""
     settings = request.app.state.settings
     sent = request.headers.get("authorization", "").encode()
     matches = [

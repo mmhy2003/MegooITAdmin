@@ -26,6 +26,7 @@ from starlette.requests import Request
 from vault_door_helpers import (
     BACKEND_TOKEN,
     COLLECTOR_TOKEN,
+    GATEWAY_TOKEN,
     LOGS_TOKEN,
     vault_app,
     vault_client,
@@ -266,20 +267,29 @@ async def test_a_caller_not_allowed_a_kind_gives_403_and_vault_access_denied(exe
 
 
 def test_the_allow_list():
-    assert openings.KINDS == {"ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key"}
+    assert openings.KINDS == {
+        "ssh-key",
+        "desktop-password",
+        "channel-secret",
+        "email-password",
+        "recording-key",
+        "model-key",
+    }
     assert openings.ALLOWED == {
         "backend": openings.KINDS | {"totp-check"},
         "collector": {"ssh-key"},
         "logs": {"ssh-key"},
+        "gateway": {"model-key"},
     }
 
 
-# The other openings: the route, the body's field and the answer's field. email-password has no body.
+# The other openings: the route, the body's field and the answer's field. email-password and model-key have no body.
 OPENINGS = {
     "desktop-password": ("/internal/openings/desktop-password", "account_id", "password"),
     "channel-secret": ("/internal/openings/channel-secret", "channel_id", "secret"),
     "email-password": ("/internal/openings/email-password", None, "password"),
     "recording-key": ("/internal/openings/recording-key", "session_id", "key"),
+    "model-key": ("/internal/openings/model-key", None, "key"),
 }
 TOTP_CHECK = "/internal/openings/totp-check"
 
@@ -290,7 +300,7 @@ async def _sealed(purpose: str, bound_to, value: bytes) -> bytes:
 
 
 @pytest.fixture
-async def vault_rows(executor, clean_alerts) -> dict[str, tuple[uuid.UUID | None, bytes]]:
+async def vault_rows(executor, clean_alerts, clean_decision_model) -> dict[str, tuple[uuid.UUID | None, bytes]]:
     """One row of each kind with a fresh value sealed to it, as the owner: the kind's target ID and the value."""
     group = await make_group("vault door")
     server = await make_server(group.id, "desk-1")
@@ -299,6 +309,7 @@ async def vault_rows(executor, clean_alerts) -> dict[str, tuple[uuid.UUID | None
     channel_secret = json.dumps({"url": "https://hooks.example.com/" + os.urandom(8).hex()}).encode()
     email = b"smtp-canary-" + os.urandom(8).hex().encode()
     recording_key = os.urandom(32)
+    model_key = b"model-canary-" + os.urandom(8).hex().encode()
 
     account_id, session_id = uuid.uuid4(), uuid.uuid4()
     channel = await make_channel("webhook_json", {"url": "https://placeholder.example.com"})
@@ -330,12 +341,17 @@ async def vault_rows(executor, clean_alerts) -> dict[str, tuple[uuid.UUID | None
             text("UPDATE notification_email SET password = :blob"),
             {"blob": await sealing.seal_value(session, "email-password", sealing.EMAIL_ROW, email)},
         )
+        await session.execute(
+            text("UPDATE decision_model SET api_key = :blob"),
+            {"blob": await sealing.seal_value(session, "model-key", sealing.DECISION_MODEL_ROW, model_key)},
+        )
         await session.commit()
     return {
         "desktop-password": (account_id, desktop),
         "channel-secret": (channel.id, channel_secret),
         "email-password": (None, email),
         "recording-key": (session_id, recording_key),
+        "model-key": (None, model_key),
     }
 
 
@@ -360,10 +376,10 @@ async def test_the_backend_opens_each_kind(door, vault_rows, kind):
     assert [tuple(row) for row in await opening_rows()] == [(kind, target_id, "backend")]
 
 
-@pytest.mark.parametrize("kind", [*OPENINGS, "totp-check"])
-@pytest.mark.parametrize("caller", ["collector", "logs"])
-async def test_the_collector_and_logs_worker_are_refused_every_other_kind(door, vault_rows, clock, caller, kind):
-    if kind == "totp-check":
+async def _assert_refused(door, vault_rows, clock, caller: str, token: str, kind: str) -> None:
+    if kind == "ssh-key":
+        path, body, value = SSH_KEY, None, None
+    elif kind == "totp-check":
         user, _ = await make_user(email="totp@example.com", enrolled=False)
         secret = pyotp.random_base32()
         await _set_totp(user.id, "totp_secret", secret)
@@ -372,17 +388,43 @@ async def test_the_collector_and_logs_worker_are_refused_every_other_kind(door, 
         target_id, value = vault_rows[kind]
         path, body = OPENINGS[kind][0], _body(kind, target_id)
 
-    response = await door.post(path, json=body, headers=bearer(TOKENS[caller]))
+    response = await door.post(path, json=body, headers=bearer(token))
 
     assert (response.status_code, response.json()) == (403, {"detail": "not_allowed"})
     if kind == "recording-key":
         # Random bytes are not text: look for the base64 the door would answer, in all its forms, and the hex.
         assert value.hex() not in response.text.lower()
         value = base64.b64encode(value)
-    assert_no_form(value, response.text, "the refused answer holds the value")
+    if value is not None:
+        assert_no_form(value, response.text, "the refused answer holds the value")
     [denied] = await denied_rows()
     assert denied.result_detail == {"caller": caller, "kind": kind}
     assert await opening_rows() == []
+
+
+@pytest.mark.parametrize("kind", [*OPENINGS, "totp-check"])
+@pytest.mark.parametrize("caller", ["collector", "logs"])
+async def test_the_collector_and_logs_worker_are_refused_every_other_kind(door, vault_rows, clock, caller, kind):
+    await _assert_refused(door, vault_rows, clock, caller, TOKENS[caller], kind)
+
+
+async def test_the_gateway_opens_the_model_key(door, vault_rows):
+    path, _, answer_field = OPENINGS["model-key"]
+
+    response = await door.post(path, headers=bearer(GATEWAY_TOKEN))
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {answer_field: vault_rows["model-key"][1].decode()}
+    assert [tuple(row) for row in await opening_rows()] == [("model-key", None, "gateway")]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["ssh-key", "email-password", "channel-secret", "desktop-password", "recording-key", "totp-check"],
+)
+async def test_the_gateway_is_refused_every_other_kind(door, vault_rows, clock, kind):
+    await _assert_refused(door, vault_rows, clock, "gateway", GATEWAY_TOKEN, kind)
 
 
 async def _set_totp(user_id: uuid.UUID, column: str, secret: str) -> None:
@@ -483,8 +525,9 @@ async def test_a_body_that_does_not_fit_gives_422(door, executor, path, body):
         ("recording-key", None),
         ("email-password", "UPDATE notification_email SET password = NULL"),
         ("recording-key", "UPDATE remote_sessions SET recording_key = NULL"),
+        ("model-key", "UPDATE decision_model SET api_key = NULL"),
     ],
-    ids=["no-account", "no-channel", "no-session", "null-email-password", "null-recording-key"],
+    ids=["no-account", "no-channel", "no-session", "null-email-password", "null-recording-key", "null-model-key"],
 )
 async def test_not_found_for_a_missing_row_or_null_value(door, vault_rows, kind, clear):
     target_id = vault_rows[kind][0]

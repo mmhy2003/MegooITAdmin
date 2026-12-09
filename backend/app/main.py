@@ -12,6 +12,7 @@ from app.auth.router import router as auth_router
 from app.checks.router import router as checks_router
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
+from app.decision.router import router as decision_model_router
 from app.desktop.drive import sweep_leftovers
 from app.desktop.drive_router import router as drive_router
 from app.desktop.router import router as desktop_router
@@ -129,6 +130,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(server_alerts_router)
     api.include_router(notification_email_router)
     api.include_router(notification_channels_router)
+    api.include_router(decision_model_router)
     api.include_router(remote_router)
     api.include_router(files_router)
     api.include_router(drive_router)

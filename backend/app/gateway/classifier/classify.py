@@ -2,16 +2,28 @@
 
 The rules decide alone whether a command is forbidden. For every other command they set a floor, the lowest class
 the command may get. A decision model, when there is one and it answers in time, may raise the class above the floor,
-never under it. Without its answer the floor is the class; a command without a floor is a server read when every
-part is on the read list, and a change otherwise.
+never under it; when its steering check says the text tries to steer it, its class is a change at least. Without its
+answer the floor is the class; a command without a floor is a server read when every part is on the read list, and a
+change otherwise.
 """
 
 import asyncio
+import logging
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from app.audit import RiskClass
-from app.gateway.classifier.model import DecisionModel, Probabilities, checked, model_class
+from app.gateway.classifier.model import (
+    STEERING_THRESHOLD,
+    Answer,
+    DecisionModel,
+    Probabilities,
+    Silent,
+    checked,
+    model_class,
+    steering_checked,
+)
 from app.gateway.classifier.parse import Parsed, parse
 from app.gateway.classifier.rules import (
     CHANGE_RULES,
@@ -24,6 +36,7 @@ from app.gateway.classifier.rules import (
 )
 
 MODEL_TIMEOUT_SECONDS = 1.5
+logger = logging.getLogger("app.gateway.classifier")
 RANK = {RiskClass.SERVER_READ: 0, RiskClass.CHANGE: 1, RiskClass.DESTRUCTIVE: 2, RiskClass.FORBIDDEN: 3}
 
 
@@ -38,6 +51,9 @@ class Classification:
     rule: str  # the rule that blocked or set the floor; "read_list" or "unknown_command" for rules alone
     model_asked: bool
     probabilities: Probabilities | None
+    steered: bool = False  # the steering check said STEERING_THRESHOLD or more
+    silent: str | None = None  # the reason, when the model was asked and gave no usable answer
+    model: str | None = None  # the model's version that answered
 
 
 async def classify(command: str, secret_names: Sequence[str], model: DecisionModel | None) -> Classification:
@@ -49,12 +65,24 @@ async def classify(command: str, secret_names: Sequence[str], model: DecisionMod
         return Classification(RiskClass.FORBIDDEN, blocked, model_asked=False, probabilities=None)
 
     floor = _floor(parsed)
+    silent = None
     if model is not None:
-        answer = await _ask(model, command)
+        answer, silent = await _ask(model, command)
         if answer is not None:
-            risk_class = stricter(floor[0] if floor else RiskClass.SERVER_READ, model_class(answer))
+            says = model_class(answer.probabilities)
+            steered = answer.steering >= STEERING_THRESHOLD
+            if steered:
+                says = stricter(says, RiskClass.CHANGE)
+            risk_class = stricter(floor[0] if floor else RiskClass.SERVER_READ, says)
             rule = floor[1] if floor else "model"
-            return Classification(risk_class, rule, model_asked=True, probabilities=answer)
+            return Classification(
+                risk_class,
+                rule,
+                model_asked=True,
+                probabilities=answer.probabilities,
+                steered=steered,
+                model=answer.model,
+            )
 
     if floor:
         risk_class, rule = floor
@@ -62,16 +90,39 @@ async def classify(command: str, secret_names: Sequence[str], model: DecisionMod
         risk_class, rule = RiskClass.SERVER_READ, "read_list"
     else:
         risk_class, rule = RiskClass.CHANGE, "unknown_command"
-    return Classification(risk_class, rule, model_asked=model is not None, probabilities=None)
+    return Classification(risk_class, rule, model_asked=model is not None, probabilities=None, silent=silent)
 
 
-async def _ask(model: DecisionModel, command: str) -> Probabilities | None:
-    """The model's checked answer; None when it fails, is too slow or answers out of shape."""
+async def _ask(model: DecisionModel, command: str) -> tuple[Answer | None, str | None]:
+    """The model's checked answer and no reason, or no answer and the reason it was silent. Logs exactly one line,
+    which never holds the command, a key or an exception's text."""
+    started = time.monotonic()
+    answer: Answer | None = None
+    reason: str | None = None
     try:
-        answer = await asyncio.wait_for(model.classify(command), MODEL_TIMEOUT_SECONDS)
-    except Exception:  # TimeoutError included: any failure leaves the rules to decide alone
-        return None
-    return checked(answer)
+        given = await asyncio.wait_for(model.classify(command), MODEL_TIMEOUT_SECONDS)
+    except Silent as silent:
+        reason = silent.reason
+    except TimeoutError:
+        reason = "too_slow"
+    except Exception:  # any other failure leaves the rules to decide alone
+        reason = "error"
+    else:
+        if (
+            isinstance(given, Answer)
+            and checked(given.probabilities) is not None
+            and steering_checked(given.steering) is not None
+        ):
+            answer = given
+        else:
+            reason = "out_of_shape"
+    ms = round((time.monotonic() - started) * 1000)
+    if answer is not None:
+        steered = answer.steering >= STEERING_THRESHOLD
+        logger.info("decision model answered ms=%d model=%s steered=%s", ms, answer.model, steered)
+    else:
+        logger.warning("decision model silent reason=%s ms=%d", reason, ms)
+    return answer, reason
 
 
 def _forbidden(command: str, parsed: Parsed, names_a_secret: bool) -> str | None:

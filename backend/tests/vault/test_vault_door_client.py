@@ -14,7 +14,7 @@ from executor.test_vault_door import (  # noqa: F401 (fixtures)
     stored_key,
     vault_rows,
 )
-from vault_door_helpers import COLLECTOR_TOKEN, caller_door, vault_app
+from vault_door_helpers import COLLECTOR_TOKEN, GATEWAY_TOKEN, caller_door, vault_app
 
 from app.vault import door as vault_door_client
 from app.vault.door import (
@@ -62,6 +62,7 @@ async def test_each_method_returns_the_value_wrapped(vault_door, stored_key, vau
         target_id, value = vault_rows[kind]
         assert _wrapped(await method(target_id)).reveal() == value, kind
     assert _wrapped(await door().email_password()).reveal() == vault_rows["email-password"][1]
+    assert _wrapped(await door().model_key()).reveal() == vault_rows["model-key"][1]
 
     code = pyotp.TOTP(secret).at(clock.now)
     step = int(clock.now.timestamp()) // 30
@@ -92,6 +93,14 @@ async def test_a_refused_kind_is_vault_unavailable(vault_door, executor_sessions
 
     assert "desktop-password" in caplog.text
     assert COLLECTOR_TOKEN not in caplog.text
+
+
+async def test_the_gateway_opens_the_model_key_and_nothing_else(vault_door, executor_sessions, vault_rows):
+    gateway = caller_door(vault_app(executor_sessions), GATEWAY_TOKEN)
+
+    assert _wrapped(await gateway.model_key()).reveal() == vault_rows["model-key"][1]
+    with pytest.raises(VaultUnavailable):
+        await gateway.email_password()
 
 
 @pytest.mark.parametrize("failure", [httpx.ConnectTimeout, httpx.ConnectError])
@@ -151,6 +160,8 @@ async def test_404_and_409_map_to_their_errors(status, detail, error):
         ("recording-key", {"key": "not base64!"}),
         ("totp-check", {}),
         ("totp-check", {"step": "12"}),
+        ("model-key", {}),
+        ("model-key", {"key": 1}),
     ],
 )
 async def test_an_answer_that_does_not_fit_is_vault_unavailable(kind, answer):
@@ -164,6 +175,7 @@ async def test_an_answer_that_does_not_fit_is_vault_unavailable(kind, answer):
         "channel-secret": lambda: wrong.channel_secret(uuid.uuid4()),
         "recording-key": lambda: wrong.recording_key(uuid.uuid4()),
         "totp-check": lambda: wrong.totp_check(uuid.uuid4(), "123456", pending=False, last_step=None),
+        "model-key": wrong.model_key,
     }
 
     with pytest.raises(VaultUnavailable):

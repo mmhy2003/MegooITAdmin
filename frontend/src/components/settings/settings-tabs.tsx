@@ -9,6 +9,7 @@ const TABS = [
   { href: "/settings/groups", label: "Server groups" },
   { href: "/settings/alert-rules", label: "Alert rules" },
   { href: "/settings/notifications", label: "Notifications" },
+  { href: "/settings/decision-model", label: "Decision model" },
 ];
 
 /** The tabs of Settings: links to its pages, the current one marked. */

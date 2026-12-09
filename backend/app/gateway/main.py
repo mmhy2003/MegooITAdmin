@@ -6,7 +6,6 @@ session before the MCP SDK reads the request; the tool handlers find the caller 
 
 import json
 import logging
-import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -28,20 +27,14 @@ from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.gateway import audit, dispatch, tokens
 from app.gateway.classifier import DecisionModel
+from app.gateway.decision import DecisionModels
 from app.gateway.identity import INVALID_TOKEN, Refused, identify
 from app.gateway.tools import TOOLS
 
 logger = logging.getLogger("app.gateway")
 
-CORE_ALIAS = "gateway-core"
-SANDBOX_ALIAS = "gateway-sandbox"
 MAX_BODY = 256 * 1024
 BEARER = "Bearer "
-
-
-def address_of(alias: str) -> str:
-    """The gateway's own address on a network: its alias there resolved, as the callers resolve it."""
-    return socket.gethostbyname(alias)
 
 
 class TooLarge(Exception):
@@ -163,6 +156,7 @@ def create_app(
     app.state.settings = settings
     app.state.sessions = sessions
     app.state.model = model
+    app.state.decision_models = DecisionModels(sessions)
 
     @app.get("/health")
     async def health(request: Request) -> dict[str, str]:

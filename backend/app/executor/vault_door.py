@@ -1,6 +1,7 @@
-"""The executor's vault door: openings for the backend, the collector and the logs worker, each behind its own token,
-and a health route. A second app of the executor's process, on the vault network. It serves no documentation, every
-answer carries Cache-Control: no-store, and its logs name the caller, the kind and the outcome, never a value."""
+"""The executor's vault door: openings for the backend, the collector, the logs worker and the gateway, each behind its
+own token, and a health route. A second app of the executor's process, on the vault network. It serves no
+documentation, every answer carries Cache-Control: no-store, and its logs name the caller, the kind and the outcome,
+never a value."""
 
 import base64
 import logging
@@ -74,6 +75,12 @@ class RecordingKeyOpened(BaseModel):
     key: str  # base64
 
 
+class KeyOpened(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str
+
+
 class TotpChecked(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -141,6 +148,10 @@ def create_vault_app(
     ) -> RecordingKeyOpened:
         key = await _open(request, caller, "recording-key", body.session_id)
         return RecordingKeyOpened(key=base64.b64encode(key).decode())
+
+    @app.post("/internal/openings/model-key")
+    async def model_key(request: Request, caller: str = Depends(caller_of)) -> KeyOpened:
+        return KeyOpened(key=(await _open(request, caller, "model-key")).decode())
 
     @app.post("/internal/openings/totp-check")
     async def totp_check(body: TotpCheckAsked, request: Request, caller: str = Depends(caller_of)) -> TotpChecked:
