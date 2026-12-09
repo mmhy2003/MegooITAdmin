@@ -28,6 +28,7 @@ from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.gateway import audit, dispatch, tokens
 from app.gateway.classifier import DecisionModel
+from app.gateway.decision import DecisionModels
 from app.gateway.identity import INVALID_TOKEN, Refused, identify
 from app.gateway.tools import TOOLS
 
@@ -163,6 +164,7 @@ def create_app(
     app.state.settings = settings
     app.state.sessions = sessions
     app.state.model = model
+    app.state.decision_models = DecisionModels(sessions)
 
     @app.get("/health")
     async def health(request: Request) -> dict[str, str]:
