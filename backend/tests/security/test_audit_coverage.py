@@ -112,6 +112,17 @@ def test_the_secret_routes_declare_their_events():
     assert declared[("DELETE", "/api/secrets/{secret_id}")] == {"secret.deleted"}
 
 
+def test_the_decision_model_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("GET", "/api/decision-model")] == set()
+    assert declared[("PUT", "/api/decision-model")] == {"decision_model.changed"}
+    assert declared[("POST", "/api/decision-model/test")] == {"decision_model.tested"}
+
+
 def test_the_protected_process_routes_declare_their_events():
     declared = {
         (method, route.path): declared_actions(route)
