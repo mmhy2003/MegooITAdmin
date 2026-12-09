@@ -984,5 +984,40 @@ def test_0026_goes_down_and_up_again():
     assert _gateway_reads() == [(True, True)]
 
 
+def _decision_model() -> list:
+    return _fetch(
+        "SELECT to_regclass('decision_model') IS NOT NULL, pg_get_constraintdef(oid) LIKE '%model-key%'"
+        " FROM pg_constraint WHERE conname = 'vault_openings_kind_check'"
+    )
+
+
+def test_0027_goes_down_and_up_again_and_takes_its_openings_with_it():
+    _execute("INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'model-key', 'gateway')")
+    command.downgrade(_config(), "0026")
+    try:
+        assert _decision_model() == [(False, False)]
+        assert _fetch("SELECT count(*) FROM vault_openings WHERE kind = 'model-key' OR caller = 'gateway'") == [(0,)]
+    finally:
+        upgrade_to_head()
+    assert _decision_model() == [(True, True)]
+    assert _fetch("SELECT id, enabled, model, api_base, api_key FROM decision_model") == [(1, False, None, None, None)]
+
+
+def test_the_decision_model_cannot_be_on_without_a_model():
+    with pytest.raises(IntegrityError, match="decision_model_ready_check"):
+        _execute("UPDATE decision_model SET enabled = true, model = NULL")
+    with pytest.raises(IntegrityError, match="decision_model_model_check"):
+        _execute("UPDATE decision_model SET model = ''")
+
+
+def test_the_gateway_opening_the_model_key_is_recorded():
+    probe = "'00000000-0000-0000-0000-000000000027'"
+    _execute(f"INSERT INTO vault_openings (id, kind, caller) VALUES ({probe}, 'model-key', 'gateway')")
+    try:
+        assert _fetch(f"SELECT kind, caller FROM vault_openings WHERE id = {probe}") == [("model-key", "gateway")]
+    finally:
+        _execute(f"DELETE FROM vault_openings WHERE id = {probe}")
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

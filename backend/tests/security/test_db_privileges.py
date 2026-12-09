@@ -43,6 +43,8 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "alert_events": frozenset({"SELECT"}),
     "notification_channels": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
     "notification_email": frozenset({"SELECT", "UPDATE"}),
+    # The Owner sets up the decision model, and changes it in place; the migration inserts its one row.
+    "decision_model": frozenset({"SELECT", "UPDATE"}),
     "notification_deliveries": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
     # The Owner and a group's Admins add and remove patterns; a pattern is never changed in place.
     "log_file_allowlist": frozenset({"SELECT", "INSERT", "DELETE"}),
@@ -186,6 +188,7 @@ EXECUTOR_COLUMN_GRANTS = (
     | {("server_desktop_accounts", column, "SELECT") for column in ("id", "password")}
     | {("notification_channels", column, "SELECT") for column in ("id", "secret")}
     | {("notification_email", column, "SELECT") for column in ("id", "password")}
+    | {("decision_model", column, "SELECT") for column in ("id", "api_key")}
     | {("remote_sessions", column, "SELECT") for column in ("id", "recording_key")}
     | {("users", column, "SELECT") for column in ("id", "totp_secret", "totp_pending_secret")}
     | {("executions", column, "UPDATE") for column in RESULT_COLUMNS}
@@ -222,10 +225,13 @@ GATEWAY_GRANTS: dict[str, frozenset[str]] = {
     "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
 }
 # A tool call's outcome is set in place, never its tool, arguments or risk class. Of a person, the gateway reads their
-# name, role and whether they are disabled, never a hash or an authenticator's secret.
-GATEWAY_COLUMN_GRANTS = {("tool_calls", column, "UPDATE") for column in ("state", "detail", "finished_at")} | {
-    ("users", column, "SELECT") for column in ("id", "name", "platform_role", "disabled_at")
-}
+# name, role and whether they are disabled, never a hash or an authenticator's secret. Of the decision model, it reads
+# the settings and never the sealed key, which it opens through the vault door.
+GATEWAY_COLUMN_GRANTS = (
+    {("tool_calls", column, "UPDATE") for column in ("state", "detail", "finished_at")}
+    | {("users", column, "SELECT") for column in ("id", "name", "platform_role", "disabled_at")}
+    | {("decision_model", column, "SELECT") for column in ("id", "enabled", "model", "api_base", "updated_at")}
+)
 ROLE_OID = "(SELECT oid FROM pg_roles WHERE rolname = :role)"
 TABLE_GRANTS_SQL = (
     "SELECT c.relname, a.privilege_type FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
@@ -516,3 +522,17 @@ async def test_the_collector_cannot_read_the_channel_tables(table: str):
             await session.execute(text(f"SELECT 1 FROM {table}"))
         await session.rollback()
     assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+async def test_the_gateway_reads_the_decision_models_settings_and_not_its_key():
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {GATEWAY_ROLE}"))
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(text("SELECT api_key FROM decision_model"))
+        await session.rollback()
+    assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {GATEWAY_ROLE}"))
+        assert (await session.execute(text("SELECT enabled, model FROM decision_model"))).all() == [(False, None)]
+        await session.rollback()

@@ -7,6 +7,7 @@ import app.approvals.models  # noqa: F401
 import app.audit.models  # noqa: F401
 import app.auth.models  # noqa: F401
 import app.checks.models  # noqa: F401
+import app.decision.models  # noqa: F401
 import app.desktop.models  # noqa: F401
 import app.inventory.models  # noqa: F401
 import app.logs.models  # noqa: F401
