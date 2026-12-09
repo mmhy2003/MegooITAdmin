@@ -118,6 +118,7 @@ async def denied(sql: str, params: dict | None = None) -> None:
         "INSERT INTO executions (id, approval_id, server_id, server_name, command)"
         " VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'probe', 'true')",
         "UPDATE servers SET name = name",
+        "SELECT api_key FROM decision_model",
     ],
     ids=[
         "secret_values",
@@ -128,6 +129,7 @@ async def denied(sql: str, params: dict | None = None) -> None:
         "email",
         "insert-execution",
         "update-servers",
+        "model-key",
     ],
 )
 async def test_the_gateway_role_is_refused(database_at_head, sql):
