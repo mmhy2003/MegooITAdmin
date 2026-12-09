@@ -197,3 +197,31 @@ def test_release_stops_a_runner_that_ignores_its_input(runner, folder):
         assert held.process.returncode is not None
     finally:
         held.process.kill()
+
+
+ONE = "tests/test_worker_sets.py::test_each_worker_gets_its_set"
+
+
+def run_pytest(workers: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    command = [sys.executable, "-m", "pytest", "-n", workers, "-p", "no:cacheprovider", ONE]
+    return subprocess.run(command, cwd=TESTS.parent, env=env, capture_output=True, text=True, timeout=120)
+
+
+def test_more_workers_than_sets_stops_before_any_worker():
+    # It stops in the controller, before any worker or extra set starts, so it is safe inside a parallel run.
+    result = run_pytest("9", dict(os.environ))
+    output = result.stdout + result.stderr
+    assert result.returncode == 2, output
+    assert "-n 9 asks for more than 8 workers" in output
+    assert "megoocolab.toml" in output
+    assert "created:" not in output
+    assert "gw0" not in output
+
+
+def test_a_parallel_run_without_the_test_set_stops_with_todays_message():
+    env = {name: value for name, value in os.environ.items() if name != "TEST_DATABASE_URL"}
+    result = run_pytest("2", env)
+    output = result.stdout + result.stderr
+    assert result.returncode == 2, output
+    assert "TEST_DATABASE_URL is not set" in output
+    assert "created:" not in output
