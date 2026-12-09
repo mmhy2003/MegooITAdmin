@@ -2,6 +2,7 @@
 
 import { BrainCircuit, FlaskConical, Pencil, TriangleAlertIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { DecisionModelDialog } from "@/components/settings/decision-model-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -51,8 +52,7 @@ function StateBadge({ badge }: { badge: DecisionModelBadge }) {
 export function DecisionModelPage() {
   const [settings, setSettings] = useState<DecisionModelSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Set up and Edit open the dialog, which is added with it.
-  const [, setEditing] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -81,6 +81,12 @@ export function DecisionModelPage() {
       setTestResult({ ok: false, text: messageFor(e instanceof ApiError ? e.detail : "error") });
     }
     setTesting(false);
+  }
+
+  function saved() {
+    setEditing(false);
+    setTestResult(null);
+    void reload();
   }
 
   const badge = settings && badgeOf(settings);
@@ -150,6 +156,7 @@ export function DecisionModelPage() {
           )}
         </CardContent>
       </Card>
+      <DecisionModelDialog settings={settings} open={editing} onOpenChange={setEditing} onSaved={saved} />
     </div>
   );
 }
