@@ -54,10 +54,24 @@ def test_health_needs_both_doors(monkeypatch: pytest.MonkeyPatch, down):
         assert sorted(asked) == ["http://10.0.1.2:8100/internal/health", "http://10.0.2.3:8101/internal/health"]
 
 
-def test_main_exits_1_on_a_bad_vault_token(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
-    short = "s" * 31
+@pytest.mark.parametrize(
+    ("bad", "message"),
+    [
+        ({"vault_token_logs": "s" * 31}, "VAULT_TOKEN_LOGS must be set, at least 32 characters"),
+        ({"vault_token_gateway": None}, "VAULT_TOKEN_GATEWAY must be set, at least 32 characters"),
+        ({"vault_token_gateway": "s" * 31}, "VAULT_TOKEN_GATEWAY must be set, at least 32 characters"),
+        (
+            {"vault_token_gateway": "collector-" + "t" * 32},
+            "VAULT_TOKEN_COLLECTOR and VAULT_TOKEN_GATEWAY must be different",
+        ),
+    ],
+    ids=["short-logs", "no-gateway", "short-gateway", "gateway-equal-to-collector"],
+)
+def test_main_exits_1_on_a_bad_vault_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bad: dict[str, str | None], message: str
+):
     tokens = {f"vault_token_{caller}": f"{caller}-" + "t" * 32 for caller in CALLERS}
-    settings = get_settings().model_copy(update={**tokens, "vault_token_logs": short})
+    settings = get_settings().model_copy(update={**tokens, **bad})
     monkeypatch.setattr(process, "get_settings", lambda: settings)
     started = []
 
@@ -70,8 +84,10 @@ def test_main_exits_1_on_a_bad_vault_token(monkeypatch: pytest.MonkeyPatch, caps
     assert stopped.value.code == 1
     assert started == []
     err = capsys.readouterr().err
-    assert "VAULT_TOKEN_LOGS must be set, at least 32 characters" in err
-    assert short not in err
+    assert message in err
+    for value in bad.values():
+        if value:
+            assert value not in err
 
 
 class _FakeServer:

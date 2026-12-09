@@ -133,7 +133,13 @@ def test_the_log_stream_settings_have_their_defaults(monkeypatch):
     assert settings.logs_heartbeat_file == "/tmp/megooitadmin-logs.heartbeat"
 
 
-VAULT_TOKENS = ("VAULT_TOKEN_BACKEND", "VAULT_TOKEN_COLLECTOR", "VAULT_TOKEN_LOGS", "VAULT_TOKEN")
+VAULT_TOKENS = (
+    "VAULT_TOKEN_BACKEND",
+    "VAULT_TOKEN_COLLECTOR",
+    "VAULT_TOKEN_LOGS",
+    "VAULT_TOKEN_GATEWAY",
+    "VAULT_TOKEN",
+)
 
 
 def test_the_vault_settings_have_their_defaults(monkeypatch):
@@ -156,6 +162,7 @@ def test_the_vault_settings_have_their_defaults(monkeypatch):
     assert settings.vault_token_backend is None
     assert settings.vault_token_collector is None
     assert settings.vault_token_logs is None
+    assert settings.vault_token_gateway is None
     assert settings.vault_token is None
 
 

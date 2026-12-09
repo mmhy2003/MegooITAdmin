@@ -1,4 +1,4 @@
-"""The vault door's tokens: one per caller, each at least 32 characters and all three different. A bad one stops the
+"""The vault door's tokens: one per caller, each at least 32 characters and all four different. A bad one stops the
 executor's start with a message that names the variable, never a value."""
 
 import pytest
@@ -16,8 +16,8 @@ def _settings(**tokens: str | None) -> Settings:
     return Settings(database_url=URL, **values)
 
 
-def test_three_good_tokens_pass():
-    assert CALLERS == ("backend", "collector", "logs")
+def test_four_good_tokens_pass():
+    assert CALLERS == ("backend", "collector", "logs", "gateway")
     check_vault_tokens(_settings())
 
 
@@ -29,16 +29,19 @@ def test_a_missing_token_stops_the_start(caller, token):
         check_vault_tokens(_settings(**{caller: token}))
 
 
-def test_a_short_token_stops_the_start():
+@pytest.mark.parametrize("caller", ["collector", "gateway"])
+def test_a_short_token_stops_the_start(caller):
     short = "s" * 31
-    with pytest.raises(RuntimeError, match="^VAULT_TOKEN_COLLECTOR must be set, at least 32 characters$") as caught:
-        check_vault_tokens(_settings(collector=short))
+    name = f"VAULT_TOKEN_{caller.upper()}"
+    with pytest.raises(RuntimeError, match=f"^{name} must be set, at least 32 characters$") as caught:
+        check_vault_tokens(_settings(**{caller: short}))
     assert short not in str(caught.value)
 
 
-def test_two_equal_tokens_stop_the_start():
+@pytest.mark.parametrize(("first", "second"), [("backend", "logs"), ("backend", "gateway"), ("logs", "gateway")])
+def test_two_equal_tokens_stop_the_start(first, second):
     same = "same-" + "x" * 32
     with pytest.raises(RuntimeError) as caught:
-        check_vault_tokens(_settings(backend=same, logs=same))
-    assert str(caught.value) == "VAULT_TOKEN_BACKEND and VAULT_TOKEN_LOGS must be different"
+        check_vault_tokens(_settings(**{first: same, second: same}))
+    assert str(caught.value) == f"VAULT_TOKEN_{first.upper()} and VAULT_TOKEN_{second.upper()} must be different"
     assert same not in str(caught.value)

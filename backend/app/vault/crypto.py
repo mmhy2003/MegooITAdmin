@@ -32,7 +32,15 @@ _UNDECRYPTABLE = "the value cannot be decrypted"
 # A sealed blob: one vault-held value in one column, bound to its purpose and its row.
 BLOB_MARKER = b"MGVAULT\x01"
 PURPOSES = frozenset(
-    {"ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key", "totp-secret"}
+    {
+        "ssh-key",
+        "desktop-password",
+        "channel-secret",
+        "email-password",
+        "recording-key",
+        "totp-secret",
+        "model-key",
+    }
 )
 _BLOB_INFO = b"megooitadmin vault "
 _KEY_ID_SIZE = 16

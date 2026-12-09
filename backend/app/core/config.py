@@ -38,10 +38,12 @@ class Settings(BaseSettings):
     vault_token_backend: str | None = Field(default=None, repr=False)
     vault_token_collector: str | None = Field(default=None, repr=False)
     vault_token_logs: str | None = Field(default=None, repr=False)
+    vault_token_gateway: str | None = Field(default=None, repr=False)
     # The vault door's port and name on the vault network.
     vault_door_port: int = Field(default=8101, ge=1, le=65535)
     vault_door_host: str = "vault-door"
-    # A caller only (the backend, the collector, the logs worker): its own vault door token, and where the door is.
+    # A caller only (the backend, the collector, the logs worker, the gateway): its own vault door token, and where the
+    # door is.
     vault_token: str | None = Field(default=None, repr=False)
     vault_door_url: str = "http://vault-door:8101"
     # The backend's one-time re-seal of the old AUTH_SECRET_KEY blobs. The tests turn it off and call it themselves.
