@@ -1,7 +1,9 @@
 """The decisions people take on proposals. A proposal is decided as a whole: every live row of its tool call at once.
 Times are the database's, as the executor's trigger and the gateway read them."""
 
-from datetime import timedelta
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -13,10 +15,12 @@ from app.access.deps import FORBIDDEN, deny
 from app.access.permissions import Access
 from app.agents.models import AgentSession, ToolCall
 from app.approvals import actions, second_factor, views
-from app.approvals.models import APPROVAL_RISK_CLASSES, Approval
-from app.audit import Event, RiskClass, Target, record, source_of
+from app.approvals.models import APPROVAL_FLAGS, APPROVAL_RISK_CLASSES, Approval
+from app.audit import Event, Result, RiskClass, Target, changes, record, source_of
 from app.auth.models import User
 from app.auth.service import Refusal, actor_of
+from app.gateway.classifier import classify
+from app.gateway.classifier.paths import mentions_secret_path
 from app.inventory.models import Server, ServerGroup
 
 # An undecided proposal's time, and an approved row's time to start before its run's timeouts are added.
@@ -24,6 +28,7 @@ DECISION_TIME = timedelta(minutes=15)
 DEFAULT_TIMEOUT_SECONDS = 60
 CODE_RULES = ("one_with_code", "two_approvers_with_codes")
 TWO_APPROVER_RULES = ("two_approvers", "two_approvers_with_codes")
+(SECRET_PATH,) = APPROVAL_FLAGS
 
 
 def run_grace(tool_call: ToolCall) -> timedelta:
@@ -36,13 +41,27 @@ def run_grace(tool_call: ToolCall) -> timedelta:
     return timedelta(seconds=timeout * (max(steps, 1) * max(servers, 1) - 1))
 
 
-async def approve(
-    db: AsyncSession, request: Request, user: User, access: Access, tool_call_id: UUID, code: str | None
-) -> Refusal | None:
-    """One approval of the whole proposal by the person. It approves every row when one approver is enough, or when it
-    is the second of two; the first of two is written on every row, which stays pending with 15 new minutes. A
-    destructive row asks the group's rule for the whole proposal. Refused with HTTPException, or with a Refusal (a
-    code that was wrong or not checked) whose event the caller commits."""
+@dataclass
+class _Proposal:
+    """A proposal's tool call, its live rows (locked), the person whose agent session made it, and its servers' group:
+    None when every server was removed."""
+
+    call: ToolCall
+    session_user_id: UUID
+    rows: list[Approval]
+    group: ServerGroup | None
+
+    @property
+    def context(self) -> dict[str, str]:
+        context = {"tool_call_id": str(self.call.id), "agent_session_id": str(self.call.session_id)}
+        if self.group is not None:
+            context["server_group_id"] = str(self.group.id)
+        return context
+
+
+async def _locked(db: AsyncSession, access: Access, tool_call_id: UUID) -> _Proposal:
+    """The proposal with its live rows locked FOR UPDATE. Who may read it, or sees its group, learns that it exists;
+    anyone else gets 404, as for one that does not."""
     found = (
         await db.execute(
             select(ToolCall, AgentSession.user_id, views.readable(access))
@@ -60,23 +79,44 @@ async def approve(
         group = await db.scalar(
             select(ServerGroup).join(Server, Server.server_group_id == ServerGroup.id).where(Server.id == server_ids[0])
         )
-    # Who may read it, or sees its group, learns that it exists; anyone else gets 404, as for one that does not.
     if not rows or not (found[2] or (group is not None and access.sees(group.id))):
         raise HTTPException(404, "not_found")
-    call, session_user_id, _ = found
-    if call.state != "pending":
+    return _Proposal(call=found[0], session_user_id=found[1], rows=rows, group=group)
+
+
+async def _decidable(db: AsyncSession, request: Request, user: User, access: Access, proposal: _Proposal) -> datetime:
+    """Refuses a proposal the person may not approve or edit, or that no one can any more; the database's time."""
+    if proposal.call.state != "pending":
         raise HTTPException(409, "withdrawn")
+    group = proposal.group
     if not (access.is_owner or (group is not None and access.manages(group.id))):
         group_id = None if group is None else group.id
         await deny(request, user, required="admin", status=403, detail=FORBIDDEN, group_id=group_id)
-    if group is None or len(server_ids) < len(rows):
+    if group is None or any(row.server_id is None for row in proposal.rows):
         raise HTTPException(409, "server_removed")
     now = await db.scalar(select(func.now()))
-    if any(row.expires_at <= now for row in rows):
+    if any(row.expires_at <= now for row in proposal.rows):
         raise HTTPException(409, "expired")
+    return now
+
+
+def _strictest(rows: Sequence[Approval]) -> RiskClass:
+    return RiskClass(max((row.risk_class for row in rows), key=APPROVAL_RISK_CLASSES.index))
+
+
+async def approve(
+    db: AsyncSession, request: Request, user: User, access: Access, tool_call_id: UUID, code: str | None
+) -> Refusal | None:
+    """One approval of the whole proposal by the person. It approves every row when one approver is enough, or when it
+    is the second of two; the first of two is written on every row, which stays pending with 15 new minutes. A
+    destructive row asks the group's rule for the whole proposal. Refused with HTTPException, or with a Refusal (a
+    code that was wrong or not checked) whose event the caller commits."""
+    proposal = await _locked(db, access, tool_call_id)
+    call, rows, group = proposal.call, proposal.rows, proposal.group
+    now = await _decidable(db, request, user, access, proposal)
     if any(row.state != "pending" for row in rows):
         raise HTTPException(409, "already_decided")
-    own_session = session_user_id == user.id
+    own_session = proposal.session_user_id == user.id
     if own_session and not group.own_session_approvals:
         raise HTTPException(403, "own_session_not_allowed")
 
@@ -86,11 +126,7 @@ async def approve(
     if first_approver == user.id:
         # Before the code, so a refused second approval does not spend one.
         raise HTTPException(409, "second_approver_needed")
-    context = {
-        "tool_call_id": str(call.id),
-        "agent_session_id": str(call.session_id),
-        "server_group_id": str(group.id),
-    }
+    context = proposal.context
     with_code = destructive and group.destructive_approval in CODE_RULES
     if with_code:
         if code is None:
@@ -126,7 +162,128 @@ async def approve(
             context=context,
             source=source_of(request, auth_method="password", mfa=True),
             result_detail={"position": position, "own_session": own_session, "code": with_code},
-            risk_class=RiskClass(max((row.risk_class for row in rows), key=APPROVAL_RISK_CLASSES.index)),
+            risk_class=_strictest(rows),
         ),
     )
     return None
+
+
+async def edit_command(
+    db: AsyncSession, request: Request, user: User, access: Access, tool_call_id: UUID, step: int, command: str
+) -> dict[str, str] | None:
+    """The person changes a run_command step's command before approving. The new command is classed by the rules alone
+    (the API never reaches the decision model) and replaces each server's row of the step with a new row, so it needs
+    its own approval; a first approval is cleared on every row and every row gets 15 new minutes. A forbidden command
+    is refused: its event is recorded and the refusal's detail returned, for the caller to commit and answer 422."""
+    proposal = await _locked(db, access, tool_call_id)
+    now = await _decidable(db, request, user, access, proposal)
+    if proposal.call.tool != "run_command":
+        raise HTTPException(409, "not_editable")
+    replaced = [row for row in proposal.rows if row.step == step]
+    if not replaced:
+        raise HTTPException(404, "not_found")
+    if any(row.state != "pending" for row in replaced):
+        raise HTTPException(409, "already_decided")
+    classification = await classify(command, replaced[0].secret_names, None)
+    change = changes({"command": replaced[0].command}, {"command": command})
+    if classification.risk_class == RiskClass.FORBIDDEN:
+        refusal = {"reason": "forbidden", "rule": classification.rule}
+        await record(db, _edited(request, user, proposal, change, {"step": step, **refusal}, RiskClass.FORBIDDEN))
+        return refusal
+
+    expires_at = now + DECISION_TIME
+    flags = [SECRET_PATH] if mentions_secret_path(command) else []
+    for row in proposal.rows:
+        if row.step == step:
+            row.state, row.decided_at = "replaced", now
+            continue
+        if row.state == "pending":
+            row.approver_id = row.approved_at = None
+        row.expires_at = expires_at
+    await db.flush()
+    added = [
+        Approval(
+            tool_call_id=row.tool_call_id,
+            step=step,
+            server_id=row.server_id,
+            server_name=row.server_name,
+            command=command,
+            secret_names=list(row.secret_names),
+            risk_class=classification.risk_class.value,
+            kind="command",
+            # The rules alone: no model was asked, so there is nothing of it to keep.
+            classification={
+                "rule": classification.rule,
+                "model_asked": False,
+                "model": None,
+                "steered": False,
+                "silent": None,
+                "probabilities": None,
+            },
+            flags=flags,
+            # The database fills it in.
+            request_hash=b"",
+            replaces_id=row.id,
+            edited_by_id=user.id,
+            expires_at=expires_at,
+        )
+        for row in replaced
+    ]
+    db.add_all(added)
+    await db.flush()
+    live = [row for row in proposal.rows if row.step != step] + added
+    detail = {"step": step, "risk_class": classification.risk_class.value, "rule": classification.rule}
+    # record() last: it holds the audit chain lock until the commit.
+    await record(db, _edited(request, user, proposal, change, detail, _strictest(live)))
+    return None
+
+
+def _edited(
+    request: Request, user: User, proposal: _Proposal, change: Any, detail: dict[str, Any], risk_class: RiskClass
+) -> Event:
+    return Event(
+        action=actions.APPROVAL_EDITED,
+        actor=actor_of(user),
+        result=Result.SUCCESS if risk_class != RiskClass.FORBIDDEN else Result.FAILURE,
+        target=Target(type="proposal", id=str(proposal.call.id)),
+        context=proposal.context,
+        source=source_of(request, auth_method="password", mfa=True),
+        change=change,
+        result_detail=detail,
+        risk_class=risk_class,
+    )
+
+
+async def reject(
+    db: AsyncSession, request: Request, user: User, access: Access, tool_call_id: UUID, reason: str
+) -> None:
+    """The person rejects the whole proposal with a reason, which reaches the agent. The Owner, the group's Admins and
+    the person whose agent session made it may reject."""
+    proposal = await _locked(db, access, tool_call_id)
+    if proposal.call.state != "pending":
+        raise HTTPException(409, "withdrawn")
+    group = proposal.group
+    own_session = proposal.session_user_id == user.id
+    if not (access.is_owner or own_session or (group is not None and access.manages(group.id))):
+        group_id = None if group is None else group.id
+        await deny(request, user, required="admin", status=403, detail=FORBIDDEN, group_id=group_id)
+    pending = [row for row in proposal.rows if row.state == "pending"]
+    if not pending:
+        raise HTTPException(409, "already_decided")
+    now = await db.scalar(select(func.now()))
+    for row in pending:
+        row.state, row.rejected_by_id, row.reason, row.decided_at = "rejected", user.id, reason, now
+    await db.flush()
+    # record() last: it holds the audit chain lock until the commit.
+    await record(
+        db,
+        Event(
+            action=actions.APPROVAL_REJECTED,
+            actor=actor_of(user),
+            target=Target(type="proposal", id=str(proposal.call.id)),
+            context=proposal.context,
+            source=source_of(request, auth_method="password", mfa=True),
+            reason=reason,
+            risk_class=_strictest(proposal.rows),
+        ),
+    )

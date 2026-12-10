@@ -38,6 +38,12 @@ ANY_SIGNED_IN: dict[str, str] = {
     "GET /api/proposals": "the list and the read filter themselves by the person's access",
     "GET /api/proposals/{proposal_id}": "the list and the read filter themselves by the person's access",
     "POST /api/proposals/{proposal_id}/approve": "the service checks that the person manages the proposal's group",
+    "POST /api/proposals/{proposal_id}/steps/{step}/command": (
+        "the service checks that the person manages the proposal's group"
+    ),
+    "POST /api/proposals/{proposal_id}/reject": (
+        "the service checks that the person manages the proposal's group or that their own agent session made it"
+    ),
 }
 
 

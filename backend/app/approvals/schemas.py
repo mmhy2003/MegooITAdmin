@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class ApprovalPolicy(BaseModel):
@@ -23,6 +23,29 @@ class ApproveIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     code: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class EditCommandIn(BaseModel):
+    """A step's new command, exactly as it will run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1, max_length=16384)
+
+    @field_validator("command")
+    @classmethod
+    def _no_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("a command holds no NUL character")
+        return value
+
+
+class RejectIn(BaseModel):
+    """Why the person rejects a proposal; the agent is told."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    reason: str = Field(min_length=1, max_length=500)
 
 
 ProposalState = Literal["waiting", "approved", "run", "rejected", "expired", "withdrawn"]

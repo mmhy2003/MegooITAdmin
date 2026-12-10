@@ -1,5 +1,6 @@
-"""The routes of approvals: people read the proposals they may decide or that their own agent made, and the Owner and
-the group's Admins approve them; who sees a group reads its approval policy, and the Owner sets it."""
+"""The routes of approvals: people read the proposals they may decide or that their own agent made, the Owner and the
+group's Admins approve them or edit a step's command, and they or the session's own person reject them; who sees a
+group reads its approval policy, and the Owner sets it."""
 
 from datetime import datetime
 from typing import Annotated
@@ -12,7 +13,15 @@ from sqlalchemy import select
 from app.access.deps import CurrentAccess, require_group_visible, require_owner
 from app.approvals import actions, service, views
 from app.approvals.policy import apply, policy_of
-from app.approvals.schemas import ApprovalPolicy, ApproveIn, ProposalOut, ProposalPage, ProposalState
+from app.approvals.schemas import (
+    ApprovalPolicy,
+    ApproveIn,
+    EditCommandIn,
+    ProposalOut,
+    ProposalPage,
+    ProposalState,
+    RejectIn,
+)
 from app.audit import Target, audited, changes, record
 from app.auth import actions as auth_actions
 from app.auth.deps import CurrentUser
@@ -62,6 +71,49 @@ async def approve_proposal(
     refusal = await service.approve(db, request, user, access, proposal_id, body.code)
     if refusal is not None:
         return refused(refusal)
+    proposal = await views.read_proposal(db, access, proposal_id)
+    assert proposal is not None  # the service found it readable
+    return proposal
+
+
+@router.post(
+    "/proposals/{proposal_id}/steps/{step}/command",
+    response_model=ProposalOut,
+    dependencies=[audited(actions.APPROVAL_EDITED)],
+)
+async def edit_command(
+    proposal_id: UUID,
+    step: int,
+    body: EditCommandIn,
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    access: CurrentAccess,
+) -> ProposalOut | JSONResponse:
+    """The Owner or an Admin of the proposal's group changes a run_command step's command before approving. 409 when
+    it can no longer be edited (withdrawn, server_removed, expired, already_decided) or is not a command the agent
+    wrote (not_editable); 404 for an unknown step; 422 {"reason": "forbidden", "rule"} for a forbidden command, which
+    is recorded."""
+    refusal = await service.edit_command(db, request, user, access, proposal_id, step, body.command)
+    if refusal is not None:
+        # Returned, not raised, so the transaction commits with the event of the refusal.
+        return JSONResponse({"detail": refusal}, status_code=422)
+    proposal = await views.read_proposal(db, access, proposal_id)
+    assert proposal is not None  # the service found it readable
+    return proposal
+
+
+@router.post(
+    "/proposals/{proposal_id}/reject",
+    response_model=ProposalOut,
+    dependencies=[audited(actions.APPROVAL_REJECTED)],
+)
+async def reject_proposal(
+    proposal_id: UUID, body: RejectIn, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
+) -> ProposalOut:
+    """The Owner, an Admin of the proposal's group or the person whose agent session made it rejects all of it, with
+    a reason the agent is told. 409 withdrawn, or already_decided when no row waits for a decision."""
+    await service.reject(db, request, user, access, proposal_id, body.reason)
     proposal = await views.read_proposal(db, access, proposal_id)
     assert proposal is not None  # the service found it readable
     return proposal

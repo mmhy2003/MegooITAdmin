@@ -148,6 +148,16 @@ def test_the_proposal_approve_route_declares_its_events():
     }
 
 
+def test_the_proposal_edit_and_reject_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("POST", "/api/proposals/{proposal_id}/steps/{step}/command")] == {"approval.edited"}
+    assert declared[("POST", "/api/proposals/{proposal_id}/reject")] == {"approval.rejected"}
+
+
 def test_the_protected_process_routes_declare_their_events():
     declared = {
         (method, route.path): declared_actions(route)
