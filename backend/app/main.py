@@ -8,6 +8,7 @@ from fastapi import APIRouter, FastAPI
 
 from app.alerts.router import alerts_router, server_alerts_router
 from app.alerts.router import rules_router as alert_rules_router
+from app.approvals.router import router as approvals_router
 from app.auth.router import router as auth_router
 from app.checks.router import router as checks_router
 from app.core.config import Settings, get_settings
@@ -131,6 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(notification_email_router)
     api.include_router(notification_channels_router)
     api.include_router(decision_model_router)
+    api.include_router(approvals_router)
     api.include_router(remote_router)
     api.include_router(files_router)
     api.include_router(drive_router)

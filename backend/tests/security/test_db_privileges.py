@@ -123,7 +123,7 @@ API_COLUMN_GRANTS = (
     }
     | {("secret_values", "secret_id", "SELECT")}
     | {("secret_values", column, "UPDATE") for column in ("vault_key_id", "wrapped_key", "ciphertext")}
-    | {("platform_ssh_keys", column, "SELECT") for column in ("id", "public_key", "origin", "created_at")}
+    | {("platform_ssh_keys", column, "SELECT") for column in ("id", "public_key", "origin", "created_at", "purpose")}
     # A conversation is renamed and ended in place, nothing else of it.
     | {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at")}
     | {("approvals", column, "UPDATE") for column in DECISION_COLUMNS}

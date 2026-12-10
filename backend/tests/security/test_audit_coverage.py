@@ -124,6 +124,17 @@ def test_the_decision_model_routes_declare_their_events():
     assert declared[("POST", "/api/decision-model/test")] == {"decision_model.tested"}
 
 
+def test_the_approval_policy_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    policy = "/api/server-groups/{group_id}/approval-policy"
+    assert declared[("GET", policy)] == set()
+    assert declared[("PUT", policy)] == {"server_group.approval_policy_changed"}
+
+
 def test_the_protected_process_routes_declare_their_events():
     declared = {
         (method, route.path): declared_actions(route)
