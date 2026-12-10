@@ -29,11 +29,13 @@ class Settings(BaseSettings):
     database_executor_url: str | None = None
     # The private half of the vault's master key, on the executor only. Never in the database.
     vault_master_key_file: str = "/var/lib/megooitadmin/vault/master.key"
-    # The executor only. The door's shared token: unset or empty keeps the door shut (app/executor/auth.py checks
-    # its length, so the backend never fails on it).
+    # The executor and the gateway. The door's shared token: unset or empty keeps the door shut (app/executor/auth.py
+    # checks its length, so the backend never fails on it).
     executor_token: str | None = Field(default=None, repr=False)
     # The executor's port on the exec network.
     executor_port: int = Field(default=8100, ge=1, le=65535)
+    # The gateway's. Where it reaches the executor's door: the executor's alias on the exec network.
+    executor_url: str = "http://executor-door:8100"
     # The executor only. The vault door's token for each caller (app/executor/vault_auth.py checks them at start).
     vault_token_backend: str | None = Field(default=None, repr=False)
     vault_token_collector: str | None = Field(default=None, repr=False)
@@ -98,6 +100,8 @@ class Settings(BaseSettings):
     notification_sender: bool = True
     # The backend's task that deletes recordings past their group's retention. The tests turn it off.
     recording_sweeper: bool = True
+    # The backend's task that expires approvals no one decided in time. The tests turn it off.
+    approval_sweeper: bool = True
     # Lets a webhook use http://. On in the dev, e2e and stack stacks only, whose sinks have no TLS.
     webhook_allow_http: bool = False
 

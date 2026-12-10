@@ -266,6 +266,16 @@ def test_the_recording_settings_have_their_defaults(monkeypatch):
     assert settings.recording_sweeper is True
 
 
+def test_executor_url_defaults_to_the_door_alias(monkeypatch):
+    monkeypatch.delenv("EXECUTOR_URL", raising=False)
+    assert Settings(database_url=URL).executor_url == "http://executor-door:8100"
+
+
+def test_approval_sweeper_is_on_by_default(monkeypatch):
+    monkeypatch.delenv("APPROVAL_SWEEPER", raising=False)
+    assert Settings(database_url=URL).approval_sweeper is True
+
+
 def test_the_file_transfer_limit_has_its_default(monkeypatch):
     monkeypatch.delenv("FILE_TRANSFER_MAX_MB", raising=False)
     settings = Settings(database_url=URL)

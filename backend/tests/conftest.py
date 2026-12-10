@@ -99,6 +99,8 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["NOTIFICATION_SENDER"] = "false"
     # The tests that need the recording sweeper call it themselves.
     os.environ["RECORDING_SWEEPER"] = "false"
+    # The tests that need the approval sweeper call it themselves.
+    os.environ["APPROVAL_SWEEPER"] = "false"
     # The tests that need the re-seal call it themselves.
     os.environ["VAULT_RESEAL"] = "false"
     # Each run makes its own platform key in a fresh directory, never the image's path.
