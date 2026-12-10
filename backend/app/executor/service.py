@@ -4,12 +4,14 @@ The checks come first and open nothing. Then the execution is recorded and commi
 basis (an approval or an allowlist entry; the database's trigger lets it in or refuses it), the secret_usage rows
 linked to it, and execution.started. Only then are the values opened, so a value is never opened without a record.
 Then the script, the export lines and the command, goes to a shell's stdin on the server, and the output is redacted,
-then cut. The result is written on the row with execution.finished; a row left unfinished when the executor stopped is
-closed as interrupted at its next start.
+then cut. A file write is parsed before anything is recorded, and done by app.executor.files instead of a script.
+The result is written on the row with execution.finished; a row left unfinished when the executor stopped is closed
+as interrupted at its next start.
 
 No message, repr, exception, event or log line holds a value or anything computed from one: secrets are named."""
 
 import asyncio
+import hashlib
 import logging
 import time
 from dataclasses import dataclass
@@ -22,9 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.approvals.models import Execution
 from app.audit import AuditChainBusy, Event, record
 from app.core.config import Settings
-from app.executor import audit
+from app.executor import audit, files
 from app.executor.audit import Asked
 from app.executor.basis import refusal_of, who_asked
+from app.executor.files import BadFileWrite, FileWrite
 from app.executor.output import margin_for, redact_and_cut
 from app.executor.schemas import ExecutionRequest, ExecutionResult
 from app.executor.script import NotExportable, build_script, quote
@@ -78,6 +81,7 @@ class Prepared:
     margin: int
     cap: int
     timeout: int
+    file_write: FileWrite | None = None  # the parsed text of a file_write
 
 
 class Executor:
@@ -152,6 +156,12 @@ class Executor:
         """Checks the request, records the execution on its basis with the use, then opens the values. ExecutionFailed
         with the status and reason when it stops."""
         timeout, cap = self._bounds(request)
+        file_write = None
+        if request.kind == "file_write":
+            try:
+                file_write = files.parse(request.command)
+            except BadFileWrite:
+                raise ExecutionFailed(422, "bad_file_write") from None
         execution_id = uuid4()
 
         async with self._sessions() as session:
@@ -235,7 +245,7 @@ class Executor:
 
         exports = [(secret.env_var, values[secret.name].reveal()) for secret in secrets]
         margin = margin_for(max((len(value) for _, value in exports), default=0))
-        return Prepared(execution_id, server, asked, names, exports, redactor, margin, cap, timeout)
+        return Prepared(execution_id, server, asked, names, exports, redactor, margin, cap, timeout, file_write)
 
     async def execute(self, request: ExecutionRequest) -> ExecutionResult:
         """Prepares the execution, then runs its script on the server and answers the redacted output, cut to the
@@ -255,8 +265,14 @@ class Executor:
         try:
             async with open_connection(server, actor=audit.EXECUTOR, source=None) as conn:
                 info = await client.shell_of(conn)
-                result = None  # without timeout nothing runs: the server could not end the command
-                if info.has_timeout:
+                # Without timeout nothing runs: the server could not end the command.
+                result = None
+                written = None
+                if info.has_timeout and prepared.file_write is not None:
+                    written = await files.write(
+                        conn, prepared.file_write, prepared.cap, shell=info.shell, timeout=prepared.timeout
+                    )
+                elif info.has_timeout:
                     result = await client.run_stdin_script(
                         conn,
                         info.shell,
@@ -275,9 +291,11 @@ class Executor:
         except Exception:
             await self._end(execution_id, server, asked, "internal_error")
             raise
+        duration_ms = int((time.monotonic() - started) * 1000)
+        if written is not None:
+            return await self._written(request, prepared, written, info.shell, duration_ms)
         if result is None:
             raise await self._end(execution_id, server, asked, "timeout_unavailable")
-        duration_ms = int((time.monotonic() - started) * 1000)
 
         cut = redact_and_cut(result.kept, result.output_bytes, prepared.cap, prepared.margin, prepared.redactor)
         timed_out = result.clock_ran_out or (
@@ -325,6 +343,58 @@ class Executor:
             truncated=cut.truncated,
             timed_out=timed_out,
             shell=info.shell,
+            duration_ms=duration_ms,
+        )
+
+    async def _written(
+        self,
+        request: ExecutionRequest,
+        prepared: Prepared,
+        written: files.FileWriteResult,
+        shell: client.ShellName,
+        duration_ms: int,
+    ) -> ExecutionResult:
+        """A file write's result on the row with execution.finished: exit status 0 and the diff, or its error."""
+        execution_id, server, asked = prepared.execution_id, prepared.server, prepared.asked
+        exit_status = None if written.error else 0
+        if written.error:
+            event = audit.finished_error(execution_id, server, asked, written.error)
+        else:
+            event = audit.finished(
+                execution_id,
+                server,
+                asked,
+                exit_status=exit_status,
+                timed_out=False,
+                shell=shell,
+                duration_ms=duration_ms,
+                output_bytes=written.output_bytes,
+                truncated=written.truncated,
+                output_sha256=hashlib.sha256(written.output.encode()).hexdigest(),
+            )
+        await self._finish(
+            execution_id,
+            event,
+            exit_status=exit_status,
+            timed_out=False,
+            error=written.error,
+            output=written.output,
+            output_bytes=written.output_bytes,
+            truncated=written.truncated,
+            duration_ms=duration_ms,
+            shell=shell,
+        )
+        logger.info("execution %s on %s wrote a file: %s", execution_id, server.name, written.error or "done")
+        return ExecutionResult(
+            execution_id=execution_id,
+            kind=request.kind,
+            error=written.error,
+            exit_status=exit_status,
+            output=written.output,
+            output_bytes=written.output_bytes,
+            truncated=written.truncated,
+            timed_out=False,
+            shell=shell,
             duration_ms=duration_ms,
         )
 
