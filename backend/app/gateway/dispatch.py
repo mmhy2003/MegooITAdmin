@@ -10,6 +10,7 @@ This is the only writer of tool_calls. A call whose record cannot be written get
 without its record. The log holds the agent session, the tool, the outcome and the duration, never a token, an
 argument's value or an answer."""
 
+import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -25,6 +26,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.agents.models import ToolCall
 from app.audit import AuditChainBusy, Event, Result, RiskClass, Source, record
 from app.gateway import audit
+from app.gateway.classifier import DecisionModel
+from app.gateway.executor_door import ExecutorDoor
 from app.gateway.identity import Identity
 from app.inventory.models import Server
 
@@ -68,6 +71,16 @@ class ToolRefused(Exception):
 
 
 @dataclass(frozen=True)
+class CallContext:
+    """What a call that proposes work needs beyond its record: the decision model now, the event the door sets when
+    the caller goes away, and the executor's door."""
+
+    model: DecisionModel | None
+    caller_gone: asyncio.Event
+    door: ExecutorDoor
+
+
+@dataclass(frozen=True)
 class Answer:
     ok: bool
     body: dict[str, Any] = field(default_factory=dict)  # the tool's answer, or {"error": reason}
@@ -96,6 +109,8 @@ async def call(
     arguments: dict[str, Any] | None,
     source: Source,
     tools: Mapping[str, ToolSpec] | None = None,
+    *,
+    context: CallContext | None = None,
 ) -> Answer:
     started = time.monotonic()
     sent = arguments or {}

@@ -2,11 +2,13 @@
 and it serves no documentation.
 
 POST /mcp speaks MCP over Streamable HTTP, stateless, with JSON answers. The door checks the token and the agent
-session before the MCP SDK reads the request; the tool handlers find the caller in the request's state."""
+session before the MCP SDK reads the request; the tool handlers find the caller in the request's state, and the event
+the door sets when the caller goes away. At its start the gateway ends the tool calls a stop left pending."""
 
+import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -28,7 +30,10 @@ from app.core.db import SessionLocal
 from app.gateway import audit, dispatch, tokens
 from app.gateway.classifier import DecisionModel
 from app.gateway.decision import DecisionModels
+from app.gateway.dispatch import CallContext, ToolSpec
+from app.gateway.executor_door import ExecutorDoor
 from app.gateway.identity import INVALID_TOKEN, Refused, identify
+from app.gateway.startup import end_interrupted
 from app.gateway.tools import TOOLS
 
 logger = logging.getLogger("app.gateway")
@@ -61,7 +66,10 @@ async def _read_body(scope: Scope, receive: Receive) -> bytes | None:
 
 
 class McpDoor:
-    """The /mcp endpoint as a raw ASGI app: Starlette keeps an endpoint that is not a function as one."""
+    """The /mcp endpoint as a raw ASGI app: Starlette keeps an endpoint that is not a function as one.
+
+    After the body, the door alone reads the request's messages: a watcher passes each one on to the MCP SDK through a
+    queue and sets the request's caller_gone at the HTTP disconnect, so a call that waits sees its caller leave."""
 
     def __init__(self, key: str, sessions: async_sessionmaker[AsyncSession], manager: StreamableHTTPSessionManager):
         self.key = key
@@ -91,7 +99,19 @@ class McpDoor:
                 logger.warning("access denied reason=%s", refused.reason)
                 await JSONResponse({"error": refused.reason}, 401)(scope, receive, send)
                 return
-        scope.setdefault("state", {})["identity"] = identity
+        caller_gone = asyncio.Event()
+        state = scope.setdefault("state", {})
+        state["identity"] = identity
+        state["caller_gone"] = caller_gone
+        messages: asyncio.Queue[Message] = asyncio.Queue()
+
+        async def watch() -> None:
+            while True:
+                message = await receive()
+                messages.put_nowait(message)
+                if message["type"] == "http.disconnect":
+                    caller_gone.set()
+                    return
 
         replayed = False
 
@@ -100,28 +120,47 @@ class McpDoor:
             if not replayed:
                 replayed = True
                 return {"type": "http.request", "body": body, "more_body": False}
-            return await receive()
+            return await messages.get()
 
-        await self.manager.handle_request(scope, replay, send)
-
-
-async def list_tools(ctx: ServerRequestContext[Any], params: PaginatedRequestParams | None) -> ListToolsResult:
-    return ListToolsResult(
-        tools=[
-            Tool(name=spec.name, description=spec.description, input_schema=spec.arguments.model_json_schema())
-            for spec in TOOLS.values()
-        ]
-    )
+        watcher = asyncio.create_task(watch())
+        try:
+            await self.manager.handle_request(scope, replay, send)
+        finally:
+            watcher.cancel()
 
 
-def call_tool(sessions: async_sessionmaker[AsyncSession]):
+def list_tools(tools: Mapping[str, ToolSpec]):
+    async def handle(ctx: ServerRequestContext[Any], params: PaginatedRequestParams | None) -> ListToolsResult:
+        return ListToolsResult(
+            tools=[
+                Tool(name=spec.name, description=spec.description, input_schema=spec.arguments.model_json_schema())
+                for spec in tools.values()
+            ]
+        )
+
+    return handle
+
+
+def call_tool(sessions: async_sessionmaker[AsyncSession], tools: Mapping[str, ToolSpec]):
     """The tools/call handler: one dispatch per call, as the caller the door found. The answer is one JSON text, an
     MCP tool error when the tool refused."""
 
     async def handle(ctx: ServerRequestContext[Any], params: CallToolRequestParams) -> CallToolResult:
         request = ctx.request
+        state = request.app.state
+        context = CallContext(
+            model=state.model or await state.decision_models.model_now(),
+            caller_gone=request.state.caller_gone,
+            door=state.door,
+        )
         answer = await dispatch.call(
-            sessions, request.state.identity, params.name, params.arguments, source_of(request), TOOLS
+            sessions,
+            request.state.identity,
+            params.name,
+            params.arguments,
+            source_of(request),
+            tools,
+            context=context,
         )
         return CallToolResult(content=[TextContent(type="text", text=json.dumps(answer.body))], is_error=not answer.ok)
 
@@ -133,12 +172,17 @@ def create_app(
     *,
     sessions: async_sessionmaker[AsyncSession] | None = None,
     model: DecisionModel | None = None,
+    door: ExecutorDoor | None = None,
+    tools: Mapping[str, ToolSpec] | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     key = tokens.check_key_setting(settings)
     sessions = sessions or SessionLocal
+    tools = TOOLS if tools is None else tools
 
-    server = Server("megooitadmin-gateway", on_list_tools=list_tools, on_call_tool=call_tool(sessions))
+    server = Server(
+        "megooitadmin-gateway", on_list_tools=list_tools(tools), on_call_tool=call_tool(sessions, tools)
+    )
     manager = StreamableHTTPSessionManager(
         app=server,
         stateless=True,
@@ -149,6 +193,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await end_interrupted(sessions)
         async with manager.run():
             yield
 
@@ -157,6 +202,7 @@ def create_app(
     app.state.sessions = sessions
     app.state.model = model
     app.state.decision_models = DecisionModels(sessions)
+    app.state.door = door or ExecutorDoor(settings.executor_url, settings.executor_token)
 
     @app.get("/health")
     async def health(request: Request) -> dict[str, str]:
