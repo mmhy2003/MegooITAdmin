@@ -214,7 +214,7 @@ async def vault_world(clean_vault, gateway_sessions):
         yield url, inventory
 
 
-async def test_tools_list_names_the_read_tools_and_run_command_each_with_a_schema(vault_world):
+async def test_tools_list_names_the_read_tools_and_the_server_tools_each_with_a_schema(vault_world):
     url, inventory = vault_world
 
     async with mcp_client(url, inventory.owner_token) as session:
@@ -226,6 +226,8 @@ async def test_tools_list_names_the_read_tools_and_run_command_each_with_a_schem
         "query_metrics",
         "list_secrets",
         "run_command",
+        "read_file",
+        "write_file",
     }
     assert all(tool.input_schema["type"] == "object" for tool in listed)
 

@@ -4,7 +4,7 @@ approve it; the call waits for the decision and answers what ran."""
 
 from typing import Annotated, Any
 
-from pydantic import Field, StringConstraints, field_validator, model_validator
+from pydantic import AfterValidator, Field, StringConstraints, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import RiskClass
@@ -27,6 +27,15 @@ Command = Annotated[str, StringConstraints(min_length=1, max_length=MAX_COMMAND)
 Text = Annotated[str, StringConstraints(min_length=1, max_length=2000)]
 
 
+def _within_the_executors_limit(timeout: int) -> int:
+    if timeout > get_settings().executor_max_timeout_seconds:
+        raise ValueError("the timeout is past the executor's limit")
+    return timeout
+
+
+TimeoutSeconds = Annotated[int, Field(ge=1), AfterValidator(_within_the_executors_limit)]
+
+
 class RunCommandArgs(Args):
     servers: Annotated[list[ServerRef], Field(min_length=1, max_length=MAX_SERVERS)]
     command: Command | None = None
@@ -37,7 +46,7 @@ class RunCommandArgs(Args):
     reason: Text
     expected_effect: Text
     undo: Text
-    timeout_seconds: int = Field(default=DEFAULT_TIMEOUT_SECONDS, ge=1)
+    timeout_seconds: TimeoutSeconds = DEFAULT_TIMEOUT_SECONDS
     output_limit_kb: int = Field(default=DEFAULT_OUTPUT_LIMIT_KB, ge=1, le=MAX_OUTPUT_LIMIT_KB)
 
     @field_validator("servers")
@@ -53,13 +62,6 @@ class RunCommandArgs(Args):
         if len({name.lower() for name in secrets}) != len(secrets):
             raise ValueError("a secret is named twice, without regard to case")
         return secrets
-
-    @field_validator("timeout_seconds")
-    @classmethod
-    def _within_the_executors_limit(cls, timeout: int) -> int:
-        if timeout > get_settings().executor_max_timeout_seconds:
-            raise ValueError("the timeout is past the executor's limit")
-        return timeout
 
     @model_validator(mode="after")
     def _one_command_or_steps(self) -> "RunCommandArgs":

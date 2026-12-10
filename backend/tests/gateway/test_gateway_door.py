@@ -139,7 +139,9 @@ async def test_a_good_token_initializes_and_lists_the_tools(gateway):
         "list_secrets",
         "list_servers",
         "query_metrics",
+        "read_file",
         "run_command",
+        "write_file",
     ]
     assert await events("gateway.access_denied") == []
 
