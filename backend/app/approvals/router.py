@@ -1,19 +1,22 @@
-"""The routes of approvals: people read the proposals they may decide or that their own agent made; who sees a group
-reads its approval policy, and the Owner sets it."""
+"""The routes of approvals: people read the proposals they may decide or that their own agent made, and the Owner and
+the group's Admins approve them; who sees a group reads its approval policy, and the Owner sets it."""
 
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from app.access.deps import CurrentAccess, require_group_visible, require_owner
-from app.approvals import actions, views
+from app.approvals import actions, service, views
 from app.approvals.policy import apply, policy_of
-from app.approvals.schemas import ApprovalPolicy, ProposalOut, ProposalPage, ProposalState
+from app.approvals.schemas import ApprovalPolicy, ApproveIn, ProposalOut, ProposalPage, ProposalState
 from app.audit import Target, audited, changes, record
+from app.auth import actions as auth_actions
 from app.auth.deps import CurrentUser
+from app.auth.router import refused
 from app.auth.service import actor_of, auth_event
 from app.core.db import DbSession
 from app.inventory.models import ServerGroup
@@ -41,6 +44,26 @@ async def read_proposal(proposal_id: UUID, db: DbSession, access: CurrentAccess)
     proposal = await views.read_proposal(db, access, proposal_id)
     if proposal is None:
         raise HTTPException(404, "not_found")
+    return proposal
+
+
+@router.post(
+    "/proposals/{proposal_id}/approve",
+    response_model=ProposalOut,
+    dependencies=[audited(actions.APPROVAL_GRANTED, auth_actions.MFA_USED, auth_actions.MFA_FAILED)],
+)
+async def approve_proposal(
+    proposal_id: UUID, body: ApproveIn, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
+) -> ProposalOut | JSONResponse:
+    """The Owner or an Admin of the proposal's group approves all of it. 409 when it can no longer be approved
+    (withdrawn, server_removed, expired, already_decided) or needs another person (second_approver_needed); 403
+    own_session_not_allowed when the group does not count the person's own session; 422 code_required. A wrong code
+    counts towards the account's lock: 401 wrong_code or locked; 503 vault_unavailable, not counted."""
+    refusal = await service.approve(db, request, user, access, proposal_id, body.code)
+    if refusal is not None:
+        return refused(refusal)
+    proposal = await views.read_proposal(db, access, proposal_id)
+    assert proposal is not None  # the service found it readable
     return proposal
 
 

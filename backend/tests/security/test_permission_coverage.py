@@ -37,6 +37,7 @@ ANY_SIGNED_IN: dict[str, str] = {
     "GET /api/secrets": "the list filters itself to the secrets the person manages",
     "GET /api/proposals": "the list and the read filter themselves by the person's access",
     "GET /api/proposals/{proposal_id}": "the list and the read filter themselves by the person's access",
+    "POST /api/proposals/{proposal_id}/approve": "the service checks that the person manages the proposal's group",
 }
 
 

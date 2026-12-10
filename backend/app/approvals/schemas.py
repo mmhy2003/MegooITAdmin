@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ApprovalPolicy(BaseModel):
@@ -15,6 +15,14 @@ class ApprovalPolicy(BaseModel):
 
     destructive_approval: Literal["one_with_code", "two_approvers", "two_approvers_with_codes"]
     own_session_approvals: bool
+
+
+class ApproveIn(BaseModel):
+    """An approval of a whole proposal, with a current authenticator code when the group's rule asks for one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 ProposalState = Literal["waiting", "approved", "run", "rejected", "expired", "withdrawn"]

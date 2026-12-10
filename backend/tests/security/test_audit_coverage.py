@@ -135,6 +135,19 @@ def test_the_approval_policy_routes_declare_their_events():
     assert declared[("PUT", policy)] == {"server_group.approval_policy_changed"}
 
 
+def test_the_proposal_approve_route_declares_its_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("POST", "/api/proposals/{proposal_id}/approve")] == {
+        "approval.granted",
+        "auth.mfa_used",
+        "auth.mfa_failed",
+    }
+
+
 def test_the_protected_process_routes_declare_their_events():
     declared = {
         (method, route.path): declared_actions(route)
