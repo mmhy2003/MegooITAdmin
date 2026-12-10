@@ -35,6 +35,8 @@ ANY_SIGNED_IN: dict[str, str] = {
     "PUT /api/log-views/{view_id}": "the list and the save filter and check by the person itself",
     "DELETE /api/log-views/{view_id}": "the list and the save filter and check by the person itself",
     "GET /api/secrets": "the list filters itself to the secrets the person manages",
+    "GET /api/proposals": "the list and the read filter themselves by the person's access",
+    "GET /api/proposals/{proposal_id}": "the list and the read filter themselves by the person's access",
 }
 
 

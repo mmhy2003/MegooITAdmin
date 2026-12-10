@@ -1,6 +1,8 @@
 """The shapes the approvals API reads and answers."""
 
-from typing import Literal
+from datetime import datetime
+from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
@@ -13,3 +15,106 @@ class ApprovalPolicy(BaseModel):
 
     destructive_approval: Literal["one_with_code", "two_approvers", "two_approvers_with_codes"]
     own_session_approvals: bool
+
+
+ProposalState = Literal["waiting", "approved", "run", "rejected", "expired", "withdrawn"]
+
+
+class ProposalSummary(BaseModel):
+    """One proposal in the list: what the agent asked for, where, and how far it got."""
+
+    id: UUID
+    tool: str
+    risk_class: str
+    # The group of the approvals' servers; None once every one of them was removed.
+    server_group_id: UUID | None
+    server_group_name: str | None
+    servers: list[str]
+    step_count: int
+    state: ProposalState
+    created_at: datetime
+    approvers: list[str]
+
+
+class ProposalPage(BaseModel):
+    """A page of proposals, newest first; `next_before` is the cursor of the next page, None on the last."""
+
+    items: list[ProposalSummary]
+    next_before: datetime | None
+
+
+class FileEdit(BaseModel):
+    old: str
+    new: str
+
+
+class FileWriteOut(BaseModel):
+    """A file write step: the path and its exact edits, or the whole content of a new file."""
+
+    path: str
+    as_root: bool
+    edits: list[FileEdit] | None
+    content: str | None
+
+
+class ExecutionOut(BaseModel):
+    id: UUID
+    exit_status: int | None
+    timed_out: bool | None
+    error: str | None
+    output: str | None
+    truncated: bool | None
+    duration_ms: int | None
+
+
+class PastCommand(BaseModel):
+    """A row an edited command replaced: its command, and who edited it in when it was an edit itself."""
+
+    approval_id: UUID
+    command: str
+    edited_by: str | None
+    created_at: datetime
+
+
+class ServerApprovalOut(BaseModel):
+    """A step's approval on one server, its decision, its edits (newest first) and its execution."""
+
+    approval_id: UUID
+    server_id: UUID | None
+    server_name: str
+    state: str
+    approver: str | None
+    second_approver: str | None
+    rejected_by: str | None
+    reason: str | None
+    edited_by: str | None
+    expires_at: datetime
+    history: list[PastCommand]
+    execution: ExecutionOut | None
+
+
+class StepOut(BaseModel):
+    """One step: a command, or a file write shown as its path and edits."""
+
+    number: int
+    kind: str
+    command: str | None
+    file_write: FileWriteOut | None
+    risk_class: str
+    classification: dict[str, Any] | None
+    flags: list[str]
+    secret_names: list[str]
+    editable: bool
+    servers: list[ServerApprovalOut]
+
+
+class ProposalOut(ProposalSummary):
+    """One proposal with its steps, the agent's reason, expected effect and undo, and whether the reader's own agent
+    session made it."""
+
+    steps: list[StepOut]
+    reason: str | None
+    expected_effect: str | None
+    undo: str | None
+    agent_session_id: UUID
+    own_session: bool

@@ -59,22 +59,32 @@ async def make_approval(
     kind: str = "command",
     role: str | None = GATEWAY_ROLE,
     expires_in: str = "15 minutes",
+    step: int = 1,
+    server_name: str = "probe",
+    replaces_id: UUID | None = None,
+    edited_by_id: UUID | None = None,
 ) -> UUID:
     """Inserts a pending approval as `role` and returns its ID. It sends an empty hash: the trigger replaces it. A
-    negative interval ('-1 minute') makes one already past its expiry."""
+    negative interval ('-1 minute') makes one already past its expiry. An edited command's row names the row it
+    replaces and who edited it."""
     return await as_role(
-        "INSERT INTO approvals (id, tool_call_id, server_id, server_name, command, secret_names, risk_class, kind,"
-        " request_hash, expires_at)"
-        " VALUES (gen_random_uuid(), :tool_call, :server, 'probe', :command, CAST(:names AS text[]), :risk_class,"
-        " :kind, '\\x'::bytea, now() + CAST(CAST(:expires_in AS text) AS interval)) RETURNING id",
+        "INSERT INTO approvals (id, tool_call_id, step, server_id, server_name, command, secret_names, risk_class,"
+        " kind, request_hash, expires_at, replaces_id, edited_by_id)"
+        " VALUES (gen_random_uuid(), :tool_call, :step, :server, :server_name, :command, CAST(:names AS text[]),"
+        " :risk_class, :kind, '\\x'::bytea, now() + CAST(CAST(:expires_in AS text) AS interval), :replaces,"
+        " :edited_by) RETURNING id",
         {
             "tool_call": tool_call_id,
+            "step": step,
             "server": server_id,
+            "server_name": server_name,
             "command": command,
             "names": list(secret_names),
             "risk_class": risk_class,
             "kind": kind,
             "expires_in": expires_in,
+            "replaces": replaces_id,
+            "edited_by": edited_by_id,
         },
         role,
     )
