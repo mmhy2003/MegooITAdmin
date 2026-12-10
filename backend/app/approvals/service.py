@@ -182,6 +182,10 @@ async def edit_command(
     replaced = [row for row in proposal.rows if row.step == step]
     if not replaced:
         raise HTTPException(404, "not_found")
+    arguments: dict[str, Any] = proposal.call.arguments if isinstance(proposal.call.arguments, dict) else {}
+    if len(replaced) < len(set(arguments.get("servers") or ())):
+        # An allowlist entry covers the step on the servers without a row: they would still run the old command.
+        raise HTTPException(409, "allowlisted")
     if any(row.state != "pending" for row in replaced):
         raise HTTPException(409, "already_decided")
     classification = await classify(command, replaced[0].secret_names, None)

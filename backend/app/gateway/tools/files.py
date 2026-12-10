@@ -10,14 +10,13 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit import RiskClass
-from app.core.config import get_settings
 from app.executor import files
 from app.executor.schemas import MAX_COMMAND
 from app.gateway.classifier import DecisionModel
 from app.gateway.dispatch import ToolSpec
 from app.gateway.identity import Identity
 from app.gateway.proposals import Plan
-from app.gateway.tools.commands import DEFAULT_TIMEOUT_SECONDS, Text, TimeoutSeconds
+from app.gateway.tools.commands import DEFAULT_TIMEOUT_SECONDS, MAX_OUTPUT_LIMIT_KB, Text, TimeoutSeconds
 from app.gateway.tools.common import resolve_servers, rules_step, shape_one
 from app.gateway.tools.servers import Args, ServerRef
 from app.remote.files import PATH_MAX, clean_path
@@ -124,7 +123,7 @@ async def plan_write_file(
         expected_effect=args.expected_effect,
         undo=args.undo,
         timeout_seconds=args.timeout_seconds,
-        output_limit_bytes=get_settings().executor_max_output_bytes(),
+        output_limit_bytes=MAX_OUTPUT_LIMIT_KB * 1024,
         shape=shape_one(_written(args.path)),
     )
 

@@ -15,6 +15,8 @@ from sqlalchemy import select
 from app.approvals.models import Approval
 from app.executor import files
 from app.executor.schemas import MAX_COMMAND
+from app.gateway.executor_door import ExecutorDoor
+from app.gateway.tools.commands import MAX_OUTPUT_LIMIT_KB
 
 READ = {"reason": "See the config"}
 WRITE = {"reason": "Fix the port", "expected_effect": "The app listens on 8080", "undo": "Put 80 back"}
@@ -174,6 +176,25 @@ async def test_write_file_with_edits_holds_the_canonical_text_and_answers_the_di
     assert set(answer) == {"outcome", "server", "path", "diff", "truncated"}
     assert (answer["outcome"], answer["server"], answer["path"], answer["truncated"]) == ("run", "app-1", path, False)
     assert "-listen 80\n+listen 8080\n" in answer["diff"]
+
+
+async def test_write_file_asks_the_executor_for_at_most_the_tools_output_limit(world, monkeypatch):
+    url, inventory, fake_server, home = world
+    asked = []
+    execute = ExecutorDoor.execute
+
+    async def spy(self, body, timeout_seconds):
+        asked.append(body["max_output_bytes"])
+        return await execute(self, body, timeout_seconds)
+
+    monkeypatch.setattr(ExecutorDoor, "execute", spy)
+    path = a_file(fake_server, home)
+
+    task = start(url, inventory.admin_token, "write_file", {**WRITE, "server": "app-1", "path": path, "content": "x\n"})
+    _, is_error, _ = await approved(task, inventory.owner)
+
+    assert not is_error
+    assert asked == [MAX_OUTPUT_LIMIT_KB * 1024]
 
 
 async def test_write_file_with_content_makes_a_new_file(world):

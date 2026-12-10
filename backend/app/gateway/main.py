@@ -33,7 +33,6 @@ from app.gateway.decision import DecisionModels
 from app.gateway.dispatch import CallContext, ToolSpec
 from app.gateway.executor_door import ExecutorDoor
 from app.gateway.identity import INVALID_TOKEN, Refused, identify
-from app.gateway.startup import end_interrupted
 from app.gateway.tools import TOOLS
 
 logger = logging.getLogger("app.gateway")
@@ -193,7 +192,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        await end_interrupted(sessions)
+        # The calls a stop left pending are ended once, by the process, before any listener starts (__main__).
         async with manager.run():
             yield
 

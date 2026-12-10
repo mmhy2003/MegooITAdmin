@@ -10,12 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.permissions import Permission
 from app.audit import RiskClass
-from app.core.config import get_settings
 from app.gateway.classifier import DecisionModel
 from app.gateway.dispatch import ToolSpec
 from app.gateway.identity import Identity
 from app.gateway.proposals import Blocked, Plan
-from app.gateway.tools.commands import DEFAULT_TIMEOUT_SECONDS, Text, TimeoutSeconds
+from app.gateway.tools.commands import DEFAULT_TIMEOUT_SECONDS, MAX_OUTPUT_LIMIT_KB, Text, TimeoutSeconds
 from app.gateway.tools.common import resolve_servers, rules_step, shape_one
 from app.gateway.tools.logs import NOT_ALLOWED
 from app.gateway.tools.servers import Args, ServerRef
@@ -87,8 +86,9 @@ async def plan_list_processes(
         expected_effect=None,
         undo=None,
         timeout_seconds=args.timeout_seconds,
-        # The whole table, so the sort sees every row; the answer holds at most `limit` of them.
-        output_limit_bytes=get_settings().executor_max_output_bytes(),
+        # The tools' largest limit, so the sort sees every row of all but the largest tables (a cut one is answered
+        # truncated); the answer holds at most `limit` of them.
+        output_limit_bytes=MAX_OUTPUT_LIMIT_KB * 1024,
         shape=shape_one(_processes(args.sort, args.limit)),
     )
 

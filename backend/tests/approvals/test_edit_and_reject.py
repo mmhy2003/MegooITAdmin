@@ -191,6 +191,29 @@ async def test_an_edit_that_cannot_be_made(api, clock):
         assert (response.status_code, response.json()) == (409, {"detail": "expired"})
 
 
+async def test_a_step_that_an_allowlist_entry_covers_on_some_servers_cannot_be_edited(api, clock):
+    """The covered servers have no row to replace: they would run the old command while the others run the new one."""
+    async with AsyncExitStack() as stack:
+        _, servers, people = await setup(api, clock, stack)
+        sam, client = people["sam"][0], people["ada"][1]
+        proposal = await make_proposal(sam.id, servers, ["uptime", "df -h"])
+        await as_role(
+            "DELETE FROM approvals WHERE tool_call_id = :id AND step = 1 AND server_id = :server",
+            {"id": proposal, "server": servers[0].id},
+        )
+        before = await rows_of(proposal)
+
+        response = await edit(client, proposal, 1, "uptime -p")
+
+        assert (response.status_code, response.json()) == (409, {"detail": "allowlisted"})
+        assert [(row.id, row.state, row.command) for row in await rows_of(proposal)] == [
+            (row.id, row.state, row.command) for row in before
+        ]
+        assert await events("approval.edited") == []
+        response = await edit(client, proposal, 2, "df -hT")
+        assert response.status_code == 200, response.text
+
+
 async def test_the_old_command_cannot_run_on_the_edited_approval(api, clock, executor_door, fake_server):
     async with person(api, clock, "ada@example.com") as (ada, client):
         target = await pinned_server(fake_server, "web-01")

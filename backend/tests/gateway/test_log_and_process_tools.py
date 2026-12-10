@@ -13,6 +13,8 @@ from sqlalchemy import func, select, update
 
 from app.approvals.models import Approval
 from app.access.models import RoleGrant
+from app.gateway.executor_door import ExecutorDoor
+from app.gateway.tools.commands import MAX_OUTPUT_LIMIT_KB
 from app.gateway.tools.processes import PS_COMMAND, processes_of
 from app.inventory.models import Server
 from app.logs.models import LogFileAllowlist
@@ -236,6 +238,25 @@ async def test_one_allowlist_entry_runs_every_list_processes_without_approval(wo
         (False, "run", 2),
     ]
     assert await approvals() == 0
+
+
+async def test_read_logs_and_list_processes_ask_the_executor_for_at_most_the_tools_output_limit(world, monkeypatch):
+    url, inventory, _, server = world
+    asked = []
+    execute = ExecutorDoor.execute
+
+    async def spy(self, body, timeout_seconds):
+        asked.append(body["max_output_bytes"])
+        return await execute(self, body, timeout_seconds)
+
+    monkeypatch.setattr(ExecutorDoor, "execute", spy)
+    await make_allowlist_entry(server.id, PS_COMMAND, inventory.owner)
+    await calling(url, inventory.admin_token, "list_processes", {**WHY, "server": "app-1"})
+    task = start(url, inventory.admin_token, "read_logs", {**WHY, "server": "app-1", "source": {"kind": "journal"}})
+    await approve((await pending()).id, inventory.owner)
+    await task
+
+    assert asked == [MAX_OUTPUT_LIMIT_KB * 1024, MAX_OUTPUT_LIMIT_KB * 1024]
 
 
 def test_processes_of_sorts_cuts_and_labels_the_rows():

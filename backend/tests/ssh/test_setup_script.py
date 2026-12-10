@@ -252,6 +252,7 @@ def test_commands_key_creates_the_command_account_and_check_passes(fake_server, 
     assert check.returncode == 0, check.stdout + check.stderr
     assert "[FAIL]" not in check.stdout
     assert hostkeys.fingerprint(commands_key) in check.stdout
+    assert f"[ok]   {runner} does not accept the platform's key." in check.stdout
 
 
 def test_a_second_run_with_the_commands_key_changes_nothing(fake_server, scratch, key, runner, commands_key):
@@ -302,7 +303,18 @@ def test_check_of_a_named_command_account_that_is_missing_fails(fake_server, scr
 
 @pytest.mark.parametrize(
     "case",
-    ["no --from", "check", "not a key", "quote", "root", "the login account", "uid 0", "bad name"],
+    [
+        "no --from",
+        "check",
+        "not a key",
+        "quote",
+        "root",
+        "the login account",
+        "uid 0",
+        "bad name",
+        "the platform key",
+        "the platform key renamed",
+    ],
 )
 def test_bad_command_account_input_stops_before_any_change(fake_server, scratch, key, runner, commands_key, case):
     given = {
@@ -326,6 +338,10 @@ def test_bad_command_account_input_stops_before_any_change(fake_server, scratch,
         given["--commands-user"] = "megoo-root"
     elif case == "bad name":
         given["--commands-user"] = "Bad;name"
+    elif case == "the platform key":
+        given["--commands-key"] = key
+    elif case == "the platform key renamed":
+        given["--commands-key"] = " ".join(key.split()[:2] + ["another-comment"])
     args = [part for pair in given.items() for part in pair]
     if case == "check":
         args = ["--check", "--user", "megoo", "--commands-key", commands_key]
@@ -348,6 +364,23 @@ def test_check_fails_when_the_command_accounts_key_file_holds_two_keys(fake_serv
 
     assert check.returncode == 1, check.stdout + check.stderr
     assert f"[FAIL] /home/{runner}/.ssh/authorized_keys must hold exactly one key" in check.stdout
+    # The second key is the platform's.
+    assert f"[FAIL] {runner} accepts the platform's key" in check.stdout
+    assert "2 check(s) failed." in check.stdout
+
+
+def test_check_fails_when_the_command_account_accepts_the_platform_key(fake_server, scratch, key, runner, commands_key):
+    """The command account is root: the key the backend, the collector and the logs worker hold may not open it."""
+    assert prepare_with_commands(fake_server, scratch, key, runner, commands_key).returncode == 0
+    written = fake_server.exec(
+        "sh", "-c", f"printf '%s\\n' 'from=\"{FROM}\" {key}' > /home/{runner}/.ssh/authorized_keys"
+    )
+    assert written.returncode == 0, written.stderr
+
+    check = fake_server.setup("--check", "--user", scratch, "--commands-user", runner)
+
+    assert check.returncode == 1, check.stdout + check.stderr
+    assert f"[FAIL] {runner} accepts the platform's key, the key {scratch} signs in with." in check.stdout
     assert "1 check(s) failed." in check.stdout
 
 

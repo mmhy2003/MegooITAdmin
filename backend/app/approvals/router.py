@@ -92,7 +92,8 @@ async def edit_command(
 ) -> ProposalOut | JSONResponse:
     """The Owner or an Admin of the proposal's group changes a run_command step's command before approving. 409 when
     it can no longer be edited (withdrawn, server_removed, expired, already_decided) or is not a command the agent
-    wrote (not_editable); 404 for an unknown step; 422 {"reason": "forbidden", "rule"} for a forbidden command, which
+    wrote (not_editable), or an allowlist entry covers the step on some of its servers (allowlisted); 404 for an
+    unknown step; 422 {"reason": "forbidden", "rule"} for a forbidden command, which
     is recorded."""
     refusal = await service.edit_command(db, request, user, access, proposal_id, step, body.command)
     if refusal is not None:

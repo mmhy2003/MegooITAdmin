@@ -78,8 +78,9 @@ check_key() {
   esac
   keyfile=$(mktemp)
   printf '%s\n' "$2" > "$keyfile"
-  if ! ssh-keygen -l -f "$keyfile" > /dev/null 2>&1; then rm -f "$keyfile"; stop "$1 is not a public key."; fi
+  if ! listed=$(ssh-keygen -l -f "$keyfile" 2> /dev/null); then rm -f "$keyfile"; stop "$1 is not a public key."; fi
   rm -f "$keyfile"
+  fingerprint=$(printf '%s\n' "$listed" | cut -d' ' -f2)
 }
 check_account "$user"
 if [ "$cuser" = "$user" ]; then
@@ -95,7 +96,12 @@ if [ -z "$check" ]; then
   esac
   [ -n "$key" ] || stop "--key is required: the platform's public key line, from the server page."
   check_key --key "$key"
-  [ -z "$ckey" ] || check_key --commands-key "$ckey"
+  if [ -n "$ckey" ]; then
+    platform_fingerprint=$fingerprint
+    check_key --commands-key "$ckey"
+    # The command account is root: the key the backend, the collector and the logs worker hold may not open it.
+    [ "$fingerprint" != "$platform_fingerprint" ] || stop "--commands-key must not be the platform's key (--key)."
+  fi
 elif [ -n "$ckey" ]; then
   stop "--check takes no --commands-key: it only checks."
 fi
@@ -357,6 +363,19 @@ if [ -n "$cuser" ] && getent passwd "$cuser" > /dev/null; then
     fail "sudo does not allow $cuser everything without a password: /etc/sudoers.d/megoo-run-$cuser is missing."
   fi
   check_keys "$cuser"
+  # fingerprints <name>: the fingerprint of each key in the account's authorized_keys, one per line.
+  fingerprints() {
+    ssh-keygen -l -f "$(getent passwd "$1" | cut -d: -f6)/.ssh/authorized_keys" 2> /dev/null | cut -d' ' -f2
+  }
+  shared=
+  for fp in $(fingerprints "$cuser"); do
+    if fingerprints "$user" | grep -qxF -e "$fp"; then shared=1; fi
+  done
+  if [ -n "$shared" ]; then
+    fail "$cuser accepts the platform's key, the key $user signs in with."
+  else
+    ok "$cuser does not accept the platform's key."
+  fi
 elif [ -n "$cuser_given" ]; then
   fail "The command account $cuser does not exist."
 fi

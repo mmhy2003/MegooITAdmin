@@ -101,13 +101,14 @@ sudo sh megoo-setup.sh --from <addresses> --key '<key>' --commands-key '<command
 The script then creates the account without a password, adds it to `systemd-journal` and `adm`, removes it from
 `docker`, writes its `~/.ssh/authorized_keys` as the account (as in step 6), and writes
 `/etc/sudoers.d/megoo-run-<name>` (root, mode 440) with `<name> ALL=(ALL) NOPASSWD: ALL`, checked with `visudo -c`.
-It refuses, before any change, a command account without `--from`, a key that is not one public key line, `root`,
-an account with uid 0, the login account, and a symbolic link in its `~/.ssh`. `megoo`'s own sudo rule does not
+It refuses, before any change, a command account without `--from`, a key that is not one public key line, the
+platform's key as the commands key, `root`, an account with uid 0, the login account, and a symbolic link in its
+`~/.ssh`. `megoo`'s own sudo rule does not
 change: it still allows only `megoo-ctl`.
 
 `--check` checks the command account whenever it exists (`megoo-run`, or the one `--commands-user` names): not root,
-not in `docker`, one key limited with `from=`, and sudo allows it everything. A command account that `--commands-user`
-names but that does not exist fails the check.
+not in `docker`, one key limited with `from=` that is not the platform's key, and sudo allows it everything. A
+command account that `--commands-user` names but that does not exist fails the check.
 
 Then choose the account under Edit → Commands run as on the server page, and press Test connection. Its eighth
 check, Command account, signs in as that account with the commands key and runs `sudo -n true`. It passes when both
