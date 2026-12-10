@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -123,6 +124,12 @@ async def call(
     try:
         if spec is None:
             answer, outcome = await _unknown(sessions, identity, name, source), UNKNOWN_TOOL
+        elif spec.plan is not None:
+            from app.gateway import proposals
+
+            if context is None:
+                raise RuntimeError(f"{spec.name} proposes work and needs the call's context")
+            answer, outcome = await proposals.propose(sessions, identity, spec, sent, source, context)
         else:
             answer, outcome = await _run(sessions, identity, spec, sent, source)
     except RECORD_ERRORS as exc:
@@ -240,6 +247,51 @@ async def _write(
     return row_id
 
 
+async def finish(
+    db: AsyncSession,
+    identity: Identity,
+    tool_call_id: UUID,
+    spec_name: str,
+    risk_class: RiskClass,
+    outcome: _Outcome,
+    group_id: UUID | None,
+    source: Source,
+) -> None:
+    """Ends a pending call's row with the outcome and adds its event, the event last: record() holds the audit chain
+    lock until the caller's commit."""
+    await db.execute(
+        update(ToolCall)
+        .where(ToolCall.id == tool_call_id)
+        .values(state=outcome.state, detail=outcome.detail, finished_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+    event = audit.tool_call_event(
+        outcome.action,
+        identity,
+        tool_call_id,
+        result=Result.SUCCESS if outcome.state == "run" else Result.FAILURE,
+        risk_class=risk_class,
+        server=outcome.server,
+        detail=outcome.event_detail,
+        source=source,
+        group_id=group_id,
+    )
+    await record(db, event)
+
+
+def invalid_outcome(spec: ToolSpec, sent: dict[str, Any], error: ValidationError) -> _Outcome:
+    """Arguments the tool's schema refused: failed, with only the arguments' names in the event."""
+    reason = (spec.refusal_of(error) if spec.refusal_of is not None else None) or INVALID_ARGUMENTS
+    return _Outcome(
+        state="failed",
+        detail=reason,
+        action=audit.TOOL_CALL_FAILED,
+        event_detail={"tool": spec.name, "reason": reason, "arguments": sorted(sent)},
+        server=None,
+        answer=Answer(False, {"error": reason}),
+    )
+
+
 def refused_outcome(spec_name: str, refused: ToolRefused) -> _Outcome:
     """A tool that cannot answer: failed with its reason, or blocked for a server the person does not see."""
     if refused.blocked:
@@ -268,15 +320,7 @@ async def _outcome(
     try:
         args = spec.arguments.model_validate(sent)
     except ValidationError as error:
-        reason = (spec.refusal_of(error) if spec.refusal_of is not None else None) or INVALID_ARGUMENTS
-        return _Outcome(
-            state="failed",
-            detail=reason,
-            action=audit.TOOL_CALL_FAILED,
-            event_detail={"tool": spec.name, "reason": reason, "arguments": sorted(sent)},
-            server=None,
-            answer=Answer(False, {"error": reason}),
-        )
+        return invalid_outcome(spec, sent, error)
     try:
         result = await spec.run(db, identity, args, now)
     except ToolRefused as refused:

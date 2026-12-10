@@ -134,7 +134,13 @@ async def test_a_good_token_initializes_and_lists_the_tools(gateway):
     async with running(gateway) as url, mcp_client(url, token) as session:
         listed = await session.list_tools()
 
-    assert sorted(tool.name for tool in listed.tools) == ["get_server", "list_secrets", "list_servers", "query_metrics"]
+    assert sorted(tool.name for tool in listed.tools) == [
+        "get_server",
+        "list_secrets",
+        "list_servers",
+        "query_metrics",
+        "run_command",
+    ]
     assert await events("gateway.access_denied") == []
 
 

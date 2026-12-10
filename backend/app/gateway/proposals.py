@@ -1,5 +1,8 @@
-"""One proposal, before it waits: a tool's plan is checked, the allowlist is read, and the tool call is recorded with
-one approval per step and server and the event approval.requested, in one transaction.
+"""One proposal, from its plan to its outcome. Before it waits, a tool's plan is checked, the allowlist is read, and
+the tool call is recorded with one approval per step and server and the event approval.requested, in one transaction.
+Then the call waits for people's decision, and once every approval is approved the steps run in order, one server
+after the other, through the executor's door, stopping at the first failure. The run is shielded: a caller that goes
+away once it started no longer stops it. The tool call's end and its event are one more transaction.
 
 A plan names servers of one group and ordered steps, each with its class. The secrets every step names must be usable
 on every server; an agent session has at most MAX_PENDING proposals waiting. A step is covered by a live allowlist
@@ -7,23 +10,26 @@ entry only when it is a command the rules alone class as a server read, without 
 path: the database's rule admits it, and no approval is asked. dispatch.py stays the only writer of tool_calls: this
 module writes through its helpers."""
 
+import asyncio
 import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.models import ToolCall
 from app.approvals.models import AllowlistEntry, Approval
 from app.audit import Result, RiskClass, Source
 from app.audit import record as record_event
-from app.gateway import audit, dispatch
+from app.gateway import audit, dispatch, waiting
 from app.gateway.classifier import Classification
 from app.gateway.classifier.classify import stricter
-from app.gateway.dispatch import Answer, ToolRefused, ToolSpec
+from app.gateway.dispatch import Answer, CallContext, ToolRefused, ToolSpec
+from app.gateway.executor_door import EXECUTOR_UNAVAILABLE, DoorRefusal, ExecutorDoor
 from app.gateway.identity import Identity
 from app.gateway.secret_check import check_secrets
 from app.inventory.models import Server
@@ -32,6 +38,10 @@ from app.vault.usable import usable_secrets
 MAX_PENDING = 5
 TOO_MANY_PROPOSALS = "too_many_proposals"
 SECRET_PATH = "secret_path"
+FORBIDDEN = "forbidden"
+CALLER_GONE = "caller_gone"
+COMPLETED = "completed"
+NOT_APPROVED = "not_approved"
 
 
 @dataclass(frozen=True)
@@ -57,6 +67,15 @@ class Plan:
     timeout_seconds: int
     output_limit_bytes: int
     shape: Callable[[Any], dict[str, Any]]  # the tool's `run` answer from the steps' results
+
+
+@dataclass
+class Ran:
+    """What ran: per step its number, its command (an edited one when a person edited it), who edited it, and per
+    server its result, its error, or not_run; and where the run stopped, if it did."""
+
+    steps: list[dict[str, Any]] = field(default_factory=list)
+    failed_at: dict[str, Any] | None = None
 
 
 class Blocked(Exception):
@@ -289,3 +308,214 @@ async def record_outcome(
         await db.rollback()
         raise
     return tool_call_id
+
+
+async def propose(
+    sessions: async_sessionmaker[AsyncSession],
+    identity: Identity,
+    spec: ToolSpec,
+    sent: dict[str, Any],
+    source: Source,
+    context: CallContext,
+) -> tuple[Answer, str]:
+    """One call of a tool that proposes work: its answer, and its outcome for the log."""
+    try:
+        args = spec.arguments.model_validate(sent)
+    except ValidationError as error:
+        outcome = dispatch.invalid_outcome(spec, sent, error)
+        return await _ended(sessions, identity, spec, sent, spec.risk_class, outcome, None, source)
+    plan: Plan | None = None
+    try:
+        async with sessions() as db:
+            plan = await spec.plan(db, identity, args, context.model)
+            forbidden = next(
+                (step for step in plan.steps if step.classification.risk_class == RiskClass.FORBIDDEN), None
+            )
+            if forbidden is not None:
+                raise Blocked(FORBIDDEN, rule=forbidden.classification.rule)
+            if not await context.door.ready():
+                raise ToolRefused(EXECUTOR_UNAVAILABLE)
+            await check(db, identity, plan)
+            covered = await allowlisted(db, plan)
+            tool_call_id = await record(db, identity, spec, sent, plan, covered, source)
+    except (Blocked, ToolRefused) as stopped:
+        if isinstance(stopped, Blocked):
+            outcome = blocked_outcome(spec.name, stopped)
+        else:
+            outcome = dispatch.refused_outcome(spec.name, stopped)
+        risk_class = spec.risk_class if plan is None else risk_class_of(plan)
+        group_id = None if plan is None else plan.group_id
+        return await _ended(sessions, identity, spec, sent, risk_class, outcome, group_id, source)
+
+    decision: waiting.Decision = waiting.Approved(())
+    if len(covered) < len(plan.steps) * len(plan.servers):
+        decision = await waiting.wait(sessions, tool_call_id, context.caller_gone)
+    if isinstance(decision, waiting.Approved):
+        run = asyncio.create_task(
+            _run(sessions, identity, spec, plan, tool_call_id, decision.rows, covered, context.door, source)
+        )
+        return await asyncio.shield(run)
+    outcome = _undecided_outcome(spec.name, plan, decision)
+    await _finish(sessions, identity, spec, plan, tool_call_id, outcome, source)
+    return outcome.answer, outcome.detail or outcome.state
+
+
+async def _ended(
+    sessions: async_sessionmaker[AsyncSession],
+    identity: Identity,
+    spec: ToolSpec,
+    sent: dict[str, Any],
+    risk_class: RiskClass,
+    outcome: dispatch._Outcome,
+    group_id: UUID | None,
+    source: Source,
+) -> tuple[Answer, str]:
+    async with sessions() as db:
+        await record_outcome(db, identity, spec.name, sent, risk_class, outcome, group_id, source)
+    return outcome.answer, outcome.detail or outcome.state
+
+
+def _one_server(plan: Plan) -> Server | None:
+    return plan.servers[0] if len(plan.servers) == 1 else None
+
+
+def _undecided_outcome(spec_name: str, plan: Plan, decision: waiting.Decision) -> dispatch._Outcome:
+    """A proposal that never ran: rejected with the person's reason and name, expired, or withdrawn because its
+    caller went away."""
+    if isinstance(decision, waiting.Gone):
+        return dispatch._Outcome(
+            state="failed",
+            detail=CALLER_GONE,
+            action=audit.TOOL_CALL_FAILED,
+            event_detail={"tool": spec_name, "reason": CALLER_GONE},
+            server=_one_server(plan),
+            answer=Answer(False, {"error": CALLER_GONE}),
+        )
+    if isinstance(decision, waiting.Rejected):
+        detail, reason, by = "rejected", decision.reason, decision.by_name
+    else:
+        detail, reason, by = "expired", "expired", None
+    return dispatch._Outcome(
+        state="rejected",
+        detail=detail,
+        action=audit.TOOL_CALL_REJECTED,
+        event_detail={"tool": spec_name, "reason": detail},
+        server=_one_server(plan),
+        answer=Answer(False, {"outcome": "rejected", "reason": reason, "by": by}),
+    )
+
+
+async def _finish(
+    sessions: async_sessionmaker[AsyncSession],
+    identity: Identity,
+    spec: ToolSpec,
+    plan: Plan,
+    tool_call_id: UUID,
+    outcome: dispatch._Outcome,
+    source: Source,
+) -> None:
+    """Ends the pending tool call with its outcome and event, in a transaction of its own."""
+    async with sessions() as db:
+        try:
+            await dispatch.finish(
+                db, identity, tool_call_id, spec.name, risk_class_of(plan), outcome, plan.group_id, source
+            )
+            await db.commit()
+        except dispatch.RECORD_ERRORS:
+            await db.rollback()
+            raise
+
+
+def _failed(answer: dict[str, Any]) -> bool:
+    return bool(answer.get("error")) or bool(answer.get("timed_out")) or answer.get("exit_status") != 0
+
+
+async def _run(
+    sessions: async_sessionmaker[AsyncSession],
+    identity: Identity,
+    spec: ToolSpec,
+    plan: Plan,
+    tool_call_id: UUID,
+    approved: Sequence[waiting.LiveApproval],
+    covered: dict[tuple[int, UUID], UUID],
+    door: ExecutorDoor,
+    source: Source,
+) -> tuple[Answer, str]:
+    """Runs each step on each server in run order, each on its approval (an edited one's command) or its allowlist
+    entry, until the first failure; the rest is not run. Then ends the tool call as run, saying where it stopped."""
+    rows = {(row.step, row.server_id): row for row in approved}
+    ran = Ran()
+    executions: list[dict[str, Any]] = []
+    for step in plan.steps:
+        step_rows = [rows[(step.number, server.id)] for server in plan.servers if (step.number, server.id) in rows]
+        results: list[dict[str, Any]] = []
+        for server in plan.servers:
+            if ran.failed_at is not None:
+                results.append({"server": server.name, "not_run": True})
+                continue
+            row = rows.get((step.number, server.id))
+            entry = covered.get((step.number, server.id))
+            body: dict[str, Any] = {
+                "server_id": str(server.id),
+                "command": step.command if row is None else row.command,
+                "secrets": list(step.secret_names),
+                "kind": step.kind,
+                "tool_call_id": str(tool_call_id),
+                "tool": spec.name,
+                "timeout_seconds": plan.timeout_seconds,
+                "max_output_bytes": plan.output_limit_bytes,
+            }
+            if row is not None:
+                body["approval_id"] = str(row.id)
+            elif entry is not None:
+                body["allowlist_id"] = str(entry)
+            if row is None and entry is None:  # no approved row: its server was removed while the call waited
+                answer: dict[str, Any] = {"error": NOT_APPROVED}
+            else:
+                sent = await door.execute(body, plan.timeout_seconds)
+                answer = {"error": sent.reason} if isinstance(sent, DoorRefusal) else sent
+            if answer.get("error"):
+                results.append({"server": server.name, "error": answer["error"]})
+            else:
+                results.append(
+                    {
+                        "server": server.name,
+                        "exit_status": answer.get("exit_status"),
+                        "timed_out": answer.get("timed_out"),
+                        "output": answer.get("output"),
+                        "truncated": answer.get("truncated"),
+                        "duration_ms": answer.get("duration_ms"),
+                    }
+                )
+            executions.append(
+                {
+                    "step": step.number,
+                    "server_id": str(server.id),
+                    "execution_id": answer.get("execution_id"),
+                    "exit_status": answer.get("exit_status"),
+                    "error": answer.get("error"),
+                    "allowlisted": row is None and entry is not None,
+                }
+            )
+            if _failed(answer):
+                ran.failed_at = {"step": step.number, "server": server.name}
+        ran.steps.append(
+            {
+                "step": step.number,
+                "command": step_rows[0].command if step_rows else step.command,
+                "edited_by": step_rows[0].edited_by if step_rows else None,
+                "results": results,
+            }
+        )
+    failed_at = ran.failed_at
+    detail = COMPLETED if failed_at is None else f"failed_at:{failed_at['step']}:{failed_at['server']}"
+    outcome = dispatch._Outcome(
+        state="run",
+        detail=detail,
+        action=audit.TOOL_CALL_RUN,
+        event_detail={"tool": spec.name, "executions": executions, "failed_at": failed_at},
+        server=_one_server(plan),
+        answer=Answer(True, plan.shape(ran)),
+    )
+    await _finish(sessions, identity, spec, plan, tool_call_id, outcome, source)
+    return outcome.answer, "run"

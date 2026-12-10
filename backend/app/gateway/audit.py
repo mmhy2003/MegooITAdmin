@@ -12,6 +12,7 @@ GATEWAY = Actor.system("gateway")
 TOOL_CALL_RUN = "tool_call.run"
 TOOL_CALL_FAILED = "tool_call.failed"
 TOOL_CALL_BLOCKED = "tool_call.blocked"
+TOOL_CALL_REJECTED = "tool_call.rejected"
 APPROVAL_REQUESTED = "approval.requested"
 ACCESS_DENIED = "gateway.access_denied"
 
