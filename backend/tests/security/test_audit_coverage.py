@@ -158,6 +158,18 @@ def test_the_proposal_edit_and_reject_routes_declare_their_events():
     assert declared[("POST", "/api/proposals/{proposal_id}/reject")] == {"approval.rejected"}
 
 
+def test_the_allowlist_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    allowlist = "/api/servers/{server_id}/allowlist"
+    assert declared[("GET", allowlist)] == set()
+    assert declared[("POST", allowlist)] == {"allowlist.added"}
+    assert declared[("DELETE", f"{allowlist}/{{entry_id}}")] == {"allowlist.removed"}
+
+
 def test_the_protected_process_routes_declare_their_events():
     declared = {
         (method, route.path): declared_actions(route)

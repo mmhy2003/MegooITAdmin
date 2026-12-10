@@ -2,26 +2,42 @@
 person sees is in no tool answer, tool call row, audit event or log record after every read tool ran; no session
 token is in an event or a log record; the gateway's role cannot read a value, a transcript or a person's credentials,
 cannot insert an execution and cannot run a forbidden tool call; a hidden server answers exactly as a missing one; and
-a person disabled between two calls is refused the second."""
+a person disabled between two calls is refused the second. Each server tool, run once with a canary named as a secret,
+in a file and in a log line, leaves none in a tool call row, an approvals row, an event or a log record, and the
+execution keeps its output redacted for the named secret; the gateway's role cannot decide an approval."""
 
+import asyncio
 import logging
+import time
+import uuid
 
 import pytest
-from approvals_helpers import CHECK_VIOLATION, INSUFFICIENT_PRIVILEGE, as_role
+from approvals_helpers import CHECK_VIOLATION, INSUFFICIENT_PRIVILEGE, approve, as_role
 from auth_helpers import audit_rows
 from canary import fresh
 from conftest import owner_session
 from executor_helpers import stored_secret
-from gateway_helpers import call, gateway_settings, make_inventory, mcp_client, running
+from gateway_helpers import (
+    call,
+    fake_server_in,
+    gateway_settings,
+    gateway_with_executor,
+    make_inventory,
+    mcp_client,
+    running,
+)
 from httpx import AsyncClient
+from logs_helpers import log_file
 from security.test_secret_leak import assert_no_form
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 
 from app.agents.models import ToolCall
+from app.approvals.models import Approval
 from app.core.db_roles import GATEWAY_ROLE
 from app.gateway import tokens
 from app.gateway.main import create_app
+from app.logs.models import LogFileAllowlist
 
 OTHER_KEY = "another-gateway-key-0123456789-abcdefghij"
 CALLS = [
@@ -136,6 +152,24 @@ async def test_the_gateway_role_is_refused(database_at_head, sql):
     await denied(sql)
 
 
+@pytest.mark.parametrize(
+    "column",
+    [
+        "state",
+        "approver_id",
+        "approved_at",
+        "second_approver_id",
+        "second_approved_at",
+        "second_factor_at",
+        "rejected_by_id",
+        "reason",
+        "decided_at",
+    ],
+)
+async def test_the_gateway_role_cannot_update_an_approvals_decision(database_at_head, column):
+    await denied(f"UPDATE approvals SET {column} = NULL")
+
+
 async def test_the_gateway_role_cannot_record_a_forbidden_call_as_run(world):
     _, inventory = world
 
@@ -187,3 +221,89 @@ async def test_a_person_disabled_between_two_calls_is_refused_the_second(world):
 
     assert (response.status_code, response.json()) == (401, {"error": "person_disabled"})
 
+
+
+@pytest.fixture
+async def proposing(clean_auth, gateway_sessions, executor_sessions, executor, fake_server, caplog):
+    """The gateway reaching the executor's door, and app-1 of staging on the fake server, at DEBUG for every logger of
+    the app."""
+    caplog.set_level(logging.DEBUG, logger="app")
+    inventory = await make_inventory()
+    server = await fake_server_in(fake_server, inventory.staging.server_group_id, "app-1")
+    async with gateway_with_executor(gateway_sessions, executor_sessions) as url:
+        yield url, inventory, server
+
+
+async def approved_call(url: str, inventory, tool: str, arguments: dict) -> tuple[bool, dict]:
+    """Calls the tool as the Admin's agent and approves its one waiting approval as the Owner."""
+
+    async def calling() -> tuple[bool, dict]:
+        async with mcp_client(url, inventory.admin_token) as session:
+            return await call(session, tool, {"reason": "Look into it", **arguments})
+
+    task = asyncio.create_task(calling())
+    deadline = time.monotonic() + 20
+    while True:
+        async with owner_session() as session:
+            waiting = (await session.scalars(select(Approval).where(Approval.state == "pending"))).all()
+        if waiting or time.monotonic() > deadline:
+            [row] = waiting
+            break
+        await asyncio.sleep(0.1)
+    await approve(row.id, inventory.owner)
+    return await asyncio.wait_for(task, 60)
+
+
+async def approval_texts() -> list[str]:
+    async with owner_session() as session:
+        return list(await session.scalars(text("SELECT a::text FROM approvals a")))
+
+
+async def test_no_canary_of_a_server_tool_is_in_a_tool_call_an_approval_an_event_or_a_log(
+    proposing, fake_server, caplog
+):
+    url, inventory, server = proposing
+    secret, in_file, in_log = fresh("named-secret").value, fresh("file").value, fresh("log-line").value
+    await stored_secret("CANARY", secret, server_id=server.id, group_id=server.server_group_id)
+    home = fake_server.exec("getent", "passwd", "megoo").stdout.split(":")[5]
+    path = f"{home}/canary-{uuid.uuid4().hex[:8]}.conf"
+    content = f"port 80\n{in_file.decode()}\n"
+    written = fake_server.exec("sh", "-c", 'cat > "$1"', "sh", path, input=content, user="megoo")
+    assert written.returncode == 0, written.stderr
+    log = log_file("canary")
+    fake_server.append(log, f"{in_log.decode()}\n")
+    async with owner_session() as session:
+        session.add(LogFileAllowlist(server_group_id=server.server_group_id, pattern="/var/log/nginx/*.log"))
+        await session.commit()
+
+    calls = [
+        ("run_command", {"servers": ["app-1"], "command": 'echo "$CANARY"', "secrets": ["CANARY"]}),
+        ("read_file", {"server": "app-1", "path": path}),
+        ("write_file", {"server": "app-1", "path": path, "edits": [{"old": "port 80", "new": "port 8080"}]}),
+        ("read_logs", {"server": "app-1", "source": {"kind": "file", "path": log}}),
+        ("list_processes", {"server": "app-1"}),
+    ]
+    for tool, arguments in calls:
+        if tool in ("run_command", "write_file"):
+            arguments = {**arguments, "expected_effect": "Something changes", "undo": "Change it back"}
+        is_error, answer = await approved_call(url, inventory, tool, arguments)
+        assert not is_error and answer["outcome"] == "run", (tool, answer)
+
+    async with owner_session() as session:
+        outputs = dict((await session.execute(text("SELECT command, output FROM executions"))).all())
+    # Outputs are kept redacted for the named secrets only: the file and the log line are there, the secret is not.
+    assert outputs['echo "$CANARY"'] == "[REDACTED:CANARY]\n"
+    assert any(in_file.decode() in output for output in outputs.values())
+    assert any(in_log.decode() in output for output in outputs.values())
+    for output in outputs.values():
+        assert_no_form(secret, output, "the named secret in an execution's output")
+    places = {
+        "a tool_calls row": await tool_call_texts(),
+        "an approvals row": await approval_texts(),
+        "an audit event": await audit_rows(),
+        "a log record": log_texts(caplog),
+    }
+    for where, found in places.items():
+        for item in found:
+            for canary in (secret, in_file, in_log):
+                assert_no_form(canary, item, f"a canary in {where}")

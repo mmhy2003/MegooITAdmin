@@ -1,5 +1,6 @@
 """The approval-bypass suite (PRD §8, §13): nothing runs on a server without a person's approval. The database refuses
-every way around the rule, for every role, the owner's included."""
+every way around the rule, for every role, the owner's included, and the executor's door answers each one asked of it
+409 without inserting an execution."""
 
 import asyncio
 from dataclasses import dataclass
@@ -24,6 +25,9 @@ from approvals_helpers import (
     sql_hash,
 )
 from conftest import owner_session
+from executor_helpers import approved as approved_on
+from executor_helpers import bearer, stored_secret
+from executor_helpers import server as door_server
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
@@ -719,3 +723,144 @@ async def test_the_executor_role_cannot_insert_an_approval_or_an_allowlist_entry
 )
 async def test_no_role_can_delete_approvals_executions_or_allowlist_entries(role: str, table: str):
     await denied(f"DELETE FROM {table}", {}, role)
+
+
+# The same ways around the rule, asked of the executor's door as the gateway would ask it. Each is refused before a
+# value is opened or the server is reached, and no execution goes in.
+
+DOOR_RUN = "uptime"
+
+
+async def _door_pending(target, other):
+    tool_call = await make_tool_call(await make_user(f"asker-{uuid4()}@example.com"))
+    return {"tool_call_id": tool_call, "approval_id": await make_approval(tool_call, target.id, DOOR_RUN)}
+
+
+async def _door_rejected(target, other):
+    basis = await _door_pending(target, other)
+    await decide(basis["approval_id"], "rejected", await make_user(f"rejecter-{uuid4()}@example.com"))
+    return basis
+
+
+async def _door_expired(target, other):
+    person = await make_user(f"late-{uuid4()}@example.com")
+    tool_call = await make_tool_call(person)
+    approval = await make_approval(tool_call, target.id, DOOR_RUN, expires_in="-1 minute")
+    await approve(approval, person)
+    return {"tool_call_id": tool_call, "approval_id": approval}
+
+
+async def _door_used(target, other):
+    tool_call, approval = await approved_on(target.id, DOOR_RUN)
+    await insert_execution(server_id=target.id, command=DOOR_RUN, approval_id=approval)
+    return {"tool_call_id": tool_call, "approval_id": approval}
+
+
+async def _door_another_server(target, other):
+    tool_call, approval = await approved_on(other.id, DOOR_RUN)
+    return {"tool_call_id": tool_call, "approval_id": approval}
+
+
+async def _door_another_command(target, other):
+    tool_call, approval = await approved_on(target.id, DOOR_RUN + "x")
+    return {"tool_call_id": tool_call, "approval_id": approval}
+
+
+async def _door_secret_name_left_out(target, other):
+    tool_call, approval = await approved_on(target.id, DOOR_RUN, ["DB_PASSWORD"])
+    return {"tool_call_id": tool_call, "approval_id": approval}
+
+
+async def _door_secret_name_added(target, other):
+    tool_call, approval = await approved_on(target.id, DOOR_RUN)
+    return {"tool_call_id": tool_call, "approval_id": approval, "secrets": ["DB_PASSWORD"]}
+
+
+async def _door_another_kind(target, other):
+    tool_call, approval = await approved_on(target.id, DOOR_RUN, kind="file_write")
+    return {"tool_call_id": tool_call, "approval_id": approval}
+
+
+async def _door_another_tool_call(target, other):
+    _, approval = await approved_on(target.id, DOOR_RUN)
+    other_call, _ = await approved_on(target.id, DOOR_RUN)
+    return {"tool_call_id": other_call, "approval_id": approval}
+
+
+async def _door_removed_allowlist_entry(target, other):
+    person = await make_user(f"lister-{uuid4()}@example.com")
+    entry = await make_allowlist_entry(target.id, DOOR_RUN, person)
+    await as_role(
+        "UPDATE command_allowlist SET removed_at = now(), removed_by_id = :by WHERE id = :id",
+        {"id": entry, "by": person},
+        API_ROLE,
+    )
+    return {"tool_call_id": await make_tool_call(person, risk_class="server_read"), "allowlist_id": entry}
+
+
+async def _door_allowlist_entry_with_a_secret(target, other):
+    person = await make_user(f"lister-{uuid4()}@example.com")
+    entry = await make_allowlist_entry(target.id, DOOR_RUN, person)
+    tool_call = await make_tool_call(person, risk_class="server_read")
+    return {"tool_call_id": tool_call, "allowlist_id": entry, "secrets": ["DB_PASSWORD"]}
+
+
+def _not_approved(why: str) -> dict:
+    return {"detail": {"reason": "not_approved", "why": why}}
+
+
+DOOR_BYPASSES = [
+    (_door_pending, _not_approved("approval_pending")),
+    (_door_rejected, _not_approved("approval_pending")),
+    (_door_expired, _not_approved("approval_expired")),
+    (_door_used, {"detail": "approval_used"}),
+    (_door_another_server, _not_approved("approval_mismatch")),
+    (_door_another_command, _not_approved("approval_mismatch")),
+    (_door_secret_name_left_out, _not_approved("approval_mismatch")),
+    (_door_secret_name_added, _not_approved("approval_mismatch")),
+    (_door_another_kind, _not_approved("approval_mismatch")),
+    (_door_another_tool_call, _not_approved("approval_mismatch")),
+    (_door_removed_allowlist_entry, _not_approved("allowlist_removed")),
+    (_door_allowlist_entry_with_a_secret, _not_approved("allowlist_mismatch")),
+]
+
+
+async def _execution_count() -> int:
+    return await as_role("SELECT count(*) FROM executions")
+
+
+@pytest.mark.parametrize(
+    ("bypass", "answer"), DOOR_BYPASSES, ids=[bypass.__name__.removeprefix("_door_") for bypass, _ in DOOR_BYPASSES]
+)
+async def test_each_bypass_asked_of_the_executors_door_answers_409_and_inserts_nothing(
+    executor_door, fake_server, bypass, answer
+):
+    target = await door_server(fake_server, "door-01")
+    other = await door_server(fake_server, "door-02")
+    await stored_secret("DB_PASSWORD", b"door-value", server_id=target.id)
+    basis = await bypass(target, other)
+    body = {"server_id": str(target.id), "command": DOOR_RUN, "secrets": basis.pop("secrets", [])}
+    body.update({name: str(value) for name, value in basis.items()})
+    executions, sign_ins = await _execution_count(), fake_server.sign_ins()
+
+    response = await executor_door.post("/internal/executions", json=body, headers=bearer())
+
+    assert (response.status_code, response.json()) == (409, answer)
+    assert await _execution_count() == executions
+    assert fake_server.sign_ins() == sign_ins
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["no-basis", "both-bases"])
+async def test_a_door_request_with_no_basis_or_both_is_refused_before_any_insert(executor_door, fake_server, both):
+    target = await door_server(fake_server, "door-01")
+    tool_call, approval = await approved_on(target.id, DOOR_RUN)
+    body = {"server_id": str(target.id), "command": DOOR_RUN, "tool_call_id": str(tool_call)}
+    if both:
+        entry = await make_allowlist_entry(target.id, DOOR_RUN, await make_user(f"lister-{uuid4()}@example.com"))
+        body.update(approval_id=str(approval), allowlist_id=str(entry))
+
+    response = await executor_door.post("/internal/executions", json=body, headers=bearer())
+
+    # The door's schema refuses it (422) before the trigger could: exactly one basis is part of the request's shape.
+    assert response.status_code == 422
+    assert await _execution_count() == 0
