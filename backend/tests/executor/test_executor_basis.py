@@ -122,6 +122,7 @@ async def test_started_names_the_basis_the_kind_and_the_person_asked_for(executo
     [started] = await audit_rows("execution.started")
     assert started.result_detail["basis"] == {"approval_id": str(approval_id)}
     assert started.result_detail["kind"] == "command"
+    assert started.result_detail["account"] == "megoo"
     assert started.context == {
         "execution_id": str(prepared.execution_id),
         "server_group_id": str(target.server_group_id),
@@ -419,3 +420,36 @@ async def test_unfinished_executions_are_closed_at_start(executor, executor_sess
     )
     assert finished.target_id == str(target.id)
     assert await close_unfinished(executor_sessions) == 0
+
+
+async def _running_as(fake_server, name: str, account: str) -> Server:
+    """A server pinned to the fake server whose commands run as the command account `account`."""
+    target = await server(fake_server, name)
+    settings = {"username": "megoo", "terminal_accounts": [], "vnc_port": None, "command_account": account}
+    async with owner_session() as session:
+        await session.execute(update(Server).where(Server.id == target.id).values(connection_settings=settings))
+        await session.commit()
+    return target
+
+
+async def test_commands_run_as_the_command_account_with_full_sudo(executor, fake_server):
+    target = await _running_as(fake_server, "run-01", "megoo-run")
+
+    result = await executor.execute(await approved_ask(target.id, "id -un; sudo -n id -u"))
+
+    assert (result.exit_status, result.output) == (0, "megoo-run\n0\n")
+    [started] = await audit_rows("execution.started")
+    assert started.result_detail["account"] == "megoo-run"
+
+
+async def test_a_command_account_that_refuses_the_commands_key_ends_with_key_refused(executor, fake_server):
+    # ops accepts only the platform's key.
+    target = await _running_as(fake_server, "run-02", "ops")
+    request = await approved_ask(target.id, "true")
+
+    with pytest.raises(ExecutionFailed) as failed:
+        await executor.execute(request)
+
+    assert failed.value.reason == "key_refused"
+    [row] = await _executions()
+    assert (await _result(row.id)).error == "key_refused"

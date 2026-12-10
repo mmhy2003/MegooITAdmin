@@ -53,7 +53,7 @@ class VaultDoor:
         self._transport = transport
         self._timeout = timeout
 
-    async def _ask(self, kind: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def _ask(self, kind: str, body: dict[str, Any] | None = None, *, path: str | None = None) -> dict[str, Any]:
         if not self._token:
             logger.error("VAULT_TOKEN is not set: the vault door cannot be asked")
             raise VaultUnavailable("VAULT_TOKEN is not set")
@@ -62,7 +62,9 @@ class VaultDoor:
                 base_url=self.url, transport=self._transport, timeout=self._timeout
             ) as client:
                 response = await client.post(
-                    f"/internal/openings/{kind}", json=body, headers={"Authorization": f"Bearer {self._token}"}
+                    path or f"/internal/openings/{kind}",
+                    json=body,
+                    headers={"Authorization": f"Bearer {self._token}"},
                 )
         except httpx.TransportError as exc:
             logger.debug("vault door: %s unreachable (%s)", kind, type(exc).__name__)
@@ -141,6 +143,16 @@ class VaultDoor:
         if step is not None and (not isinstance(step, int) or isinstance(step, bool)):
             raise _unreadable("totp-check")
         return step
+
+    async def command_account_check(self, server_id: UUID) -> tuple[str, str | None]:
+        """Whether the server's command account signs in with the commands key and has sudo: the status (not_run,
+        passed or failed) and, when it failed, why. The executor tries it: only it holds the commands key."""
+        kind = "command-account-check"
+        answer = await self._ask(kind, {"server_id": str(server_id)}, path="/internal/command-account-check")
+        status, reason = answer.get("status"), answer.get("reason")
+        if status not in ("not_run", "passed", "failed") or not (reason is None or isinstance(reason, str)):
+            raise _unreadable(kind)
+        return status, reason
 
 
 def _unreadable(kind: str) -> VaultUnavailable:

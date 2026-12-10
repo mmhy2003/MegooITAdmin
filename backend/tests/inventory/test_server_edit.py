@@ -66,7 +66,7 @@ async def test_the_owner_sets_the_terminal_accounts(api, clock):
         response = await owner.patch(f"/api/servers/{server.id}", json=TERMINAL_ACCOUNTS)
 
     assert response.status_code == 200, response.text
-    settings = {"username": "megoo", "terminal_accounts": ["ops"], "vnc_port": None}
+    settings = {"username": "megoo", "terminal_accounts": ["ops"], "vnc_port": None, "command_account": None}
     assert response.json()["connection_settings"] == settings
     assert (await stored(server.id)).connection_settings["terminal_accounts"] == ["ops"]
     (changed,) = await edit_events()
@@ -92,6 +92,25 @@ async def test_an_admin_of_the_group_sets_the_terminal_accounts_and_an_operator_
 
     assert response.status_code == 200, response.text
     assert response.json()["connection_settings"]["terminal_accounts"] == ["ops"]
+
+
+async def test_the_owner_sets_and_clears_the_command_account(api, clock):
+    staging = await make_group("staging")
+    server = await make_server(staging.id, "db-01")
+    url = f"/api/servers/{server.id}"
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        response = await owner.patch(url, json={"connection_settings": {"command_account": "megoo-run"}})
+        assert response.status_code == 200, response.text
+        assert response.json()["connection_settings"]["command_account"] == "megoo-run"
+        assert (await stored(server.id)).connection_settings["command_account"] == "megoo-run"
+
+        cleared = await owner.patch(url, json={"connection_settings": {"command_account": ""}})
+
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["connection_settings"]["command_account"] is None
+    first, second = await edit_events()
+    assert first.change["connection_settings"]["after"]["command_account"] == "megoo-run"
+    assert second.change["connection_settings"]["after"]["command_account"] is None
 
 
 async def test_an_address_edit_keeps_the_pin_and_drops_an_unpinned_candidate(api, clock):

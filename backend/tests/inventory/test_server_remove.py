@@ -43,7 +43,7 @@ async def test_an_admin_removes_a_server_and_its_tags(api, clock):
     assert deleted.change == {
         "address": {"before": "10.0.0.1", "after": None},
         "connection_settings": {
-            "before": {"username": "megoo", "terminal_accounts": [], "vnc_port": None},
+            "before": {"username": "megoo", "terminal_accounts": [], "vnc_port": None, "command_account": None},
             "after": None,
         },
         "group": {"before": "staging", "after": None},

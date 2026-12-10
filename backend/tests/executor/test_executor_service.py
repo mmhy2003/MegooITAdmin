@@ -185,6 +185,7 @@ async def test_started_holds_the_command_names_tool_and_limits_and_usage_rows_ar
         "tool": "db_backup",
         "timeout_seconds": 120,
         "max_output_bytes": 4096,
+        "account": "megoo",
         "basis": {"approval_id": str(request.approval_id)},
         "kind": "command",
     }

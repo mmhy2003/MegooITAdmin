@@ -34,6 +34,7 @@ from app.executor.script import NotExportable, build_script, quote
 from app.inventory.connection import ConnectionRefused, open_connection
 from app.inventory.models import Server
 from app.ssh import client
+from app.ssh import keys as ssh_keys
 from app.vault.backend import DatabaseSecretBackend
 from app.vault.crypto import MasterKey, VaultError
 from app.vault.models import Secret, SecretUsage
@@ -55,6 +56,11 @@ _SSH_REASONS: dict[type[client.SshFailure], str] = {
 
 def _ssh_reason(failure: client.SshFailure) -> str:
     return _SSH_REASONS.get(type(failure), "ssh_error")
+
+
+def _account_of(server: Server) -> str:
+    """The account the server's commands run as: its command account, else its login account."""
+    return server.connection_settings.get("command_account") or server.connection_settings["username"]
 
 
 class ExecutionFailed(Exception):
@@ -215,7 +221,8 @@ class Executor:
                         )
                     )
                 # record() last: it holds the audit chain lock until the commit.
-                await record(session, audit.started(execution_id, server, asked, names, timeout, cap))
+                event = audit.started(execution_id, server, asked, names, timeout, cap, _account_of(server))
+                await record(session, event)
                 await session.commit()
         except IntegrityError as error:
             # Closing the session rolled the transaction back: the refusal is recorded alone.
@@ -262,8 +269,13 @@ class Executor:
     async def _run(self, request: ExecutionRequest, prepared: Prepared) -> ExecutionResult:
         execution_id, server, asked = prepared.execution_id, prepared.server, prepared.asked
         started = time.monotonic()
+        # A command account signs in with the commands key only; the login account with the platform's key.
+        command_account = server.connection_settings.get("command_account")
         try:
-            async with open_connection(server, actor=audit.EXECUTOR, source=None) as conn:
+            key = ssh_keys.commands_key() if command_account else None
+            async with open_connection(
+                server, actor=audit.EXECUTOR, source=None, username=command_account, key=key
+            ) as conn:
                 info = await client.shell_of(conn)
                 # Without timeout nothing runs: the server could not end the command.
                 result = None

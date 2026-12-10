@@ -59,8 +59,11 @@ def _event(
     )
 
 
-def started(execution_id: UUID, server: Server, asked: Asked, names: tuple[str, ...], timeout: int, cap: int) -> Event:
-    """The use is recorded, before any value is opened. `names` are the stored spellings."""
+def started(
+    execution_id: UUID, server: Server, asked: Asked, names: tuple[str, ...], timeout: int, cap: int, account: str
+) -> Event:
+    """The use is recorded, before any value is opened. `names` are the stored spellings; `account` is the account
+    the command runs as."""
     request = asked.request
     detail = {
         "command": request.command,
@@ -68,6 +71,7 @@ def started(execution_id: UUID, server: Server, asked: Asked, names: tuple[str, 
         "tool": request.tool,
         "timeout_seconds": timeout,
         "max_output_bytes": cap,
+        "account": account,
     }
     return _event(EXECUTION_STARTED, execution_id, server.id, server, asked, Result.SUCCESS, detail)
 

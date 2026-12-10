@@ -868,7 +868,7 @@ def test_the_owner_pins_and_tests_the_fake_server_and_a_swapped_key_is_refused(o
     assert owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]}).status_code == 200
     result = owner.post(f"/api/servers/{server_id}/connection-test", timeout=30).json()
     assert result["ok"] is True, result
-    assert [c["status"] for c in result["checks"]] == ["passed"] * 7, result
+    assert [c["status"] for c in result["checks"]] == ["passed"] * 7 + ["not_run"], result
     assert _compose_with_fake_server("exec", "-T", "fake-server", "swap-host-key").returncode == 0
     refused = owner.post(f"/api/servers/{server_id}/connection-test", timeout=30).json()
     assert (refused["ok"], refused["reason"]) == (False, "host_key_changed")

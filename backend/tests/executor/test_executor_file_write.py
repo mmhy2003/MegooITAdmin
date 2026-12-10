@@ -4,6 +4,7 @@ Each refusal leaves the file as it was. The new content travels on stdin, never 
 
 import asyncio
 import hashlib
+import json
 import os
 from collections.abc import Iterator
 from uuid import uuid4
@@ -266,6 +267,32 @@ async def test_as_root_without_sudo_rights_is_permission_denied(executor, fake_s
 
         assert (result.error, result.exit_status) == ("permission_denied", None)
         assert _cat(fake_server, path) == TEXT
+    finally:
+        fake_server.exec("rm", "-f", path)
+
+
+async def test_as_root_writes_as_the_command_account_and_keeps_roots_ownership(executor, fake_server):
+    path = "/etc/megoo-test.conf"
+    _put(fake_server, path, TEXT, mode="0640", user=None)
+    try:
+        target = await server(fake_server, f"files-{uuid4().hex[:8]}")
+        settings = {"username": "megoo", "terminal_accounts": [], "vnc_port": None, "command_account": "megoo-run"}
+        async with owner_session() as session:
+            await session.execute(
+                text("UPDATE servers SET connection_settings = CAST(:s AS jsonb) WHERE id = :id"),
+                {"s": json.dumps(settings), "id": target.id},
+            )
+            await session.commit()
+        command = canonical(path, True, edits=[("80", "81")])
+        tool_call_id, approval_id = await approved(target.id, command, kind="file_write")
+
+        result = await executor.execute(
+            ask(target.id, command, tool_call_id=tool_call_id, approval_id=approval_id, kind="file_write")
+        )
+
+        assert (result.error, result.exit_status) == (None, 0)
+        assert _cat(fake_server, path) == TEXT.replace("80", "81")
+        assert _stat(fake_server, path) == "root 640"
     finally:
         fake_server.exec("rm", "-f", path)
 

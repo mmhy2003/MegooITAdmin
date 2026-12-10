@@ -1,23 +1,29 @@
 """The executor's vault door: openings for the backend, the collector, the logs worker and the gateway, each behind its
-own token, and a health route. A second app of the executor's process, on the vault network. It serves no
-documentation, every answer carries Cache-Control: no-store, and its logs name the caller, the kind and the outcome,
-never a value."""
+own token, the backend's try of a server's command account with the commands key, which never leaves, and a health
+route. A second app of the executor's process, on the vault network. It serves no documentation, every answer carries
+Cache-Control: no-store, and its logs name the caller, the kind and the outcome, never a value."""
 
 import base64
 import logging
+from typing import Literal
 from uuid import UUID
 
 import asyncssh
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
+from app.executor import audit
 from app.executor.openings import OpeningFailed, Openings
 from app.executor.vault_auth import caller_of, check_vault_tokens
+from app.inventory.connection import ConnectionRefused, open_connection
+from app.inventory.models import Server
+from app.ssh import client
+from app.ssh import keys as ssh_keys
 from app.vault.crypto import MasterKey
 
 logger = logging.getLogger("app.executor.vault")
@@ -57,6 +63,12 @@ class TotpCheckAsked(BaseModel):
     last_step: int | None
 
 
+class CommandAccountCheckAsked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    server_id: UUID
+
+
 class PasswordOpened(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -85,6 +97,43 @@ class TotpChecked(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     step: int | None
+
+
+class CommandAccountChecked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["not_run", "passed", "failed"]
+    # Why it failed or did not run: key_refused, unreachable, host_key_changed, no_sudo, ssh_error, or what refused
+    # the connection before it was tried.
+    reason: str | None
+
+
+async def _try_command_account(sessions: async_sessionmaker[AsyncSession], server_id: UUID) -> CommandAccountChecked:
+    """Signs in as the server's command account with the commands key and runs `sudo -n true`. Nothing the server
+    printed leaves: only the status and a fixed reason. 404 not_found for no such server."""
+    async with sessions() as session:
+        server = await session.scalar(select(Server).where(Server.id == server_id))
+    if server is None:
+        raise HTTPException(404, "not_found")
+    account = server.connection_settings.get("command_account")
+    if account is None:
+        return CommandAccountChecked(status="not_run", reason=None)
+    try:
+        key = ssh_keys.commands_key()
+        async with open_connection(server, actor=audit.EXECUTOR, source=None, username=account, key=key) as conn:
+            result = await client.run_command(
+                conn, ["sudo", "-n", "true"], timeout=client.COMMAND_TIMEOUT, max_output=1024
+            )
+    except ssh_keys.KeyNotReady:
+        raise HTTPException(503, "commands_key_not_ready") from None
+    except ConnectionRefused as refused:
+        status = "failed" if refused.detail == "host_key_changed" else "not_run"
+        return CommandAccountChecked(status=status, reason=refused.detail)
+    except client.SshFailure as failure:
+        return CommandAccountChecked(status="failed", reason=failure.reason)
+    if result.exit_status != 0:
+        return CommandAccountChecked(status="failed", reason="no_sudo")
+    return CommandAccountChecked(status="passed", reason=None)
 
 
 async def _open(request: Request, caller: str, kind: str, target_id: UUID | None = None) -> bytes:
@@ -162,6 +211,20 @@ def create_vault_app(
         except OpeningFailed as failed:
             raise HTTPException(failed.status, failed.detail) from None
         return TotpChecked(step=step)
+
+    @app.post("/internal/command-account-check")
+    async def command_account_check(
+        body: CommandAccountCheckAsked, request: Request, caller: str = Depends(caller_of)
+    ) -> CommandAccountChecked:
+        openings: Openings = request.app.state.openings
+        kind = "command-account-check"
+        try:
+            await openings.require(request, caller, kind)
+        except OpeningFailed as failed:
+            raise HTTPException(failed.status, failed.detail) from None
+        checked = await _try_command_account(request.app.state.sessions, body.server_id)
+        logger.info("vault door: %s %s %s", caller, kind, checked.reason or checked.status)
+        return checked
 
     @app.get("/internal/health")
     async def health(request: Request) -> dict[str, str]:

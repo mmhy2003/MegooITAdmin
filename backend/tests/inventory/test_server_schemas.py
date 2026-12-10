@@ -220,3 +220,31 @@ def test_a_vnc_port_out_of_range_fails(port):
 def test_a_vnc_port_on_windows_fails():
     with pytest.raises(ValidationError, match="vnc_port"):
         server(os="windows", port=3389, connection_settings={"vnc_port": 5900})
+
+
+def test_commands_run_as_the_login_account_by_default_and_an_empty_command_account_is_none():
+    assert ConnectionSettings().command_account is None
+    assert ConnectionSettings.model_validate({"username": "megoo"}).command_account is None
+    assert ConnectionSettings(command_account="").command_account is None
+    assert ConnectionSettings(command_account="  ").command_account is None
+
+
+def test_a_command_account_is_stripped():
+    assert ConnectionSettings(command_account=" megoo-run ").command_account == "megoo-run"
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"command_account": "root"},
+        {"command_account": " root "},
+        {"command_account": "megoo"},
+        {"username": "deploy", "command_account": "deploy"},
+        {"command_account": "Megoo-Run"},
+        {"command_account": "a b"},
+        {"command_account": "-x"},
+    ],
+)
+def test_a_bad_command_account_fails(settings):
+    with pytest.raises(ValidationError):
+        ConnectionSettings(**settings)

@@ -27,7 +27,8 @@ logger = logging.getLogger("app.executor.vault")
 
 KINDS = frozenset({"ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key", "model-key"})
 ALLOWED: dict[str, frozenset[str]] = {
-    "backend": frozenset(KINDS | {"totp-check"}),
+    # totp-check and command-account-check open no value: they are checks only the backend may ask for.
+    "backend": frozenset(KINDS | {"totp-check", "command-account-check"}),
     "collector": frozenset({"ssh-key"}),
     "logs": frozenset({"ssh-key"}),
     "gateway": frozenset({"model-key"}),

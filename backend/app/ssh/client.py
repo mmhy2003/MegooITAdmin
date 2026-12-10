@@ -140,14 +140,21 @@ async def fetch_host_key(address: str, port: int) -> str:
 
 @asynccontextmanager
 async def connect(
-    address: str, port: int, username: str, pinned: str, *, keepalive: float | None = None
+    address: str,
+    port: int,
+    username: str,
+    pinned: str,
+    *,
+    keepalive: float | None = None,
+    key: asyncssh.SSHKey | None = None,
 ) -> AsyncIterator[asyncssh.SSHClientConnection]:
-    """Signs in as `username` with the platform's key, only if the server presents the `pinned` host key. With
-    `keepalive`, a keepalive goes every that many seconds, and KEEPALIVE_COUNT unanswered ones close the connection."""
+    """Signs in as `username` with `key`, else the platform's key, only if the server presents the `pinned` host key.
+    With `keepalive`, a keepalive goes every that many seconds, and KEEPALIVE_COUNT unanswered ones close the
+    connection."""
     pinned_key = hostkeys.parse(pinned)
     # Before the try: a key the vault door does not hand over is vault_unavailable, not "unreachable".
     try:
-        client_key = await keys.client_key()
+        client_key = key or await keys.client_key()
     except VaultError:
         raise KeyUnavailable() from None
     client = _PinnedClient()
