@@ -164,6 +164,7 @@ describe("reasonText", () => {
     "ssh_error",
     "rdp_error",
     "vault_unavailable",
+    "command_account_failed",
   ];
 
   it("covers every reason", () => {

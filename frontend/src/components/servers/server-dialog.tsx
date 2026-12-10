@@ -24,6 +24,8 @@ import {
   addTerminalAccount,
   bodyOf,
   changesOf,
+  checkCommandAccount,
+  DEFAULT_COMMAND_ACCOUNT,
   DEFAULT_INTERVAL,
   DEFAULT_PORT,
   draftOf,
@@ -48,6 +50,8 @@ type Props = {
 };
 
 const OSES = Object.keys(OS_LABELS) as ServerOs[];
+/** Who approved commands run as: the login account, or a command account. */
+type RunAs = "login" | "account";
 /** Answers that mean the page shows what is no longer true. */
 const STALE_STATUSES = [403, 404];
 
@@ -77,12 +81,16 @@ function ServerForm({ server, groups, groupId, tags, onSaved, onStale }: FormPro
   const [draft, setDraft] = useState<ServerDraft>(() => draftOf(server, groupId));
   // A port other than the usual one of its OS was chosen on purpose, so the OS no longer moves it.
   const [portEdited, setPortEdited] = useState(draft.port !== DEFAULT_PORT[draft.os]);
+  // Kept apart from the draft, which holds "" while commands run as the login account.
+  const [runAs, setRunAs] = useState<RunAs>(draft.commandAccount === "" ? "login" : "account");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const changes = server ? changesOf(server, draft) : null;
   const unchanged = changes !== null && Object.keys(changes).length === 0;
   const login = draft.username.trim();
   const terminalAsLogin = draft.os === "linux" && login !== "" && draft.terminalAccounts.includes(login);
+  const commandAccountError =
+    draft.os === "linux" && runAs === "account" ? checkCommandAccount(draft.commandAccount, draft.username) : null;
   const target = server && draft.group_id !== server.group_id ? groups.find((g) => g.id === draft.group_id) : null;
 
   function set<K extends keyof ServerDraft>(key: K, value: ServerDraft[K]) {
@@ -97,6 +105,11 @@ function ServerForm({ server, groups, groupId, tags, onSaved, onStale }: FormPro
       // Windows is not sampled: it keeps the saved interval, so the hidden field changes nothing.
       interval: os === "windows" ? (server?.metrics_interval_seconds ?? DEFAULT_INTERVAL) : d.interval,
     }));
+  }
+
+  function chooseRunAs(choice: RunAs) {
+    setRunAs(choice);
+    set("commandAccount", choice === "account" ? DEFAULT_COMMAND_ACCOUNT : "");
   }
 
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -273,6 +286,49 @@ function ServerForm({ server, groups, groupId, tags, onSaved, onStale }: FormPro
             )}
           </div>
         )}
+        {draft.os === "linux" && (
+          <div className="space-y-2">
+            <Label htmlFor="server-run-as">Commands run as</Label>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={runAs} onValueChange={(choice) => chooseRunAs(choice as RunAs)}>
+                <SelectTrigger
+                  id="server-run-as"
+                  aria-label="Commands run as"
+                  aria-describedby="server-run-as-hint"
+                  className="w-64"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="login">{`${login || "megoo"} (the login account)`}</SelectItem>
+                  <SelectItem value="account">A command account</SelectItem>
+                </SelectContent>
+              </Select>
+              {runAs === "account" && (
+                <Input
+                  id="server-command-account"
+                  aria-label="Command account"
+                  required
+                  maxLength={32}
+                  className="w-48"
+                  aria-invalid={commandAccountError !== null}
+                  aria-describedby={commandAccountError ? "server-command-account-error" : undefined}
+                  value={draft.commandAccount}
+                  onChange={(e) => set("commandAccount", e.target.value)}
+                />
+              )}
+            </div>
+            <p id="server-run-as-hint" className="text-sm text-muted-foreground">
+              An account with full sudo that accepts only the commands key. Approved commands then run as root when they
+              use sudo.
+            </p>
+            {commandAccountError && (
+              <p id="server-command-account-error" className="text-sm text-destructive">
+                {commandAccountError}
+              </p>
+            )}
+          </div>
+        )}
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="server-role">Role</Label>
@@ -313,7 +369,7 @@ function ServerForm({ server, groups, groupId, tags, onSaved, onStale }: FormPro
           <TagInput id="server-tags" value={draft.tags} onChange={(t) => set("tags", t)} suggestions={tags} />
         </div>
         <DialogFooter>
-          <Button type="submit" disabled={busy || unchanged}>
+          <Button type="submit" disabled={busy || unchanged || commandAccountError !== null}>
             {server ? "Save" : "Register server"}
           </Button>
         </DialogFooter>

@@ -141,6 +141,11 @@ export const CONNECTION_REASONS: Record<ConnectionReason, { title: string; advic
     advice: "Check the port, and that Remote Desktop is on with Network Level Authentication.",
   },
   vault_unavailable: { title: "The vault is not answering", advice: SSH_KEY_WAITS },
+  command_account_failed: {
+    title: "The command account does not work.",
+    advice:
+      "Run the setup script on the server again with --commands-key (see Platform access), or let commands run as the login account.",
+  },
 };
 
 /** The title and advice shown for a failed connection or key fetch. */

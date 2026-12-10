@@ -7,11 +7,19 @@ export const MAX_TAGS = 20;
 /** An account a terminal may sign in as: a lowercase Linux user name, as the backend checks it. */
 export const TERMINAL_ACCOUNT_PATTERN = /^[a-z_][a-z0-9_.-]{0,31}$/;
 export const MAX_TERMINAL_ACCOUNTS = 8;
+/** The account a command account is named when the person chooses one. */
+export const DEFAULT_COMMAND_ACCOUNT = "megoo-run";
 /**
- * The login account the platform uses, the accounts a terminal may open as (none: terminals are off), and the port of
- * a Linux server's VNC desktop (none: no desktop). A row stored before VNC ports has no `vnc_port`.
+ * The login account the platform uses, the accounts a terminal may open as (none: terminals are off), the port of a
+ * Linux server's VNC desktop (none: no desktop) and the account approved commands run as (none: the login account).
+ * A row stored before VNC ports has no `vnc_port`, one stored before command accounts no `command_account`.
  */
-export type ConnectionSettings = { username: string; terminal_accounts: string[]; vnc_port?: number | null };
+export type ConnectionSettings = {
+  username: string;
+  terminal_accounts: string[];
+  vnc_port?: number | null;
+  command_account?: string | null;
+};
 export type HostKeyState = "none" | "not_pinned" | "pinned" | "changed";
 /** The key a server presented when it no longer matched the pinned one. */
 export type HostKeyOffer = { fingerprint: string; type: string; at: string };
@@ -77,7 +85,8 @@ export type ConnectionReason =
   | "account_check_failed"
   | "ssh_error"
   | "rdp_error"
-  | "vault_unavailable";
+  | "vault_unavailable"
+  | "command_account_failed";
 export type CheckName =
   | "host_key"
   | "platform_key"
@@ -85,7 +94,8 @@ export type CheckName =
   | "not_in_docker_group"
   | "in_log_groups"
   | "sudo_checker"
-  | "sudo_limited";
+  | "sudo_limited"
+  | "command_account";
 export type CheckStatus = "passed" | "failed" | "not_run";
 export type ConnectionCheck = { name: CheckName; status: CheckStatus };
 export type ConnectionTestResult = { ok: boolean; reason: ConnectionReason | null; checks: ConnectionCheck[] };
@@ -106,13 +116,25 @@ export const CHECK_LABELS: Record<CheckName, string> = {
   in_log_groups: "The account is in systemd-journal and adm",
   sudo_checker: "megoo-ctl answers through sudo",
   sudo_limited: "sudo allows only megoo-ctl",
+  command_account: "Command account",
+};
+/** What a check's status means, beside its word, where the word alone says too little. */
+export const CHECK_STATUS_NOTES: Partial<Record<CheckName, Record<CheckStatus, string>>> = {
+  command_account: {
+    passed: "signs in with the commands key and may use sudo",
+    failed: "the commands key was refused, or sudo did not answer",
+    not_run: "commands run as the login account",
+  },
 };
 export const CHECK_STATUS_LABELS: Record<CheckStatus, string> = {
   passed: "Passed",
   failed: "Failed",
   not_run: "Not checked",
 };
-/** What the dialog edits; port is a number, role "" when none, the VNC port as typed ("" when none). */
+/**
+ * What the dialog edits; port is a number, role "" when none, the VNC port as typed ("" when none), the command account
+ * "" when commands run as the login account.
+ */
 export type ServerDraft = {
   name: string;
   address: string;
@@ -125,6 +147,7 @@ export type ServerDraft = {
   username: string;
   terminalAccounts: string[];
   vncPort: string;
+  commandAccount: string;
 };
 /** The body of POST /api/servers. */
 export type ServerBody = {
@@ -218,6 +241,21 @@ export function addTerminalAccount(accounts: string[], raw: string): string[] | 
   return [...accounts, account];
 }
 
+/** Why `raw` cannot be the command account of a server signing in as `username`, or null when it can (or is empty). */
+export function checkCommandAccount(raw: string, username: string): string | null {
+  const account = raw.trim();
+  if (account === "") return null;
+  if (!TERMINAL_ACCOUNT_PATTERN.test(account)) {
+    return "Use a Linux user name: lowercase letters, digits, dots, dashes and underscores, up to 32.";
+  }
+  if (account === "root") return "Commands may not run as root.";
+  const login = username.trim();
+  if (account === login) {
+    return `The command account must not be the login account: choose ${login} (the login account) instead.`;
+  }
+  return null;
+}
+
 /** What the dialog starts from: the server, or a new Linux server in the group. */
 export function draftOf(server: Server | null, groupId: string): ServerDraft {
   if (server === null) {
@@ -233,6 +271,7 @@ export function draftOf(server: Server | null, groupId: string): ServerDraft {
       username: DEFAULT_USERNAME,
       terminalAccounts: [],
       vncPort: "",
+      commandAccount: "",
     };
   }
   return {
@@ -247,13 +286,17 @@ export function draftOf(server: Server | null, groupId: string): ServerDraft {
     username: server.connection_settings.username,
     terminalAccounts: server.connection_settings.terminal_accounts,
     vncPort: String(server.connection_settings.vnc_port ?? ""),
+    commandAccount: server.connection_settings.command_account ?? "",
   };
 }
 
-/** The draft as the API takes it: trimmed, no empty role, tags sorted, a VNC port only for Linux. */
+/**
+ * The draft as the API takes it: trimmed, no empty role, tags sorted, a VNC port and a command account only for Linux.
+ */
 export function bodyOf(draft: ServerDraft): ServerBody {
   const role = draft.role.trim();
   const vncPort = draft.vncPort.trim();
+  const commandAccount = draft.commandAccount.trim();
   return {
     name: draft.name.trim(),
     address: draft.address.trim(),
@@ -267,6 +310,7 @@ export function bodyOf(draft: ServerDraft): ServerBody {
       username: draft.username.trim(),
       terminal_accounts: draft.terminalAccounts,
       vnc_port: draft.os === "linux" && vncPort !== "" ? Number(vncPort) : null,
+      command_account: draft.os === "linux" && commandAccount !== "" ? commandAccount : null,
     },
   };
 }
@@ -289,7 +333,8 @@ export function changesOf(server: Server, draft: ServerDraft): Partial<ServerBod
   if (
     body.connection_settings.username !== settings.username ||
     body.connection_settings.terminal_accounts.join(" ") !== settings.terminal_accounts.join(" ") ||
-    body.connection_settings.vnc_port !== (settings.vnc_port ?? null)
+    body.connection_settings.vnc_port !== (settings.vnc_port ?? null) ||
+    body.connection_settings.command_account !== (settings.command_account ?? null)
   ) {
     changes.connection_settings = body.connection_settings;
   }
