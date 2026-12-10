@@ -458,6 +458,13 @@ async def test_no_canary_leaks_through_any_feature(
         timeout=60,
     )
     assert ran.status_code == 200 and ran.json()["output"] == "[REDACTED:CANARY_SECRET]\n", ran.text
+    # The stored output is a place to look too: the tables place reads every row of executions.
+    async with owner_session() as session:
+        output = await session.scalar(
+            text("SELECT output FROM executions WHERE id = :id"), {"id": ran.json()["execution_id"]}
+        )
+    assert output == "[REDACTED:CANARY_SECRET]\n"
+    assert any(table == "executions" for table, _ in await PLACE["tables"](seen))
 
     # 10. Every opening the collector, the logs worker and the gateway may not ask, each refused.
     asks = {

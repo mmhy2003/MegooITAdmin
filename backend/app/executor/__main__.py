@@ -16,6 +16,7 @@ from app.core.db import SessionLocal
 from app.core.serve import serve_all
 from app.executor.auth import check_token_setting
 from app.executor.main import create_app, exec_address, vault_address
+from app.executor.service import close_unfinished
 from app.executor.vault_auth import check_vault_tokens
 from app.executor.vault_door import create_vault_app
 from app.ssh import keys as ssh_keys
@@ -33,6 +34,8 @@ async def _start() -> None:
         await session.commit()
     logger.info(_MESSAGES[result].format(path=keys.key_path(), fp=fp))
     key = keys.load_key_file()
+    closed = await close_unfinished(SessionLocal)
+    logger.info("Executions closed as interrupted: %d.", closed)
     outcome, fp = await platform_key.ensure(SessionLocal, key, Path(settings.ssh_key_file))
     log = logger.warning if outcome is platform_key.Outcome.CONFLICT else logger.info
     log("The platform SSH key %s: %s.", fp, outcome)

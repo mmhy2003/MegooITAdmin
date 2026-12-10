@@ -2,16 +2,26 @@
 and its row goes in with its secret uses and execution.started before any value is opened. The database's trigger
 decides: a refused row is recorded as execution.refused with the trigger's reason, and nothing is opened or run."""
 
+import socket
 import uuid
 from uuid import UUID
 
 import pytest
-from approvals_helpers import API_ROLE, as_role, make_allowlist_entry, make_approval, make_tool_call, make_user
+from approvals_helpers import (
+    API_ROLE,
+    as_role,
+    insert_execution,
+    make_allowlist_entry,
+    make_approval,
+    make_tool_call,
+    make_user,
+)
 from conftest import owner_session
-from executor_helpers import approved, ask, audit_rows, bearer, server, stored_secret
-from sqlalchemy import text
+from executor_helpers import approved, approved_ask, ask, audit_rows, bearer, server, stored_secret
+from sqlalchemy import text, update
 
-from app.executor.service import ExecutionFailed
+from app.executor.service import ExecutionFailed, close_unfinished
+from app.inventory.models import Server
 from app.vault.backend import DatabaseSecretBackend
 
 VALUE = b"correct horse battery staple"
@@ -36,6 +46,20 @@ async def _usage() -> list:
 async def _openings() -> int:
     async with owner_session() as session:
         return await session.scalar(text("SELECT count(*) FROM vault_openings"))
+
+
+async def _result(execution_id: UUID):
+    """The execution's result columns, read as the owner."""
+    async with owner_session() as session:
+        return (
+            await session.execute(
+                text(
+                    "SELECT exit_status, timed_out, error, output, output_bytes, truncated, duration_ms, shell,"
+                    " finished_at FROM executions WHERE id = :id"
+                ),
+                {"id": execution_id},
+            )
+        ).one()
 
 
 async def _person_of(tool_call_id: UUID) -> tuple[str, str, str]:
@@ -319,3 +343,79 @@ async def test_a_file_write_names_no_secret(executor_door):
     response = await executor_door.post("/internal/executions", json=body, headers=bearer())
 
     assert response.status_code == 422
+
+
+async def test_the_result_is_stored_on_the_execution(executor, fake_server):
+    target = await server(fake_server, "db-01")
+    await stored_secret("DB_PASSWORD", VALUE, server_id=target.id)
+    command = 'echo "$DB_PASSWORD"; echo done'
+
+    result = await executor.execute(await approved_ask(target.id, command, ["DB_PASSWORD"]))
+
+    row = await _result(result.execution_id)
+    assert (row.exit_status, row.timed_out, row.error) == (0, False, None)
+    assert row.output == result.output == "[REDACTED:DB_PASSWORD]\ndone\n"
+    assert VALUE.decode() not in row.output
+    assert (row.output_bytes, row.truncated) == (result.output_bytes, False)
+    assert (row.duration_ms, row.shell) == (result.duration_ms, result.shell)
+    assert row.shell in ("bash", "sh")
+    assert row.finished_at is not None
+    [finished] = await audit_rows("execution.finished")
+    assert finished.context["execution_id"] == str(result.execution_id)
+
+
+def _closed_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+async def test_a_failure_after_the_insert_is_stored_as_error(executor, fake_server):
+    target = await server(fake_server, "gone-01")
+    request = await approved_ask(target.id, "true")
+    async with owner_session() as session:
+        await session.execute(
+            update(Server).where(Server.id == target.id).values(address="127.0.0.1", port=_closed_port())
+        )
+        await session.commit()
+
+    with pytest.raises(ExecutionFailed) as failed:
+        await executor.execute(request)
+
+    assert failed.value.reason == "unreachable"
+    [row] = await _executions()
+    result = await _result(row.id)
+    assert (result.error, result.exit_status, result.output, result.shell) == ("unreachable", None, None, None)
+    assert result.finished_at is not None
+
+
+async def test_a_nul_byte_in_the_output_is_stored_replaced(executor, fake_server):
+    target = await server(fake_server, "web-01")
+
+    result = await executor.execute(await approved_ask(target.id, "printf 'a\\000b'"))
+
+    assert (await _result(result.execution_id)).output == "a\ufffdb"
+    assert result.output == "a\ufffdb"
+
+
+async def test_unfinished_executions_are_closed_at_start(executor, executor_sessions, fake_server):
+    target = await server(fake_server, "web-01")
+    tool_call_id, approval_id = await approved(target.id, "uptime")
+    execution_id = await insert_execution(
+        server_id=target.id, command="uptime", approval_id=approval_id, tool_call_id=tool_call_id, role=None
+    )
+
+    assert await close_unfinished(executor_sessions) == 1
+
+    row = await _result(execution_id)
+    assert (row.error, row.exit_status) == ("interrupted", None)
+    assert row.finished_at is not None
+    [finished] = await audit_rows("execution.finished")
+    assert (finished.result, finished.result_detail["reason"]) == ("error", "interrupted")
+    assert finished.result_detail["basis"] == {"approval_id": str(approval_id)}
+    assert (finished.context["execution_id"], finished.context["tool_call_id"]) == (
+        str(execution_id),
+        str(tool_call_id),
+    )
+    assert finished.target_id == str(target.id)
+    assert await close_unfinished(executor_sessions) == 0

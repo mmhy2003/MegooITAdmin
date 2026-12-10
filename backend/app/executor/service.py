@@ -4,7 +4,8 @@ The checks come first and open nothing. Then the execution is recorded and commi
 basis (an approval or an allowlist entry; the database's trigger lets it in or refuses it), the secret_usage rows
 linked to it, and execution.started. Only then are the values opened, so a value is never opened without a record.
 Then the script, the export lines and the command, goes to a shell's stdin on the server, and the output is redacted,
-then cut.
+then cut. The result is written on the row with execution.finished; a row left unfinished when the executor stopped is
+closed as interrupted at its next start.
 
 No message, repr, exception, event or log line holds a value or anything computed from one: secrets are named."""
 
@@ -14,7 +15,7 @@ import time
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -38,6 +39,8 @@ from app.vault.usable import usable_secrets
 from app.vault.value import SecretValue
 
 logger = logging.getLogger("app.executor")
+
+INTERRUPTED = "interrupted"
 
 # The reasons of a failure to reach the server or of a broken connection; any other SshFailure is ssh_error.
 _SSH_REASONS: dict[type[client.SshFailure], str] = {
@@ -110,18 +113,28 @@ class Executor:
         )
         return ExecutionFailed(status, reason, why)
 
-    async def _finish(self, execution_id: UUID, event: Event) -> None:
-        """execution.finished in its own transaction. A failed write is logged: the caller still gets the answer."""
+    async def _finish(self, execution_id: UUID, event: Event, **result: object) -> None:
+        """The result on the row and execution.finished, in one transaction of their own. A failed write is logged:
+        the caller still gets the answer."""
         try:
-            await self._record_alone(event)
+            async with self._sessions() as session:
+                await session.execute(
+                    update(Execution)
+                    .where(Execution.id == execution_id)
+                    .values(finished_at=func.now(), **result)
+                    .execution_options(synchronize_session=False)
+                )
+                # record() last: it holds the audit chain lock until the commit.
+                await record(session, event)
+                await session.commit()
         except (AuditChainBusy, SQLAlchemyError, OSError):
             logger.exception("execution %s: execution.finished could not be written", execution_id)
 
     async def _end(
         self, execution_id: UUID, server: Server, asked: Asked, reason: str, status: int = 409
     ) -> ExecutionFailed:
-        """execution.finished with the result error, after the use was recorded."""
-        await self._finish(execution_id, audit.finished_error(execution_id, server, asked, reason))
+        """The result error and execution.finished, after the use was recorded."""
+        await self._finish(execution_id, audit.finished_error(execution_id, server, asked, reason), error=reason)
         logger.info("execution %s on %s ended: %s", execution_id, server.name, reason)
         return ExecutionFailed(status, reason)
 
@@ -282,7 +295,19 @@ class Executor:
             truncated=cut.truncated,
             output_sha256=cut.sha256,
         )
-        await self._finish(execution_id, event)
+        # The stored output and the answer are the same text; PostgreSQL's text holds no NUL.
+        output = cut.output.decode("utf-8", "replace").replace("\x00", "\ufffd")
+        await self._finish(
+            execution_id,
+            event,
+            exit_status=result.exit_status,
+            timed_out=timed_out,
+            output=output,
+            output_bytes=result.output_bytes,
+            truncated=cut.truncated,
+            duration_ms=duration_ms,
+            shell=info.shell,
+        )
         outcome = "timed out" if timed_out else f"exit {result.exit_status}"
         logger.info(
             "execution %s on %s ran: %s (secrets %s)",
@@ -295,10 +320,61 @@ class Executor:
             execution_id=execution_id,
             kind=request.kind,
             exit_status=result.exit_status,
-            output=cut.output.decode("utf-8", "replace"),
+            output=output,
             output_bytes=result.output_bytes,
             truncated=cut.truncated,
             timed_out=timed_out,
             shell=info.shell,
             duration_ms=duration_ms,
         )
+
+
+async def close_unfinished(sessions: async_sessionmaker[AsyncSession]) -> int:
+    """Closes every execution left without a result, because the executor stopped while it ran: its error is
+    interrupted, and each gets its execution.finished, in one transaction. Returns how many were closed."""
+    async with sessions() as session:
+        rows = (
+            await session.execute(
+                update(Execution)
+                .where(Execution.finished_at.is_(None))
+                .values(finished_at=func.now(), error=INTERRUPTED)
+                .returning(
+                    Execution.id,
+                    Execution.approval_id,
+                    Execution.allowlist_id,
+                    Execution.tool_call_id,
+                    Execution.kind,
+                    Execution.server_id,
+                    Execution.server_name,
+                )
+                .execution_options(synchronize_session=False)
+            )
+        ).all()
+        events = []
+        for row in rows:
+            person, agent_session_id = await who_asked(session, row.tool_call_id)
+            server = None
+            if row.server_id is not None:
+                server = await session.scalar(select(Server).where(Server.id == row.server_id))
+            if row.approval_id is not None:
+                basis = {"approval_id": str(row.approval_id)}
+            else:
+                basis = {"allowlist_id": str(row.allowlist_id)}
+            events.append(
+                audit.interrupted(
+                    row.id,
+                    row.server_id,
+                    row.server_name,
+                    server,
+                    row.tool_call_id,
+                    row.kind,
+                    basis,
+                    person,
+                    agent_session_id,
+                )
+            )
+        # record() last: it holds the audit chain lock until the commit.
+        for event in events:
+            await record(session, event)
+        await session.commit()
+    return len(rows)

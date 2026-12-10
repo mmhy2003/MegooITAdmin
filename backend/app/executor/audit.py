@@ -116,6 +116,34 @@ def finished_error(execution_id: UUID, server: Server, asked: Asked, reason: str
     return _event(EXECUTION_FINISHED, execution_id, server.id, server, asked, Result.ERROR, {"reason": reason})
 
 
+def interrupted(
+    execution_id: UUID,
+    server_id: UUID | None,
+    server_name: str,
+    server: Server | None,
+    tool_call_id: UUID,
+    kind: str,
+    basis: dict[str, str],
+    person: Person | None,
+    agent_session_id: UUID | None,
+) -> Event:
+    """An execution left without a result when the executor stopped, closed at its next start. Told from its row:
+    the request is gone, and the server may be too."""
+    found = context(execution_id, server)
+    found["tool_call_id"] = str(tool_call_id)
+    if agent_session_id is not None:
+        found["agent_session_id"] = str(agent_session_id)
+    return Event(
+        action=EXECUTION_FINISHED,
+        actor=EXECUTOR,
+        result=Result.ERROR,
+        on_behalf_of=person,
+        target=Target(type="server", id=str(server_id) if server_id else None, name=server_name),
+        context=found,
+        result_detail={"reason": "interrupted", "basis": basis, "kind": kind},
+    )
+
+
 def access_denied(source: Source) -> Event:
     """A caller at the door with a wrong or missing token."""
     return Event(action=ACCESS_DENIED, actor=EXECUTOR, result=Result.FAILURE, source=source)
