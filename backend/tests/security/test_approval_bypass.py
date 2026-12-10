@@ -143,6 +143,21 @@ async def test_an_approvals_content_cannot_change(world: World, change: str):
     await refused("approvals_state_check", f"UPDATE approvals SET {change} WHERE id = :id", params)
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        "kind = 'file_write'",
+        """classification = '{"rule": "probe", "model_asked": false}'""",
+        "flags = '{secret_path}'",
+    ],
+    ids=["kind", "classification", "flags"],
+)
+async def test_kind_classification_and_flags_never_change(world: World, change: str):
+    approval = await make_approval(world.tool_call, world.server, COMMAND)
+
+    await refused("approvals_state_check", f"UPDATE approvals SET {change} WHERE id = :id", {"id": approval})
+
+
 async def test_a_removed_server_leaves_its_approval_with_no_server(world: World):
     approval = await make_approval(world.tool_call, world.server, COMMAND)
 
@@ -222,14 +237,16 @@ ROLES_THAT_EXECUTE = [EXECUTOR_ROLE, None]
 ROLE_IDS = ["executor", "owner"]
 
 
-async def execution_refused(constraint: str, **execution) -> None:
-    """Asserts that inserting the execution is refused with a check violation of the named constraint, and that the
-    error does not hold the command."""
+async def execution_refused(constraint: str, *, detail: str | None = None, **execution) -> None:
+    """Asserts that inserting the execution is refused with a check violation of the named constraint (and its
+    DETAIL, when given), and that the error does not hold the command."""
     with pytest.raises(DBAPIError) as exc:
         await insert_execution(**execution)
     assert exc.value.orig.sqlstate == CHECK_VIOLATION
     assert constraint in str(exc.value.orig)
     assert CANARY not in str(exc.value.orig)
+    if detail is not None:
+        assert exc.value.orig.__cause__.detail == detail
 
 
 async def approved(world: World, command: str = RUN, secret_names: list[str] | None = None) -> UUID:
@@ -326,6 +343,55 @@ async def test_an_execution_with_a_secret_name_added_or_left_out_is_refused(
     )
 
 
+@pytest.mark.parametrize(("approved_kind", "executed_kind"), [("command", "file_write"), ("file_write", "command")])
+@pytest.mark.parametrize("role", ROLES_THAT_EXECUTE, ids=ROLE_IDS)
+async def test_an_execution_of_another_kind_is_refused(
+    world: World, role: str | None, approved_kind: str, executed_kind: str
+):
+    approval = await make_approval(world.tool_call, world.server, RUN, kind=approved_kind)
+    await approve(approval, world.admin)
+
+    await execution_refused(
+        "executions_approval_check",
+        detail="The kind differs from the approval.",
+        server_id=world.server,
+        command=RUN,
+        approval_id=approval,
+        kind=executed_kind,
+        role=role,
+    )
+
+
+@pytest.mark.parametrize("role", ROLES_THAT_EXECUTE, ids=ROLE_IDS)
+async def test_an_execution_for_another_tool_call_is_refused(world: World, role: str | None):
+    approval = await approved(world)
+
+    await execution_refused(
+        "executions_approval_check",
+        detail="The tool call differs from the approval.",
+        server_id=world.server,
+        command=RUN,
+        approval_id=approval,
+        tool_call_id=await make_tool_call(world.owner),
+        role=role,
+    )
+
+
+@pytest.mark.parametrize("role", ROLES_THAT_EXECUTE, ids=ROLE_IDS)
+async def test_an_allowlist_entry_allows_only_a_command(world: World, role: str | None):
+    entry = await make_allowlist_entry(world.server, RUN, world.admin)
+
+    await execution_refused(
+        "executions_approval_check",
+        detail="An execution allowed by an allowlist entry is a command.",
+        server_id=world.server,
+        command=RUN,
+        allowlist_id=entry,
+        kind="file_write",
+        role=role,
+    )
+
+
 @pytest.mark.parametrize("role", ROLES_THAT_EXECUTE, ids=ROLE_IDS)
 async def test_an_approval_is_used_once(world: World, role: str | None):
     approval = await approved(world)
@@ -341,10 +407,10 @@ async def test_an_approval_is_used_once(world: World, role: str | None):
 async def test_an_approval_is_used_once_from_two_connections_at_once(world: World, role: str | None):
     approval = await approved(world)
     insert = text(
-        "INSERT INTO executions (id, approval_id, server_id, server_name, command)"
-        " VALUES (gen_random_uuid(), :approval, :server, 'probe', :command)"
+        "INSERT INTO executions (id, approval_id, tool_call_id, server_id, server_name, command)"
+        " VALUES (gen_random_uuid(), :approval, :tool_call, :server, 'probe', :command)"
     )
-    params = {"approval": approval, "server": world.server, "command": RUN}
+    params = {"approval": approval, "tool_call": world.tool_call, "server": world.server, "command": RUN}
 
     async with owner_session() as a, owner_session() as b:
         if role is not None:
@@ -511,6 +577,16 @@ async def test_an_executions_basis_and_command_cannot_change(world: World, chang
         params["other_approval"] = await approved(world, command="uptime")
     if ":entry" in change:
         params["entry"] = await make_allowlist_entry(world.server, RUN, world.admin)
+    await refused("executions_immutable_check", f"UPDATE executions SET {change} WHERE id = :id", params)
+
+
+@pytest.mark.parametrize("change", ["kind = 'file_write'", "tool_call_id = :other"], ids=["kind", "tool_call_id"])
+async def test_an_executions_kind_and_tool_call_never_change(world: World, change: str):
+    execution = await executed(world)
+
+    params = {"id": execution}
+    if ":other" in change:
+        params["other"] = await make_tool_call(world.owner)
     await refused("executions_immutable_check", f"UPDATE executions SET {change} WHERE id = :id", params)
 
 

@@ -21,6 +21,7 @@ from sqlalchemy import (
     func,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -29,6 +30,9 @@ from app.core.db import Base
 APPROVAL_RISK_CLASSES = ("server_read", "change", "destructive")
 APPROVAL_STATES = ("pending", "approved", "rejected", "expired", "replaced")
 SHELLS = ("bash", "sh")
+# What an approval and its execution hold: a shell command, or a file write's JSON text (a path and its edits).
+APPROVAL_KINDS = ("command", "file_write")
+APPROVAL_FLAGS = ("secret_path",)
 
 
 def _in(values) -> str:
@@ -71,7 +75,8 @@ class AllowlistEntry(Base):
 class Approval(Base):
     """A request to run one exact command on one server with its secret names, which a person decides. The several
     approvals of one tool call (servers, or the steps of a plan) share it. The database fills in `request_hash`, and
-    an edited command is a new approval that replaces this one."""
+    an edited command is a new approval that replaces this one. A `file_write` approval holds a file write's JSON text
+    as its command."""
 
     __tablename__ = "approvals"
     __table_args__ = (
@@ -109,6 +114,8 @@ class Approval(Base):
         ),
         CheckConstraint("(state = 'pending') = (decided_at IS NULL)", name="approvals_decided_check"),
         CheckConstraint("(replaces_id IS NULL) = (edited_by_id IS NULL)", name="approvals_edit_check"),
+        CheckConstraint(f"kind IN ({_in(APPROVAL_KINDS)})", name="approvals_kind_check"),
+        CheckConstraint(f"flags <@ ARRAY[{_in(APPROVAL_FLAGS)}]::text[]", name="approvals_flags_check"),
         UniqueConstraint("replaces_id", name="approvals_replaces_id_key"),
         Index("approvals_tool_call_id_idx", "tool_call_id"),
         Index("approvals_pending_idx", "expires_at", postgresql_where=text("state = 'pending'")),
@@ -122,6 +129,11 @@ class Approval(Base):
     command: Mapped[str] = mapped_column(Text)
     secret_names: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
     risk_class: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(Text, server_default=text("'command'"))
+    # How the class was found: {"rule", "model_asked", "model", "steered", "silent", "probabilities"}.
+    classification: Mapped[dict | None] = mapped_column(JSONB)
+    # Marks for the approver, such as a known secret path. Like the command, they never change.
+    flags: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
     request_hash: Mapped[bytes] = mapped_column(LargeBinary)
     state: Mapped[str] = mapped_column(Text, server_default=text("'pending'"))
     replaces_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
@@ -141,8 +153,9 @@ class Approval(Base):
 
 
 class Execution(Base):
-    """One command run on one server by the executor, on exactly one basis: an approval, used once, or an allowlist
-    entry. The output is redacted and cut to the size cap; no result is set before the execution ends."""
+    """One command (or file write) run on one server by the executor for a tool call, on exactly one basis: an
+    approval of the same kind and tool call, used once, or an allowlist entry of a command. The output is redacted
+    and cut to the size cap; no result is set before the execution ends."""
 
     __tablename__ = "executions"
     __table_args__ = (
@@ -150,10 +163,12 @@ class Execution(Base):
         ForeignKeyConstraint(["approval_id"], ["approvals.id"], name="executions_approval_id_fkey"),
         ForeignKeyConstraint(["allowlist_id"], ["command_allowlist.id"], name="executions_allowlist_id_fkey"),
         ForeignKeyConstraint(["server_id"], ["servers.id"], ondelete="SET NULL", name="executions_server_id_fkey"),
+        ForeignKeyConstraint(["tool_call_id"], ["tool_calls.id"], name="executions_tool_call_id_fkey"),
         CheckConstraint("(approval_id IS NULL) <> (allowlist_id IS NULL)", name="executions_basis_check"),
         CheckConstraint("char_length(command) BETWEEN 1 AND 16384", name="executions_command_check"),
         CheckConstraint("cardinality(secret_names) <= 16", name="executions_secret_names_check"),
         CheckConstraint(f"shell IN ({_in(SHELLS)})", name="executions_shell_check"),
+        CheckConstraint(f"kind IN ({_in(APPROVAL_KINDS)})", name="executions_kind_check"),
         CheckConstraint(
             "finished_at IS NOT NULL OR (exit_status IS NULL AND timed_out IS NULL AND error IS NULL"
             " AND output IS NULL AND output_bytes IS NULL AND truncated IS NULL AND duration_ms IS NULL"
@@ -163,11 +178,15 @@ class Execution(Base):
         UniqueConstraint("approval_id", name="executions_approval_id_key"),
         Index("executions_allowlist_id_idx", "allowlist_id"),
         Index("executions_started_idx", "started_at"),
+        Index("executions_tool_call_id_idx", "tool_call_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
     approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     allowlist_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    # The tool call it runs for; with an approval, the approval's own.
+    tool_call_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(Text, server_default=text("'command'"))
     server_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     server_name: Mapped[str] = mapped_column(Text)
     command: Mapped[str] = mapped_column(Text)

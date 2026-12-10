@@ -1019,5 +1019,49 @@ def test_the_gateway_opening_the_model_key_is_recorded():
         _execute(f"DELETE FROM vault_openings WHERE id = {probe}")
 
 
+def _engine_columns() -> list:
+    return _fetch(
+        "SELECT count(*) FROM information_schema.columns WHERE (table_name, column_name) IN ("
+        " ('server_groups', 'destructive_approval'), ('server_groups', 'own_session_approvals'),"
+        " ('approvals', 'kind'), ('approvals', 'classification'), ('approvals', 'flags'),"
+        " ('executions', 'kind'), ('executions', 'tool_call_id'), ('secret_usage', 'execution_id'))"
+    )
+
+
+def _executor_reads() -> list:
+    return _fetch(
+        "SELECT has_column_privilege('megooitadmin_executor', 'tool_calls', 'session_id', 'SELECT'),"
+        " has_column_privilege('megooitadmin_executor', 'agent_sessions', 'user_id', 'SELECT'),"
+        " has_column_privilege('megooitadmin_executor', 'users', 'name', 'SELECT'),"
+        " has_table_privilege('megooitadmin_gateway', 'log_file_allowlist', 'SELECT')"
+    )
+
+
+def test_0028_goes_down_and_up():
+    command.downgrade(_config(), "0027")
+    try:
+        assert _engine_columns() == [(0,)]
+        assert _executor_reads() == [(False, False, False, False)]
+    finally:
+        upgrade_to_head()
+    assert _engine_columns() == [(8,)]
+    assert _executor_reads() == [(True, True, True, True)]
+
+
+def test_0028_gives_existing_groups_the_strictest_destructive_rule_and_own_session_approvals():
+    command.downgrade(_config(), "0027")
+    try:
+        _execute("INSERT INTO server_groups (id, name) VALUES (gen_random_uuid(), 'Migration probe group 0028')")
+    finally:
+        upgrade_to_head()
+    try:
+        assert _fetch(
+            "SELECT destructive_approval, own_session_approvals FROM server_groups"
+            " WHERE name = 'Migration probe group 0028'"
+        ) == [("two_approvers_with_codes", True)]
+    finally:
+        _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0028'")
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

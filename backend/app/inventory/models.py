@@ -18,11 +18,15 @@ from sqlalchemy import (
     false,
     func,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
+
+# What a destructive approval needs in a group: one approver with a code, two approvers, or two each with a code.
+DESTRUCTIVE_APPROVALS = ("one_with_code", "two_approvers", "two_approvers_with_codes")
 
 
 class ServerGroup(Base):
@@ -34,6 +38,10 @@ class ServerGroup(Base):
         CheckConstraint("session_idle_minutes BETWEEN 1 AND 240", name="server_groups_session_idle_minutes_check"),
         CheckConstraint(
             "session_recording_days BETWEEN 1 AND 3650", name="server_groups_session_recording_days_check"
+        ),
+        CheckConstraint(
+            "destructive_approval IN (" + ", ".join(f"'{v}'" for v in DESTRUCTIVE_APPROVALS) + ")",
+            name="server_groups_destructive_approval_check",
         ),
     )
 
@@ -54,6 +62,10 @@ class ServerGroup(Base):
     # Whether its desktops may share the clipboard, and its RDP desktops a drive.
     session_desktop_clipboard: Mapped[bool] = mapped_column(Boolean, server_default=false())
     session_desktop_drive: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    # The approval policy: what a destructive approval needs, and whether a person may approve their own session's
+    # proposals.
+    destructive_approval: Mapped[str] = mapped_column(Text, server_default=text("'two_approvers_with_codes'"))
+    own_session_approvals: Mapped[bool] = mapped_column(Boolean, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

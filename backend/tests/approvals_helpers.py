@@ -1,7 +1,7 @@
 """Shared helpers of the approval-bypass suite: the rows an execution needs, inserted as the owner or as a role."""
 
 from collections.abc import Sequence
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from conftest import owner_session
 from sqlalchemy import text
@@ -56,22 +56,24 @@ async def make_approval(
     secret_names: Sequence[str] = (),
     *,
     risk_class: str = "change",
+    kind: str = "command",
     role: str | None = GATEWAY_ROLE,
     expires_in: str = "15 minutes",
 ) -> UUID:
     """Inserts a pending approval as `role` and returns its ID. It sends an empty hash: the trigger replaces it. A
     negative interval ('-1 minute') makes one already past its expiry."""
     return await as_role(
-        "INSERT INTO approvals (id, tool_call_id, server_id, server_name, command, secret_names, risk_class,"
+        "INSERT INTO approvals (id, tool_call_id, server_id, server_name, command, secret_names, risk_class, kind,"
         " request_hash, expires_at)"
         " VALUES (gen_random_uuid(), :tool_call, :server, 'probe', :command, CAST(:names AS text[]), :risk_class,"
-        " '\\x'::bytea, now() + CAST(CAST(:expires_in AS text) AS interval)) RETURNING id",
+        " :kind, '\\x'::bytea, now() + CAST(CAST(:expires_in AS text) AS interval)) RETURNING id",
         {
             "tool_call": tool_call_id,
             "server": server_id,
             "command": command,
             "names": list(secret_names),
             "risk_class": risk_class,
+            "kind": kind,
             "expires_in": expires_in,
         },
         role,
@@ -141,16 +143,26 @@ async def insert_execution(
     secret_names: Sequence[str] = (),
     approval_id: UUID | None = None,
     allowlist_id: UUID | None = None,
+    tool_call_id: UUID | None = None,
+    kind: str = "command",
     role: str | None = EXECUTOR_ROLE,
 ) -> UUID:
-    """Inserts an execution as `role`, or as the owner when None, and returns its ID."""
+    """Inserts an execution as `role`, or as the owner when None, and returns its ID. Without `tool_call_id` it takes
+    the approval's tool call, or makes one of a new person (an allowlist entry, or an approval that does not exist)."""
+    if tool_call_id is None and approval_id is not None:
+        tool_call_id = await as_role("SELECT tool_call_id FROM approvals WHERE id = :id", {"id": approval_id})
+    if tool_call_id is None:
+        tool_call_id = await make_tool_call(await make_user(f"probe-{uuid4()}@example.com"), risk_class="server_read")
     return await as_role(
-        "INSERT INTO executions (id, approval_id, allowlist_id, server_id, server_name, command, secret_names)"
-        " VALUES (gen_random_uuid(), :approval, :allowlist, :server, 'probe', :command, CAST(:names AS text[]))"
-        " RETURNING id",
+        "INSERT INTO executions (id, approval_id, allowlist_id, tool_call_id, kind, server_id, server_name, command,"
+        " secret_names)"
+        " VALUES (gen_random_uuid(), :approval, :allowlist, :tool_call, :kind, :server, 'probe', :command,"
+        " CAST(:names AS text[])) RETURNING id",
         {
             "approval": approval_id,
             "allowlist": allowlist_id,
+            "tool_call": tool_call_id,
+            "kind": kind,
             "server": server_id,
             "command": command,
             "names": list(secret_names),

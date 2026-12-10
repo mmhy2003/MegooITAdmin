@@ -122,6 +122,7 @@ class SecretUsage(Base):
         PrimaryKeyConstraint("id", name="secret_usage_pkey"),
         ForeignKeyConstraint(["secret_id"], ["secrets.id"], ondelete="CASCADE", name="secret_usage_secret_id_fkey"),
         ForeignKeyConstraint(["server_id"], ["servers.id"], ondelete="SET NULL", name="secret_usage_server_id_fkey"),
+        ForeignKeyConstraint(["execution_id"], ["executions.id"], name="secret_usage_execution_id_fkey"),
         Index("secret_usage_secret_id_used_at_idx", "secret_id", "used_at"),
     )
 
@@ -130,6 +131,8 @@ class SecretUsage(Base):
     server_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     server_name: Mapped[str | None] = mapped_column(Text)
     tool: Mapped[str | None] = mapped_column(Text)
+    # The execution that used it; empty for uses recorded before executions were (migration 0028).
+    execution_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
