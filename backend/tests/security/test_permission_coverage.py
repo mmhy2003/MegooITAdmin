@@ -142,6 +142,18 @@ def test_the_approval_policy_routes_need_a_visible_group_or_the_owner():
     assert requirements.get(("PUT", policy)) == "owner"
 
 
+def test_the_allowlist_routes_need_an_admin_of_the_servers_group():
+    requirements = {
+        (method, context.path): access_requirement(context)
+        for context in api_routes(create_app())
+        for method in context.original_route.methods
+    }
+    collection = "/api/servers/{server_id}/allowlist"
+    assert requirements.get(("GET", collection)) == "admin"
+    assert requirements.get(("POST", collection)) == "admin"
+    assert requirements.get(("DELETE", f"{collection}/{{entry_id}}")) == "admin"
+
+
 def test_the_protected_process_routes_need_a_visible_group_or_an_admin():
     requirements = {
         (method, context.path): access_requirement(context)

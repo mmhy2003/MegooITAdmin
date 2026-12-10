@@ -40,6 +40,30 @@ class EditCommandIn(BaseModel):
         return value
 
 
+class AllowlistIn(BaseModel):
+    """An exact command to pre-approve on a server, as it will run."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    command: str = Field(min_length=1, max_length=16384)
+
+    @field_validator("command")
+    @classmethod
+    def _no_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("a command holds no NUL character")
+        return value
+
+
+class AllowlistEntryOut(BaseModel):
+    """A live allowlist entry and who added it."""
+
+    id: UUID
+    command: str
+    created_by: str | None
+    created_at: datetime
+
+
 class RejectIn(BaseModel):
     """Why the person rejects a proposal; the agent is told."""
 
