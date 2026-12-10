@@ -30,7 +30,7 @@ from collector_helpers import FAST, eventually, metric_rows, parts, pinned_serve
 from conftest import owner_session
 from decision_stub import DecisionStub
 from desktop_helpers import desktop_server, open_desktop
-from executor_helpers import bearer, stored_secret
+from executor_helpers import approved_body, bearer, stored_secret
 from executor_helpers import server as executor_server
 from logs_helpers import log_file
 from remote_helpers import next_text, open_terminal, terminal_server
@@ -453,7 +453,7 @@ async def test_no_canary_leaks_through_any_feature(
     # 9. One execution with the agent secret, through the executor's door.
     ran = await executor_door.post(
         "/internal/executions",
-        json={"server_id": str(target.id), "command": 'echo "$CANARY_SECRET"', "secrets": ["CANARY_SECRET"]},
+        json=await approved_body(target.id, 'echo "$CANARY_SECRET"', ["CANARY_SECRET"]),
         headers=bearer(),
         timeout=60,
     )

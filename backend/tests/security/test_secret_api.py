@@ -9,7 +9,7 @@ import os
 import pytest
 from auth_helpers import make_group, make_server
 from conftest import owner_session
-from executor_helpers import bearer, server
+from executor_helpers import approved_body, bearer, server
 from httpx import Response
 from secrets_helpers import person
 from sqlalchemy import text
@@ -164,7 +164,7 @@ async def test_a_secret_created_through_the_api_is_injected_and_its_use_logged(a
         assert created.status_code == 201, created.text
         ran = await executor_door.post(
             "/internal/executions",
-            json={"server_id": str(target.id), "command": 'printf %s "$TEST_SECRET"', "secrets": ["TEST_SECRET"]},
+            json=await approved_body(target.id, 'printf %s "$TEST_SECRET"', ["TEST_SECRET"]),
             headers=bearer(),
             timeout=60,
         )

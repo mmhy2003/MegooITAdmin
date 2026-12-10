@@ -5,8 +5,9 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from types import EllipsisType
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
+from approvals_helpers import approve, make_approval, make_tool_call, make_user
 from collector_helpers import pinned_server
 from conftest import owner_session
 from httpx import ASGITransport, AsyncClient
@@ -73,8 +74,57 @@ async def usage_rows(secret_id: UUID) -> list[Any]:
         return list(rows)
 
 
-def ask(server_id: UUID, command: str = "true", secrets: Iterable[str] = (), **fields: Any) -> ExecutionRequest:
-    return ExecutionRequest(server_id=server_id, command=command, secrets=list(secrets), **fields)
+async def approved(
+    server_id: UUID | None,
+    command: str = "true",
+    secrets: Iterable[str] = (),
+    kind: str = "command",
+    risk_class: str = "change",
+) -> tuple[UUID, UUID]:
+    """A tool call of a new person and its approval for this server, command and secret names, approved by that
+    person (with a second factor for the destructive class). Returns (tool_call_id, approval_id)."""
+    person = await make_user(f"asker-{uuid4()}@example.com")
+    tool_call_id = await make_tool_call(person, risk_class=risk_class)
+    approval_id = await make_approval(
+        tool_call_id, server_id, command, tuple(secrets), risk_class=risk_class, kind=kind
+    )
+    await approve(approval_id, person, second_factor=risk_class == "destructive")
+    return tool_call_id, approval_id
+
+
+def ask(
+    server_id: UUID,
+    command: str = "true",
+    secrets: Iterable[str] = (),
+    *,
+    tool_call_id: UUID,
+    approval_id: UUID | None = None,
+    allowlist_id: UUID | None = None,
+    **fields: Any,
+) -> ExecutionRequest:
+    return ExecutionRequest(
+        server_id=server_id,
+        command=command,
+        secrets=list(secrets),
+        tool_call_id=tool_call_id,
+        approval_id=approval_id,
+        allowlist_id=allowlist_id,
+        **fields,
+    )
+
+
+async def approved_ask(
+    server_id: UUID, command: str = "true", secrets: Iterable[str] = (), **fields: Any
+) -> ExecutionRequest:
+    """A request on an approval made and approved for exactly this server, command and secret names."""
+    tool_call_id, approval_id = await approved(server_id, command, secrets)
+    return ask(server_id, command, secrets, tool_call_id=tool_call_id, approval_id=approval_id, **fields)
+
+
+async def approved_body(server_id: UUID, command: str = "true", secrets: Iterable[str] = (), **fields: Any) -> dict:
+    """The door's JSON body of approved_ask."""
+    request = await approved_ask(server_id, command, secrets, **fields)
+    return request.model_dump(mode="json", exclude_none=True)
 
 
 @contextmanager

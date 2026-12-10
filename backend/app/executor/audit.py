@@ -1,10 +1,12 @@
 """The executor's audit events. Each names its server as the target and carries the execution's ID, and the server's
-group when it is known, in the context. No event holds a value or the output: only secret names, and the output's size,
-whether it was cut and its SHA-256."""
+group when it is known, in the context. An execution's events also name its basis and kind, carry its tool call and
+agent session in the context, and the person who asked as on_behalf_of. No event holds a value or the output: only
+secret names, and the output's size, whether it was cut and its SHA-256."""
 
+from dataclasses import dataclass
 from uuid import UUID
 
-from app.audit import Actor, Event, Result, Source, Target
+from app.audit import Actor, Event, Person, Result, Source, Target
 from app.executor.schemas import ExecutionRequest
 from app.inventory.models import Server
 
@@ -18,6 +20,16 @@ SSH_KEY_CREATED = "platform.ssh_key.created"
 SSH_KEY_TAKEN_OVER = "platform.ssh_key.taken_over"
 
 
+@dataclass(frozen=True)
+class Asked:
+    """What an execution was asked on: the request (its basis, kind and tool call), and the agent session that made
+    the tool call and its person, None when they are not found."""
+
+    request: ExecutionRequest
+    person: Person | None = None
+    agent_session_id: UUID | None = None
+
+
 def server_target(server_id: UUID, name: str | None) -> Target:
     return Target(type="server", id=str(server_id), name=name)
 
@@ -29,21 +41,27 @@ def context(execution_id: UUID, server: Server | None) -> dict[str, str]:
     return found
 
 
-def _event(action: str, execution_id: UUID, server_id: UUID, server: Server | None, result: Result, detail) -> Event:
+def _event(
+    action: str, execution_id: UUID, server_id: UUID, server: Server | None, asked: Asked, result: Result, detail
+) -> Event:
+    found = context(execution_id, server)
+    found["tool_call_id"] = str(asked.request.tool_call_id)
+    if asked.agent_session_id is not None:
+        found["agent_session_id"] = str(asked.agent_session_id)
     return Event(
         action=action,
         actor=EXECUTOR,
         result=result,
+        on_behalf_of=asked.person,
         target=server_target(server_id, server.name if server else None),
-        context=context(execution_id, server),
-        result_detail=detail,
+        context=found,
+        result_detail={**detail, "basis": asked.request.basis, "kind": asked.request.kind},
     )
 
 
-def started(
-    execution_id: UUID, server: Server, request: ExecutionRequest, names: tuple[str, ...], timeout: int, cap: int
-) -> Event:
+def started(execution_id: UUID, server: Server, asked: Asked, names: tuple[str, ...], timeout: int, cap: int) -> Event:
     """The use is recorded, before any value is opened. `names` are the stored spellings."""
+    request = asked.request
     detail = {
         "command": request.command,
         "secrets": list(names),
@@ -51,20 +69,25 @@ def started(
         "timeout_seconds": timeout,
         "max_output_bytes": cap,
     }
-    return _event(EXECUTION_STARTED, execution_id, server.id, server, Result.SUCCESS, detail)
+    return _event(EXECUTION_STARTED, execution_id, server.id, server, asked, Result.SUCCESS, detail)
 
 
 def refused(
-    execution_id: UUID, server_id: UUID, server: Server | None, reason: str, request: ExecutionRequest
+    execution_id: UUID, server_id: UUID, server: Server | None, asked: Asked, reason: str, why: str | None = None
 ) -> Event:
-    """A check failed: nothing was opened and nothing ran. The secrets as the caller named them."""
+    """A check failed, or the database refused the execution's row (then `why` says which check of its basis):
+    nothing was opened and nothing ran. The secrets as the caller named them."""
+    request = asked.request
     detail = {"reason": reason, "secrets": list(request.secrets), "tool": request.tool}
-    return _event(EXECUTION_REFUSED, execution_id, server_id, server, Result.FAILURE, detail)
+    if why is not None:
+        detail["why"] = why
+    return _event(EXECUTION_REFUSED, execution_id, server_id, server, asked, Result.FAILURE, detail)
 
 
 def finished(
     execution_id: UUID,
     server: Server,
+    asked: Asked,
     *,
     exit_status: int | None,
     timed_out: bool,
@@ -85,12 +108,12 @@ def finished(
         "output_sha256": output_sha256,
     }
     result = Result.SUCCESS if exit_status == 0 and not timed_out else Result.FAILURE
-    return _event(EXECUTION_FINISHED, execution_id, server.id, server, result, detail)
+    return _event(EXECUTION_FINISHED, execution_id, server.id, server, asked, result, detail)
 
 
-def finished_error(execution_id: UUID, server: Server, reason: str) -> Event:
+def finished_error(execution_id: UUID, server: Server, asked: Asked, reason: str) -> Event:
     """The execution ended after its use was recorded, without the command having run, or with the connection broken."""
-    return _event(EXECUTION_FINISHED, execution_id, server.id, server, Result.ERROR, {"reason": reason})
+    return _event(EXECUTION_FINISHED, execution_id, server.id, server, asked, Result.ERROR, {"reason": reason})
 
 
 def access_denied(source: Source) -> Event:

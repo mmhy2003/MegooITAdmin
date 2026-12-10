@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.executor.auth import check_token_setting, require_token
+from app.executor.basis import NOT_APPROVED
 from app.executor.schemas import ExecutionRequest, ExecutionResult
 from app.executor.service import ExecutionFailed, Executor
 from app.vault.crypto import MasterKey
@@ -55,6 +56,8 @@ def create_app(
         try:
             return await request.app.state.executor.execute(body)
         except ExecutionFailed as failed:
+            if failed.reason == NOT_APPROVED:
+                raise HTTPException(failed.status, {"reason": failed.reason, "why": failed.why}) from None
             raise HTTPException(failed.status, failed.reason) from None
 
     @app.get("/internal/health")

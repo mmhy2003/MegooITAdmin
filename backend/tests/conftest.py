@@ -242,10 +242,11 @@ async def clean_auth(empty_audit_log):
     # (its tags cascade) before the server groups that hold them, and the setup code. Secrets go first: a group that
     # still holds one cannot be deleted (their values, grants and usage cascade). The agent tables go before users:
     # a person's conversations, the tool calls and messages in them, and the approvals, executions and allowlist
-    # entries, do not cascade.
+    # entries, do not cascade. The secret uses go before the executions they name.
     async with owner_session() as session:
         await session.execute(text("DELETE FROM auth_setup"))
         for table in (
+            "secret_usage",
             "executions",
             "approvals",
             "command_allowlist",
