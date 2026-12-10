@@ -3,7 +3,8 @@
 MegooITAdmin signs in to a Linux server as one account, `megoo` by default, never as root. One script,
 `megoo-setup.sh`, prepares that account on each server. Test connection on the server page then checks seven
 things: the host key, the platform's key, not root, not in `docker`, in the log groups, `megoo-ctl` answers through
-sudo, and sudo allows nothing else.
+sudo, and sudo allows nothing else. An eighth check covers the command account, when the server has one (see
+[A command account](#a-command-account)).
 
 ## What the script does
 
@@ -107,6 +108,11 @@ change: it still allows only `megoo-ctl`.
 `--check` checks the command account whenever it exists (`megoo-run`, or the one `--commands-user` names): not root,
 not in `docker`, one key limited with `from=`, and sudo allows it everything. A command account that `--commands-user`
 names but that does not exist fails the check.
+
+Then choose the account under Edit → Commands run as on the server page, and press Test connection. Its eighth
+check, Command account, signs in as that account with the commands key and runs `sudo -n true`. It passes when both
+work, fails when the account refuses the key or sudo asks for a password, and is not run while commands run as the
+login account.
 
 To remove it, as root on the server (for another name, use it in both commands):
 
@@ -365,13 +371,17 @@ them is protected, under the same rules as a process, or when they cannot be rea
 
 ## What the executor runs
 
-When a command that uses stored secrets is run on a server, the executor signs in as the server's account and runs
+An approved command runs as the server's command account when it has one, signed in with the commands key, and as
+its login account otherwise, which may run only `megoo-ctl` with sudo. The executor runs
 `timeout -k 5 <seconds> bash --noprofile --norc -s`, or `timeout -k 5 <seconds> sh -s` on a server without bash.
 It writes the `export` lines and then the command to that shell's stdin, so the values never appear in a command
 line or in a shell history.
 
 - The server needs `timeout` (coreutils).
-- Nothing is installed and the executor writes no file. The command itself may.
+- Nothing is installed and the executor writes no file for a command. The command itself may.
+- An approved file write reads the file, applies the exact edits only if each old text is found once, writes the
+  result to a temporary file beside it that keeps its owner and mode, and renames it over the file, only if the file
+  still holds what was read. With `as_root` both run under `sudo -n`, which only a command account allows.
 - A command that passes a value as an argument, such as `mysqldump -p"$DB_PASSWORD"`, shows the value in `ps` while
   it runs. The executor cannot prevent that: the admin who approves the command is the control.
 
@@ -400,7 +410,7 @@ The Owner prepares one real test server by hand (agents never connect to a manag
 2. Run the command from the card with the platform's address as `--from`, and see `The server is ready.`
 3. Register the server, then pin its host key after comparing the fingerprint
    (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`).
-4. Press Test connection: seven checks pass.
+4. Press Test connection: seven checks pass, and Command account is not run.
 5. Run `sudo sh megoo-setup.sh --check` on the server once more: it still says `The server is ready.`
 6. Authorize the key for a terminal account (see [Terminal accounts](#terminal-accounts)), add it under Edit →
    Terminal accounts, press Connect and see a shell; the audit log shows the session's open and close.

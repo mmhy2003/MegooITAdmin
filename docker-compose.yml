@@ -144,11 +144,13 @@ services:
       <<: *healthcheck-timing
 
   executor:
-    # The backend's image with another command: it opens stored secrets in memory and runs one command on one server
-    # over SSH, with the values written to the remote shell's stdin. Its execution door listens only on its exec
-    # address (the alias executor-door, port 8100), where agent containers never are: on servers, the backend and the
-    # workers could reach it too. Only the gateway calls it, with EXECUTOR_TOKEN, which make up writes: without the
-    # token the door stays shut. Its second door, the vault door, listens only on its vault address (the alias
+    # The backend's image with another command: it runs an approved command or file write on one server over SSH, as
+    # the server's login account, or as its command account with the commands key, which only the executor holds. It
+    # records each execution first, and the database refuses one without its approval or allowlist entry; then it
+    # opens the named secrets in memory and writes their values to the remote shell's stdin. Its execution door
+    # listens only on its exec address (the alias executor-door, port 8100), where agent containers never are: on
+    # servers, the backend and the workers could reach it too. Only the gateway calls it, with EXECUTOR_TOKEN, which
+    # make up writes. Its second door, the vault door, listens only on its vault address (the alias
     # vault-door, port 8101): the backend, the collector, the logs worker and the gateway ask it to open their
     # credentials, each with its own token, and it answers each only what that caller may have.
     image: ghcr.io/mmhy2003/megooitadmin-backend:${MEGOOITADMIN_VERSION:-latest}

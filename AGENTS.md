@@ -54,7 +54,8 @@ Run these before any merge:
   `TEST_DATABASE_EXECUTOR_URL` for the executor's role and `TEST_DATABASE_GATEWAY_URL` for the gateway's role. The
   `image` set sets `IMAGE_EXECUTOR_DATABASE_URL` and `IMAGE_GATEWAY_DATABASE_URL` too.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
-  does not start; its tests call `sweep()` themselves.
+  does not start, and `APPROVAL_SWEEPER=false`, so the sweeper that marks undecided approvals past their time expired
+  does not start either; the tests of each call `sweep()` themselves.
   Under `-n` each worker past gw0 starts its own copy of the test set (`test-1` … `test-7` in `megoocolab.toml`),
   so 8 workers at most: a larger `-n` stops before any test. Whole files go to one worker. A focused run of one or
   a few files goes without `-n`. Nobody starts a `test-K` set by hand; one left held by a killed run is removed
@@ -81,14 +82,17 @@ Run these before any merge:
   command and secret names, or a live allowlist entry for the same server and command with no secret. It also checks
   that an approval is used once (two connections too), that only a pending approval changes and approved is final,
   that a destructive approval needs a different second approver or a second factor, that executions and allowlist
-  entries keep their content, and which role may insert, decide or delete what. The canary suite
+  entries keep their content, and which role may insert, decide or delete what. It also tries an execution of
+  another kind or for another tool call than its approval, and repeats every bypass as a request to the executor's
+  door, which answers 409 and inserts nothing. The canary suite
   (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of every vault-held kind (the platform's SSH
   key, a desktop password, a webhook URL, a Telegram bot token, the email
   password, a recording key, authenticator secrets) and an agent secret. It runs every feature that opens one once:
   a code sign-in and an enrolment, a desktop, a channel test and a delivery, a terminal and its replay, a connection
-  test, a collector stream, a log source and an execution. It also asks every opening the collector and the logs
-  worker may not ask. It then finds no form of any canary in any table, audit event, log record, API answer, vault
-  door refusal, Valkey key or message, and no file in the old SSH key folder. Every credential column holds only
+  test, a collector stream, a log source, an execution, and a proposal naming the agent secret, run end to end. It
+  also asks every opening the collector and the logs worker may not ask. It then finds no form of any canary in any
+  table, audit event, log record, API answer, vault door refusal, Valkey key or message, and no file in the old SSH
+  key folder. Every credential column holds only
   sealed blobs, only `app/vault/legacy.py` calls `auth_key()`, and only the re-seal imports it. Phase 4 adds prompts
   and transcripts to its places to look, and Phase 6 the search index. The secret-API suite sends a canary value
   through every secrets route and refusal and finds it in no answer, event, log or table; no response model has a
@@ -98,7 +102,8 @@ Run these before any merge:
   form, every table, the executor's logs, and a value cut across the cap. The vault-storage suite covers
   the vault's tables: only `megooitadmin_executor` selects `secret_values.wrapped_key` and `ciphertext`, the API
   seals a value but never opens it, a stored canary appears nowhere in the database, and a group secret stays on
-  its group's servers. The remote-access suite covers the terminal (`WS /api/ws/terminal`), the Owner's watch
+  its group's servers. No vault door call returns the commands key, and only the executor's role selects its sealed
+  blob. The remote-access suite covers the terminal (`WS /api/ws/terminal`), the Owner's watch
   socket (`WS /api/ws/terminal/watch`) and the recordings: encrypted pieces in `session_recording_chunks`,
   replayed only by Owners and Auditors. It also covers the Files panel's routes
   (`/api/remote-sessions/{id}/files…`): only the session's own person and sign-in, the File transfer switch,
@@ -110,8 +115,9 @@ Run these before any merge:
   process-actions suite also covers unit and container actions: a unit or a container with a protected member, or
   whose members cannot be read, refuses them, and Manage services and containers guards both routes. The gateway
   suite (`tests/security/test_gateway.py`) finds no canary value or session token in any tool answer, tool call
-  row, event or log; the gateway's role cannot read `secret_values`, `agent_messages` or people's credentials, and
-  cannot insert an execution; and a hidden server answers as a missing one.
+  row, event or log, the five server tools' answers, approvals and events included; the gateway's role cannot read
+  `secret_values`, `agent_messages` or people's credentials, and cannot insert an execution or decide an approval;
+  and a hidden server answers as a missing one.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
   `python tools/release/versions.py check`. `make release-check` runs `check` and `plan` and belongs to a release
   (step 6 below), because `plan` passes only there.
@@ -170,8 +176,9 @@ that file. CI does not replace the checks above: run them before you push.
   remote-access suite covers the desktop sockets, the desktop recordings and the Shared drive routes against it. Never connect to a real Windows
   server or any other real desktop from the checks.
 - The fake server is prepared by `backend/app/ssh/megoo-setup.sh`, like a real one. It has `megoo` plus the wrong
-  accounts `megoo-docker`, `megoo-root`, `megoo-nologs`, `megoo-nosudo` and `megoo-wide`, and `ops`, a plain
-  terminal account without sudo.
+  accounts `megoo-docker`, `megoo-root`, `megoo-nologs`, `megoo-nosudo` and `megoo-wide`, `ops`, a plain
+  terminal account without sudo, and `megoo-run`, the command account with full sudo, which the script prepares with
+  the tests' commands key (`--commands-key`).
 - You have no access to production. Don't try to reach it.
 
 ## Versioning and releases
