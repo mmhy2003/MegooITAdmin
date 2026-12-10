@@ -14,6 +14,18 @@ fail() {
 	exit 0
 }
 
+# The path a name resolves to, with any newline it holds: $(...) drops trailing newlines, so readlink's output is
+# followed by "x", then that and readlink's own newline are cut. A resolved path with a newline is refused, since the
+# status line could not carry it.
+resolve() {
+	resolved=$(readlink -f -- "$1" && echo x)
+	resolved=${resolved%??}
+	case $resolved in
+	*'
+'*) fail "$2" ;;
+	esac
+}
+
 path=$1
 mode=$2
 
@@ -21,13 +33,13 @@ if [ "$mode" = new ]; then
 	if [ -e "$path" ] || [ -L "$path" ]; then fail file_exists; fi
 	folder=$(dirname -- "$path")
 	[ -d "$folder" ] || fail file_not_found
-	resolved=$(readlink -f -- "$folder")
+	resolve "$folder" file_not_found
 	echo "ok ${resolved%/}/$(basename -- "$path") new"
 	exit 0
 fi
 
 [ -e "$path" ] || fail file_not_found
-resolved=$(readlink -f -- "$path")
+resolve "$path" not_a_regular_file
 [ -f "$resolved" ] || fail not_a_regular_file
 [ -r "$resolved" ] || fail permission_denied
 # shellcheck disable=SC2046 # four numbers, split on purpose

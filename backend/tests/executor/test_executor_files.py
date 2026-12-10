@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from app.executor.files import BadFileWrite, FileWrite, FileWriteError, apply, canonical, parse
+from app.executor.files import BadFileWrite, FileWrite, FileWriteError, apply, canonical, diff, parse
 
 
 def _dump(obj: object) -> str:
@@ -49,6 +49,10 @@ def test_canonical_needs_edits_or_content_but_not_both():
         _dump({"as_root": False, "edits": [{"new": "y", "old": "x"}], "path": "etc/a"}),
         _dump({"as_root": False, "edits": [{"new": "y", "old": "x"}], "path": "/etc/../a"}),
         _dump({"as_root": False, "edits": [{"new": "y", "old": "x"}], "path": "/etc//a"}),
+        # A path with a control character: a newline could end a status line early.
+        _dump({"as_root": False, "content": "z", "path": "/etc/sudoers.d/x new\nfoo"}),
+        _dump({"as_root": False, "content": "z", "path": "/etc/a\tb"}),
+        _dump({"as_root": False, "content": "z", "path": "/etc/a\x7f"}),
         # Edits that say nothing.
         _dump({"as_root": False, "edits": [{"new": "y", "old": ""}], "path": "/a"}),
         _dump({"as_root": False, "edits": [{"new": "x", "old": "x"}], "path": "/a"}),
@@ -98,3 +102,17 @@ def test_apply_refuses_an_old_text_that_stands_twice(text):
         apply(text, ((old, "y"),))
 
     assert refused.value.reason == "edit_ambiguous"
+
+
+def test_the_diff_splits_lines_on_newlines_only():
+    old = "a\x0cb\r\nc = 1\x85\u2028\n"
+    new = old.replace("1", "2")
+
+    assert diff("/f", old, new, "o", "n").decode() == (
+        "--- a/f\tsha256:o\n"
+        "+++ b/f\tsha256:n\n"
+        "@@ -1,2 +1,2 @@\n"
+        " a\x0cb\r\n"
+        "-c = 1\x85\u2028\n"
+        "+c = 2\x85\u2028\n"
+    )

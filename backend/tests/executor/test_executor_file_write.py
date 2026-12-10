@@ -71,6 +71,78 @@ async def test_a_text_that_is_not_a_file_write_is_refused_before_anything_is_rec
     assert await audit_rows("execution.refused") == []
 
 
+async def test_a_path_with_a_newline_creates_nothing(executor, fake_server, folder):
+    target = await server(fake_server, "files-newline")
+    bad = canonical(f"{folder}/x new\nfoo", False, content="z\n")
+    tool_call_id, approval_id = await approved(target.id, bad, kind="file_write")
+
+    with pytest.raises(ExecutionFailed) as failed:
+        await executor.execute(
+            ask(target.id, bad, tool_call_id=tool_call_id, approval_id=approval_id, kind="file_write")
+        )
+
+    assert (failed.value.status, failed.value.reason) == (422, "bad_file_write")
+    assert fake_server.exec("sh", "-c", 'ls -A "$1"', "sh", folder).stdout == ""
+
+
+def _make_newline_name(fake_server, folder: str, kind: str) -> None:
+    """In the folder: `real` (a file holding TEXT, or a folder) and `real<newline>` beside it, and `link` to the
+    latter. A resolved path read as text without its newline would be `real`."""
+    script = (
+        'cd "$1" && nl="$(printf "\\nx")" && nl="${nl%x}"'
+        ' && if [ "$2" = file ]; then printf "%s" "$3" > real && printf "%s" "$3" > "real$nl";'
+        ' else mkdir real "real$nl"; fi && ln -s "$1/real$nl" link'
+    )
+    made = fake_server.exec("sh", "-c", script, "sh", folder, kind, TEXT, user="megoo")
+    assert made.returncode == 0, made.stderr
+
+
+async def test_a_link_to_a_name_with_a_newline_writes_nothing(executor, fake_server, folder):
+    _make_newline_name(fake_server, folder, "file")
+
+    result = await _write(executor, fake_server, canonical(f"{folder}/link", False, edits=[("80", "81")]))
+
+    assert (result.error, result.exit_status) == ("not_a_regular_file", None)
+    assert _cat(fake_server, f"{folder}/real") == TEXT
+    assert fake_server.exec("sh", "-c", 'cat "$1"/real?', "sh", folder).stdout == TEXT
+
+
+async def test_a_new_file_in_a_folder_with_a_newline_is_not_made(executor, fake_server, folder):
+    _make_newline_name(fake_server, folder, "folder")
+
+    result = await _write(executor, fake_server, canonical(f"{folder}/link/new.txt", False, content="z\n"))
+
+    assert (result.error, result.exit_status) == ("file_not_found", None)
+    listing = fake_server.exec("sh", "-c", 'ls -A "$1"/real "$1"/real?', "sh", folder).stdout
+    assert "new.txt" not in listing
+
+
+async def test_the_write_gets_only_the_time_the_read_left(executor, fake_server, folder, monkeypatch):
+    path = f"{folder}/app.conf"
+    _put(fake_server, path, TEXT)
+    real_run = files.client.run_stdin_script
+    timeouts: list[int] = []
+
+    async def slow_run(conn, shell, script, *, timeout, keep):
+        timeouts.append(timeout)
+        result = await real_run(conn, shell, script, timeout=timeout, keep=keep)
+        await asyncio.sleep(2.2)
+        return result
+
+    monkeypatch.setattr(files.client, "run_stdin_script", slow_run)
+    text_ = canonical(path, False, edits=[("80", "81")])
+    target = await server(fake_server, "files-time")
+    tool_call_id, approval_id = await approved(target.id, text_, kind="file_write")
+
+    result = await executor.execute(
+        ask(target.id, text_, tool_call_id=tool_call_id, approval_id=approval_id, kind="file_write", timeout_seconds=5)
+    )
+
+    assert result.error is None
+    assert timeouts[0] == 5
+    assert timeouts[1] <= 3
+
+
 async def test_an_edit_keeps_the_owner_and_mode_and_answers_the_diff(executor, fake_server, folder):
     path = f"{folder}/app.conf"
     _put(fake_server, path, TEXT, "0640")
