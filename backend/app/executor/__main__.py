@@ -1,7 +1,7 @@
 """python -m app.executor: the executor's process. It makes or checks the vault's master key, makes or takes over the
-platform's SSH key, then serves two doors: the execution door on its address on the exec network, and the vault door on
-its address on the vault network. When either door stops, the other is stopped too. A failed start exits with status
-1, so that Compose restarts the executor."""
+platform's SSH key, makes the commands key, then serves two doors: the execution door on its address on the exec
+network, and the vault door on its address on the vault network. When either door stops, the other is stopped too. A
+failed start exits with status 1, so that Compose restarts the executor."""
 
 import asyncio
 import logging
@@ -43,6 +43,12 @@ async def _start() -> None:
     async with SessionLocal() as session:
         private, _ = await platform_key.open_key(session, key)
     ssh_keys.hold(asyncssh.import_private_key(private))
+    outcome, fp = await platform_key.ensure_commands_key(SessionLocal)
+    logger.info("The commands key %s: %s.", fp, outcome)
+    # Only the executor holds the commands key: no vault door call hands it out.
+    async with SessionLocal() as session:
+        commands = await platform_key.open_commands_key(session, key)
+    ssh_keys.hold_commands(asyncssh.import_private_key(commands))
     execution = uvicorn.Config(
         create_app(settings, private_half=key),
         host=exec_address(settings.database_url),

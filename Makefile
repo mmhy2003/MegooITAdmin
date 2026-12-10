@@ -6,7 +6,7 @@
 # with the throwaway values of tools/stacks/<STACK>.env. Those never read .env.
 
 .DEFAULT_GOAL := help
-.PHONY: help .env up upgrade down logs migrate shell-backend migration test test-security release-check setup-code reset-mfa reset-password ssh-public-key fake-server-swap
+.PHONY: help .env up upgrade down logs migrate shell-backend migration test test-security release-check setup-code reset-mfa reset-password ssh-public-key ssh-commands-key fake-server-swap
 
 RUNNER := megoocolab-runner
 VERSIONS := backend/migrations/versions
@@ -39,13 +39,14 @@ help:
 	@echo "  reset-mfa email=<email>       Make <email> set up a new authenticator at the next sign-in"
 	@echo "  reset-password email=<email>  Set a new password for <email> and unlock the account"
 	@echo "  ssh-public-key         Print the platform's SSH public key, for the megoo account's authorized_keys"
+	@echo "  ssh-commands-key       Print the commands key, for a command account's authorized_keys"
 	@echo "  fake-server-swap       Give the stack's fake server new host keys (needs STACK=dev or STACK=e2e)"
 	@echo "  migration name=<name>  Create the next numbered migration on the scratch database"
 	@echo "  test                   Run every backend, frontend and stack check"
 	@echo "  test-security          Run the security suites"
 	@echo "  release-check          Check the versions and the release plan"
 	@echo ""
-	@echo "Without STACK, up, upgrade, down, logs, migrate, shell-backend, setup-code, reset-mfa, reset-password and ssh-public-key act on the real instance."
+	@echo "Without STACK, up, upgrade, down, logs, migrate, shell-backend, setup-code, reset-mfa, reset-password, ssh-public-key and ssh-commands-key act on the real instance."
 
 # Only the real instance reads .env. A missing file is created with the six passwords, the four vault door tokens,
 # the gateway's session key and the executor's door token. A file without POSTGRES_API_PASSWORD,
@@ -211,6 +212,9 @@ reset-password:
 
 ssh-public-key:
 	$(COMPOSE) exec -T backend python -m app.ssh.cli public-key
+
+ssh-commands-key:
+	$(COMPOSE) exec -T backend python -m app.ssh.cli public-key --commands
 
 # Only a dev or e2e stack has a fake server.
 fake-server-swap:

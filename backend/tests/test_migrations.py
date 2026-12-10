@@ -1063,5 +1063,32 @@ def test_0028_gives_existing_groups_the_strictest_destructive_rule_and_own_sessi
         _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0028'")
 
 
+def _ssh_key_purposes() -> list:
+    return _fetch(
+        "SELECT EXISTS (SELECT FROM information_schema.columns"
+        " WHERE table_name = 'platform_ssh_keys' AND column_name = 'purpose'),"
+        " to_regclass('platform_ssh_keys_purpose_key') IS NOT NULL,"
+        " to_regclass('platform_ssh_keys_one_row_idx') IS NOT NULL,"
+        " (SELECT count(*) FROM platform_ssh_keys)"
+    )
+
+
+def test_0029_goes_down_and_up_and_takes_the_commands_key_with_it():
+    before = _fetch("SELECT count(*) FROM platform_ssh_keys")[0][0]
+    _execute(
+        "INSERT INTO platform_ssh_keys (id, public_key, sealed, origin, purpose)"
+        " VALUES (gen_random_uuid(), 'ssh-ed25519 AAAA probe', '\\x00', 'created', 'commands')"
+    )
+    command.downgrade(_config(), "0028")
+    try:
+        assert _ssh_key_purposes() == [(False, False, True, before)]
+    finally:
+        upgrade_to_head()
+    assert _ssh_key_purposes() == [(True, True, False, before)]
+    assert _fetch("SELECT has_column_privilege('megooitadmin_api', 'platform_ssh_keys', 'purpose', 'SELECT')") == [
+        (True,)
+    ]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

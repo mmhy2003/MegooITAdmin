@@ -157,21 +157,22 @@ def vault_access_denied(source: Source, caller: str | None = None, kind: str | N
     return Event(action=VAULT_ACCESS_DENIED, actor=EXECUTOR, result=Result.FAILURE, source=source, result_detail=detail)
 
 
-def _ssh_key_event(action: str, row_id: UUID, fp: str) -> Event:
+def _ssh_key_event(action: str, row_id: UUID, detail: dict[str, str]) -> Event:
     return Event(
         action=action,
         actor=EXECUTOR,
         result=Result.SUCCESS,
         target=Target(type="platform_ssh_key", id=str(row_id)),
-        result_detail={"fingerprint": fp},
+        result_detail=detail,
     )
 
 
-def ssh_key_created(row_id: UUID, fp: str) -> Event:
-    """A fresh install's platform SSH key was made and stored. The fingerprint only, never the key."""
-    return _ssh_key_event(SSH_KEY_CREATED, row_id, fp)
+def ssh_key_created(row_id: UUID, fp: str, purpose: str = "platform") -> Event:
+    """A fresh install's platform SSH key, or the commands key, was made and stored. The fingerprint and the purpose,
+    never the key."""
+    return _ssh_key_event(SSH_KEY_CREATED, row_id, {"fingerprint": fp, "purpose": purpose})
 
 
 def ssh_key_taken_over(row_id: UUID, fp: str) -> Event:
     """The old key file was stored, its stored copy proven, and the file deleted. The fingerprint only."""
-    return _ssh_key_event(SSH_KEY_TAKEN_OVER, row_id, fp)
+    return _ssh_key_event(SSH_KEY_TAKEN_OVER, row_id, {"fingerprint": fp})

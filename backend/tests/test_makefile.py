@@ -12,7 +12,7 @@ import pytest
 MAKEFILE = Path(__file__).resolve().parents[2] / "Makefile"
 UP = "up -d --wait --wait-timeout 300"
 UP_BUILD = "up -d --build --wait --wait-timeout 300"
-TARGETS = ["up", "upgrade", "down", "logs", "migrate", "shell-backend", "migration", "test", "test-security", "release-check", "setup-code", "reset-mfa", "reset-password", "ssh-public-key", "fake-server-swap"]
+TARGETS = ["up", "upgrade", "down", "logs", "migrate", "shell-backend", "migration", "test", "test-security", "release-check", "setup-code", "reset-mfa", "reset-password", "ssh-public-key", "ssh-commands-key", "fake-server-swap"]
 STACK_FILES = (
     "-f docker-compose.yml -f docker-compose.build.yml -f tools/fake-server/docker-compose.stack.yml"
     " -f tools/fake-desktop/docker-compose.stack.yml"
@@ -130,6 +130,25 @@ def test_ssh_public_key_prints_the_key_of_the_chosen_stack(workdir, args, compos
     result = make(workdir, "-n", "ssh-public-key", *args)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [f"{compose} exec -T backend python -m app.ssh.cli public-key"]
+
+
+@pytest.mark.parametrize(
+    ("args", "compose"),
+    [
+        ([], "docker compose"),
+        (["STACK=dev"], f"docker compose -p megooitadmin-dev --env-file tools/stacks/dev.env {STACK_FILES}"),
+    ],
+)
+def test_ssh_commands_key_prints_the_commands_key_of_the_chosen_stack(workdir, args, compose):
+    result = make(workdir, "-n", "ssh-commands-key", *args)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [f"{compose} exec -T backend python -m app.ssh.cli public-key --commands"]
+
+
+def test_help_says_ssh_commands_key_acts_on_the_real_instance_without_stack(workdir):
+    result = make(workdir)
+    [line] = [line for line in result.stdout.splitlines() if line.startswith("Without STACK")]
+    assert "ssh-commands-key" in line
 
 
 @pytest.mark.parametrize("stack", ["dev", "e2e"])

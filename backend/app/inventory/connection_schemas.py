@@ -62,3 +62,5 @@ class HostKeyPin(BaseModel):
 
 class PublicKeyOut(BaseModel):
     public_key: str
+    # The commands key, for a command account's authorized_keys; None before the executor made it.
+    commands_key: str | None

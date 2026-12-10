@@ -60,7 +60,9 @@ async def _read_blob(session: AsyncSession, kind: str, target_id: UUID | None) -
     """The row the blob is bound to and the blob, read with only the columns the executor's role may select. None
     when there is no row."""
     if kind == "ssh-key":
-        row = (await session.execute(select(PlatformSshKey.id, PlatformSshKey.sealed))).first()
+        # The platform's key only: the commands key never leaves the executor.
+        query = select(PlatformSshKey.id, PlatformSshKey.sealed).where(PlatformSshKey.purpose == "platform")
+        row = (await session.execute(query)).first()
         return None if row is None else (str(row.id), row.sealed)
     if kind == "email-password":
         blob = await session.scalar(select(NotificationEmail.password).where(NotificationEmail.id == 1))

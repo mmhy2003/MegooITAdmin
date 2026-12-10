@@ -1,6 +1,7 @@
 """The platform's SSH key as a caller holds it: the executor seals it in platform_ssh_keys, and a caller asks the vault
 door for it at its first sign-in, then keeps it in memory for the life of the process. A door that does not answer is
-asked again at the next sign-in. Its public half is readable by the API role, for authorized_keys."""
+asked again at the next sign-in. Its public half is readable by the API role, for authorized_keys. The commands key is
+held by the executor alone, which opens it itself: no caller can ask for it."""
 
 import asyncio
 
@@ -12,6 +13,7 @@ from app.vault.door import VaultUnavailable, door
 from app.vault.models import PlatformSshKey
 
 _held: asyncssh.SSHKey | None = None
+_commands: asyncssh.SSHKey | None = None
 _asking: tuple[asyncio.AbstractEventLoop, asyncio.Lock] | None = None
 
 
@@ -28,6 +30,19 @@ def hold(key: asyncssh.SSHKey) -> None:
 def forget() -> None:
     global _held
     _held = None
+
+
+def hold_commands(key: asyncssh.SSHKey) -> None:
+    """Keeps the commands key in memory: the executor holds the one it opened at its start."""
+    global _commands
+    _commands = key
+
+
+def commands_key() -> asyncssh.SSHKey:
+    """The held commands key. Raises KeyNotReady in any process but the executor's, which holds it from its start."""
+    if _commands is None:
+        raise KeyNotReady("The commands key is not held: only the executor signs in as a command account.")
+    return _commands
 
 
 def _lock() -> asyncio.Lock:
@@ -58,7 +73,18 @@ async def client_key() -> asyncssh.SSHKey:
 
 async def public_key(session: AsyncSession) -> str:
     """The public key as one authorized_keys line: "ssh-ed25519 AAAA… megooitadmin"."""
-    line = (await session.execute(select(PlatformSshKey.public_key))).scalar_one_or_none()
+    line = await _public_line(session, "platform")
     if line is None:
         raise KeyNotReady("The platform's SSH key is not made yet: the executor makes it at its first start.")
     return line
+
+
+async def commands_public_key(session: AsyncSession) -> str | None:
+    """The commands key as one authorized_keys line, for a command account: "ssh-ed25519 AAAA… megooitadmin-commands".
+    None before the executor's first start made it."""
+    return await _public_line(session, "commands")
+
+
+async def _public_line(session: AsyncSession, purpose: str) -> str | None:
+    query = select(PlatformSshKey.public_key).where(PlatformSshKey.purpose == purpose)
+    return (await session.execute(query)).scalar_one_or_none()
