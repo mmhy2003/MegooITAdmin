@@ -1,7 +1,12 @@
+import asyncio
+import os
+
 import pytest
 from pydantic import ValidationError
 
+from app.approvals.sweeper import ApprovalSweeper
 from app.core.config import Settings
+from app.main import create_app
 from app.ssh.client import MAX_STDIN_TIMEOUT
 
 URL = "postgresql+asyncpg://user:secret@localhost:5432/example_test"
@@ -274,6 +279,39 @@ def test_executor_url_defaults_to_the_door_alias(monkeypatch):
 def test_approval_sweeper_is_on_by_default(monkeypatch):
     monkeypatch.delenv("APPROVAL_SWEEPER", raising=False)
     assert Settings(database_url=URL).approval_sweeper is True
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_the_backend_starts_the_approval_sweeper_only_when_switched_on(database_at_head, monkeypatch, on):
+    started = asyncio.Event()
+    cancelled = []
+
+    async def run(sweeper: ApprovalSweeper) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(ApprovalSweeper, "run", run)
+    app = create_app(
+        Settings(
+            database_url=os.environ["DATABASE_URL"],
+            notification_sender=False,
+            recording_sweeper=False,
+            vault_reseal=False,
+            approval_sweeper=on,
+        )
+    )
+    async with app.router.lifespan_context(app):
+        if on:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            assert not cancelled
+        else:
+            await asyncio.sleep(0.05)
+    assert started.is_set() is on
+    assert cancelled == ([True] if on else [])
 
 
 def test_the_file_transfer_limit_has_its_default(monkeypatch):

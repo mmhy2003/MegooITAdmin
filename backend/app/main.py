@@ -10,6 +10,7 @@ from app.alerts.router import alerts_router, server_alerts_router
 from app.alerts.router import rules_router as alert_rules_router
 from app.approvals.allowlist_router import router as command_allowlist_router
 from app.approvals.router import router as approvals_router
+from app.approvals.sweeper import ApprovalSweeper
 from app.auth.router import router as auth_router
 from app.checks.router import router as checks_router
 from app.core.config import Settings, get_settings
@@ -77,6 +78,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         sweeper = None
         if settings.recording_sweeper:
             sweeper = asyncio.create_task(Sweeper().run())
+        # The approval sweeper marks the undecided approvals past their time as expired, every 30 seconds. The tests
+        # switch it off (APPROVAL_SWEEPER=false).
+        approvals = None
+        if settings.approval_sweeper:
+            approvals = asyncio.create_task(ApprovalSweeper().run())
         # The re-seal rewrites the values still encrypted under AUTH_SECRET_KEY as sealed blobs, once the vault has a
         # master key, then stops. The tests switch it off (VAULT_RESEAL=false) and run it themselves.
         resealer = None
@@ -85,7 +91,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
-            for running in (task, sweeper, resealer):
+            for running in (task, sweeper, approvals, resealer):
                 if running is not None:
                     running.cancel()
                     with suppress(asyncio.CancelledError):
