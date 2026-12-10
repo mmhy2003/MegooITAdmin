@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 from conftest import owner_session
-from executor_helpers import DOOR_TOKEN, bearer, door_app, door_client, server, stored_secret
+from executor_helpers import DOOR_TOKEN, approved_body, bearer, door_app, door_client, server, stored_secret
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
@@ -18,7 +18,18 @@ from app.executor import health
 from app.executor.main import create_app, exec_address
 from app.vault.crypto import generate_master_key
 
-ANSWER = {"execution_id", "exit_status", "output", "output_bytes", "truncated", "timed_out", "shell", "duration_ms"}
+ANSWER = {
+    "execution_id",
+    "kind",
+    "error",
+    "exit_status",
+    "output",
+    "output_bytes",
+    "truncated",
+    "timed_out",
+    "shell",
+    "duration_ms",
+}
 
 
 async def _denied() -> list:
@@ -100,7 +111,7 @@ async def test_a_request_runs_through_the_door(executor_door, fake_server):
     target = await server(fake_server, "web-01")
 
     response = await executor_door.post(
-        "/internal/executions", json={"server_id": str(target.id), "command": "echo hi"}, headers=bearer()
+        "/internal/executions", json=await approved_body(target.id, "echo hi"), headers=bearer()
     )
 
     assert response.status_code == 200, response.text
@@ -113,8 +124,11 @@ async def test_refusals_answer_their_status_and_reason(executor_door, fake_serve
     target = await server(fake_server, "web-01")
     await stored_secret("KNOWN", b"correct horse battery staple", server_id=target.id)
 
+    # Refused before the execution's row: the basis is not looked at.
+    basis = {"tool_call_id": str(uuid.uuid4()), "approval_id": str(uuid.uuid4())}
+
     async def post(**body):
-        response = await executor_door.post("/internal/executions", json=body, headers=bearer())
+        response = await executor_door.post("/internal/executions", json={**basis, **body}, headers=bearer())
         return response.status_code, response.json()
 
     assert await post(server_id=str(uuid.uuid4()), command="true") == (404, {"detail": "server_not_found"})

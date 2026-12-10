@@ -3,7 +3,8 @@
 MegooITAdmin signs in to a Linux server as one account, `megoo` by default, never as root. One script,
 `megoo-setup.sh`, prepares that account on each server. Test connection on the server page then checks seven
 things: the host key, the platform's key, not root, not in `docker`, in the log groups, `megoo-ctl` answers through
-sudo, and sudo allows nothing else.
+sudo, and sudo allows nothing else. An eighth check covers the command account, when the server has one (see
+[A command account](#a-command-account)).
 
 ## What the script does
 
@@ -11,8 +12,9 @@ Get it from the server page (Platform access → Download megoo-setup.sh) or fro
 (`backend/app/ssh/megoo-setup.sh`). Both are the same file. Copy it to the server and run it as root:
 
 ```sh
-sudo sh megoo-setup.sh --from <addresses> --key '<key>' [--user <name>]
-sudo sh megoo-setup.sh --check [--user <name>]
+sudo sh megoo-setup.sh --from <addresses> --key '<key>' [--user <name>] \
+  [--commands-key '<commands key>' [--commands-user <name>]]
+sudo sh megoo-setup.sh --check [--user <name>] [--commands-user <name>]
 ```
 
 - `--from` is the address the server sees the platform under. The platform cannot know it (NAT, several
@@ -22,6 +24,7 @@ sudo sh megoo-setup.sh --check [--user <name>]
   older key file, and keeps the private half sealed in the vault: until it has started once, both say the key is
   not made yet. An upgrade keeps the same key, so the servers need nothing new.
 - `--user` names another login account. It is never `root`, nor an account with uid 0.
+- `--commands-key` and `--commands-user` make a command account: see [A command account](#a-command-account).
 
 A run takes these steps. Each is safe to repeat: a second run changes nothing and prints the same checks.
 
@@ -36,9 +39,10 @@ A run takes these steps. Each is safe to repeat: a second run changes nothing an
    `from="<addresses>" <key>`. The file holds only the platform's key: other keys in it are replaced. The account owns
    `~/.ssh`, so the script writes there as the account (`runuser`), and refuses to run when `~/.ssh` or
    `authorized_keys` is a symbolic link: otherwise the account could have root change another file.
-7. It checks all of the above and prints one line per check.
+7. With `--commands-key`, it makes the command account (see [A command account](#a-command-account)).
+8. It checks all of the above and prints one line per check. It checks the command account whenever it exists.
 
-`--check` runs only step 7 and changes nothing.
+`--check` runs only step 8 and changes nothing.
 
 The exit code is 0 when the server is ready (`The server is ready.`), 1 when a check failed, and 2 when the script
 refused before changing anything (not root, a tool missing, a wrong argument, a symbolic link in `~/.ssh`).
@@ -78,6 +82,45 @@ root just before they act, so a PID the kernel has given to another process is n
 Version 2 replaced version 1's `kill` and `renice`, which took several PIDs and checked no start time. A server set
 up earlier keeps version 1 until the setup script runs on it again: run it again to use process actions and to see
 open ports and open files. Until then Test connection reports `megoo-ctl` as missing or out of date.
+
+## A command account
+
+`megoo` may run only `megoo-ctl` with sudo. A command account lets an approved command do more: it is a second
+account, `megoo-run` by default, that sudo allows everything without a password. **It is root on that server:**
+whoever gets a command approved there acts as root, and so does anyone who breaks into the executor. Make one only
+on a server where approved commands need it.
+
+Its `authorized_keys` holds only the commands key, a second key that only the executor holds and uses for nothing
+else, accepted only from the `--from` addresses. The platform's key does not sign in to it. `make ssh-commands-key`
+prints the commands key. Add the account with the same run that prepares `megoo`:
+
+```sh
+sudo sh megoo-setup.sh --from <addresses> --key '<key>' --commands-key '<commands key>' [--commands-user <name>]
+```
+
+The script then creates the account without a password, adds it to `systemd-journal` and `adm`, removes it from
+`docker`, writes its `~/.ssh/authorized_keys` as the account (as in step 6), and writes
+`/etc/sudoers.d/megoo-run-<name>` (root, mode 440) with `<name> ALL=(ALL) NOPASSWD: ALL`, checked with `visudo -c`.
+It refuses, before any change, a command account without `--from`, a key that is not one public key line, the
+platform's key as the commands key, `root`, an account with uid 0, the login account, and a symbolic link in its
+`~/.ssh`. `megoo`'s own sudo rule does not
+change: it still allows only `megoo-ctl`.
+
+`--check` checks the command account whenever it exists (`megoo-run`, or the one `--commands-user` names): not root,
+not in `docker`, one key limited with `from=` that is not the platform's key, and sudo allows it everything. A
+command account that `--commands-user` names but that does not exist fails the check.
+
+Then choose the account under Edit → Commands run as on the server page, and press Test connection. Its eighth
+check, Command account, signs in as that account with the commands key and runs `sudo -n true`. It passes when both
+work, fails when the account refuses the key or sudo asks for a password, and is not run while commands run as the
+login account.
+
+To remove it, as root on the server (for another name, use it in both commands):
+
+```sh
+sudo userdel -r megoo-run
+sudo rm /etc/sudoers.d/megoo-run-megoo-run
+```
 
 ## Terminal accounts
 
@@ -329,13 +372,17 @@ them is protected, under the same rules as a process, or when they cannot be rea
 
 ## What the executor runs
 
-When a command that uses stored secrets is run on a server, the executor signs in as the server's account and runs
+An approved command runs as the server's command account when it has one, signed in with the commands key, and as
+its login account otherwise, which may run only `megoo-ctl` with sudo. The executor runs
 `timeout -k 5 <seconds> bash --noprofile --norc -s`, or `timeout -k 5 <seconds> sh -s` on a server without bash.
 It writes the `export` lines and then the command to that shell's stdin, so the values never appear in a command
 line or in a shell history.
 
 - The server needs `timeout` (coreutils).
-- Nothing is installed and the executor writes no file. The command itself may.
+- Nothing is installed and the executor writes no file for a command. The command itself may.
+- An approved file write reads the file, applies the exact edits only if each old text is found once, writes the
+  result to a temporary file beside it that keeps its owner and mode, and renames it over the file, only if the file
+  still holds what was read. With `as_root` both run under `sudo -n`, which only a command account allows.
 - A command that passes a value as an argument, such as `mysqldump -p"$DB_PASSWORD"`, shows the value in `ps` while
   it runs. The executor cannot prevent that: the admin who approves the command is the control.
 
@@ -364,7 +411,7 @@ The Owner prepares one real test server by hand (agents never connect to a manag
 2. Run the command from the card with the platform's address as `--from`, and see `The server is ready.`
 3. Register the server, then pin its host key after comparing the fingerprint
    (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`).
-4. Press Test connection: seven checks pass.
+4. Press Test connection: seven checks pass, and Command account is not run.
 5. Run `sudo sh megoo-setup.sh --check` on the server once more: it still says `The server is ready.`
 6. Authorize the key for a terminal account (see [Terminal accounts](#terminal-accounts)), add it under Edit →
    Terminal accounts, press Connect and see a shell; the audit log shows the session's open and close.

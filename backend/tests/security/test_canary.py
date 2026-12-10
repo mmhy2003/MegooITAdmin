@@ -2,10 +2,13 @@
 keeps one holds a sealed blob, and each place to look of canary.py finds a canary put there on purpose. Then every
 feature that opens a credential runs once, every opening a caller may not ask is refused, and no form of any canary is
 in any place to look; no value is left outside the vault, and nothing but the re-seal reads the old key. A command
-sent to the decision model is in no log record, whether the model answers or not."""
+sent to the decision model is in no log record, whether the model answers or not. A proposal that names the agent's
+secret, approved through the API and run end to end, leaves its canary nowhere."""
 
 import ast
+import asyncio
 import base64
+import json
 import logging
 import uuid
 from contextlib import contextmanager
@@ -30,8 +33,9 @@ from collector_helpers import FAST, eventually, metric_rows, parts, pinned_serve
 from conftest import owner_session
 from decision_stub import DecisionStub
 from desktop_helpers import desktop_server, open_desktop
-from executor_helpers import bearer, stored_secret
+from executor_helpers import approved_body, bearer, stored_secret
 from executor_helpers import server as executor_server
+from gateway_helpers import call, fake_server_in, gateway_with_executor, make_inventory, mcp_client
 from logs_helpers import log_file
 from remote_helpers import next_text, open_terminal, terminal_server
 from sinks import HttpSink, SmtpSink
@@ -453,11 +457,18 @@ async def test_no_canary_leaks_through_any_feature(
     # 9. One execution with the agent secret, through the executor's door.
     ran = await executor_door.post(
         "/internal/executions",
-        json={"server_id": str(target.id), "command": 'echo "$CANARY_SECRET"', "secrets": ["CANARY_SECRET"]},
+        json=await approved_body(target.id, 'echo "$CANARY_SECRET"', ["CANARY_SECRET"]),
         headers=bearer(),
         timeout=60,
     )
     assert ran.status_code == 200 and ran.json()["output"] == "[REDACTED:CANARY_SECRET]\n", ran.text
+    # The stored output is a place to look too: the tables place reads every row of executions.
+    async with owner_session() as session:
+        output = await session.scalar(
+            text("SELECT output FROM executions WHERE id = :id"), {"id": ran.json()["execution_id"]}
+        )
+    assert output == "[REDACTED:CANARY_SECRET]\n"
+    assert any(table == "executions" for table, _ in await PLACE["tables"](seen))
 
     # 10. Every opening the collector, the logs worker and the gateway may not ask, each refused.
     asks = {
@@ -570,3 +581,44 @@ async def test_nothing_remains_outside_the_vault(api, clock, seen, fake_server, 
     assert importing == {"vault/reseal.py"}
     for kind in ("desktop", "notify", "auth"):
         assert not (APP / kind / "crypto.py").exists(), f"app/{kind}/crypto.py is back"
+
+
+async def test_no_canary_leaks_through_a_proposal_run_end_to_end(
+    api, clock, seen, gateway_sessions, executor_sessions, executor, fake_server
+):
+    inventory = await make_inventory()
+    group = inventory.staging.server_group_id
+    target = await fake_server_in(fake_server, group, "app-1")
+    agent = fresh("agent")
+    await stored_secret("CANARY_SECRET", agent.value, server_id=target.id, group_id=group)
+    arguments = {
+        "servers": ["app-1"],
+        "command": 'echo "$CANARY_SECRET"',
+        "secrets": ["CANARY_SECRET"],
+        "reason": "Check the secret works",
+        "expected_effect": "Nothing changes",
+        "undo": "Nothing to undo",
+    }
+
+    async with signed_in(api, clock, "decider@example.com", "owner") as (_, browser):
+        seen.watch(browser)
+        async with gateway_with_executor(gateway_sessions, executor_sessions) as url:
+
+            async def proposing() -> tuple[bool, dict]:
+                async with mcp_client(url, inventory.admin_token) as session:
+                    return await call(session, "run_command", arguments)
+
+            task = asyncio.create_task(proposing())
+            waiting = "SELECT tool_call_id FROM approvals WHERE state = 'pending'"
+            await eventually(lambda: _owner_scalar(waiting))
+            proposal = await _owner_scalar(waiting)
+            approved = await browser.post(f"/api/proposals/{proposal}/approve", json={})
+            assert approved.status_code == 200, approved.text
+            read = await browser.get(f"/api/proposals/{proposal}")
+            is_error, answer = await asyncio.wait_for(task, 60)
+            assert read.status_code == 200, read.text
+    seen.answers.append(("mcp", "run_command answer", json.dumps(answer)))
+
+    assert not is_error, answer
+    assert answer["steps"][0]["results"][0]["output"] == "[REDACTED:CANARY_SECRET]\n"
+    await assert_nowhere([agent], seen)

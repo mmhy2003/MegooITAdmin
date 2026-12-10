@@ -1,8 +1,9 @@
 "use client";
 
-import { FileText, Lock, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { FileText, Gavel, Lock, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { AllowlistDialog } from "@/components/settings/allowlist-dialog";
+import { ApprovalPolicyDialog } from "@/components/settings/approval-policy-dialog";
 import { DeleteGroupDialog } from "@/components/settings/delete-group-dialog";
 import { GroupDialog } from "@/components/settings/group-dialog";
 import { ProtectedNamesDialog } from "@/components/settings/protected-names-dialog";
@@ -30,6 +31,15 @@ function policyText(policy: SessionPolicy): string {
   return [...parts, `idle ${policy.idle_minutes} min`].join(" · ");
 }
 
+/** How many active people may approve in a group: its Admins and the Owner. */
+function approverCount(users: UserRow[], groupId: string): number {
+  return users.filter(
+    (u) =>
+      u.status === "active" &&
+      (u.platform_role === "owner" || u.grants.some((g) => g.group_id === groupId && g.role === "admin")),
+  ).length;
+}
+
 /**
  * The Server groups tab of Settings: every group, how many people hold a role in it, how many servers it holds, its
  * remote access policy, and the Owner's changes.
@@ -44,6 +54,7 @@ export function GroupsPage() {
   const [patterns, setPatterns] = useState<ServerGroup | null>(null);
   const [protectedNames, setProtectedNames] = useState<ServerGroup | null>(null);
   const [policy, setPolicy] = useState<ServerGroup | null>(null);
+  const [approvals, setApprovals] = useState<ServerGroup | null>(null);
 
   const reload = useCallback(
     () =>
@@ -129,6 +140,17 @@ export function GroupsPage() {
                         >
                           <ShieldCheck aria-hidden />
                         </Button>
+                        {/* Only the Owner is told who holds a role in a group, and only the Owner sets this. */}
+                        {group.member_count !== null && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Approvals of ${group.name}`}
+                            onClick={() => setApprovals(group)}
+                          >
+                            <Gavel aria-hidden />
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon"
@@ -191,6 +213,12 @@ export function GroupsPage() {
         open={policy !== null}
         onOpenChange={(open) => !open && setPolicy(null)}
         onSaved={policySaved}
+      />
+      <ApprovalPolicyDialog
+        group={approvals}
+        approvers={approvals && approverCount(users, approvals.id)}
+        open={approvals !== null}
+        onOpenChange={(open) => !open && setApprovals(null)}
       />
       <DeleteGroupDialog
         group={deleting}

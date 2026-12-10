@@ -357,7 +357,7 @@ def test_the_gateway_runs_the_backends_image_as_its_own_role():
     # Names and booleans only, so a failure never prints a password or the key.
     for variables in (gateway["environment"], _environ_of("gateway")):
         assert variables.get("DATABASE_URL", "").startswith("postgresql+asyncpg://megooitadmin_gateway:") is True
-        assert not set(variables) & {"AUTH_SECRET_KEY", "DATABASE_OWNER_URL", "DATABASE_GATEWAY_URL", "EXECUTOR_TOKEN"}
+        assert not set(variables) & {"AUTH_SECRET_KEY", "DATABASE_OWNER_URL", "DATABASE_GATEWAY_URL"}
         assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN_")}
     # Its own vault door token, compared, never printed.
     assert (_environ_of("gateway").get("VAULT_TOKEN") == _env("VAULT_TOKEN_GATEWAY")) is True
@@ -644,6 +644,36 @@ def test_the_backend_holds_no_executor_token():
     assert "EXECUTOR_TOKEN" not in _environ_of("backend")
 
 
+def test_only_the_executor_and_the_gateway_hold_the_executor_token():
+    # Compared, never printed: the gateway asks the executor's door with the token the executor checks.
+    for service in ("executor", "gateway"):
+        assert (_environ_of(service).get("EXECUTOR_TOKEN") == _env("EXECUTOR_TOKEN")) is True, service
+    assert _environ_of("gateway").get("EXECUTOR_URL") == "http://executor-door:8100"
+    holders = {
+        service for service, declared in _model()["services"].items()
+        if "EXECUTOR_TOKEN" in (declared.get("environment") or {})
+    }
+    assert holders == {"executor", "gateway"}
+
+
+EXECUTOR_DOOR_HEALTH = (
+    "import urllib.request; "
+    "print(urllib.request.urlopen('http://executor-door:8100/internal/health', timeout=3).status)"
+)
+
+
+def test_the_backend_cannot_reach_the_executor_door():
+    # The alias lives on exec only, where the backend never is.
+    assert _resolves("backend", "executor-door") is False
+    assert _compose("exec", "-T", "backend", "python", "-c", EXECUTOR_DOOR_HEALTH).returncode != 0
+
+
+def test_the_gateway_reaches_the_executor_door():
+    result = _compose("exec", "-T", "gateway", "python", "-c", EXECUTOR_DOOR_HEALTH)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "200"
+
+
 def test_the_backend_cannot_connect_to_the_executors_port():
     # The backend shares servers with the executor and finds its name there, but the door listens on exec only.
     assert _resolves("backend", "executor") is True
@@ -838,7 +868,7 @@ def test_the_owner_pins_and_tests_the_fake_server_and_a_swapped_key_is_refused(o
     assert owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]}).status_code == 200
     result = owner.post(f"/api/servers/{server_id}/connection-test", timeout=30).json()
     assert result["ok"] is True, result
-    assert [c["status"] for c in result["checks"]] == ["passed"] * 7, result
+    assert [c["status"] for c in result["checks"]] == ["passed"] * 7 + ["not_run"], result
     assert _compose_with_fake_server("exec", "-T", "fake-server", "swap-host-key").returncode == 0
     refused = owner.post(f"/api/servers/{server_id}/connection-test", timeout=30).json()
     assert (refused["ok"], refused["reason"]) == (False, "host_key_changed")

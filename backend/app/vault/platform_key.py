@@ -1,6 +1,7 @@
 """The platform's SSH key on the executor's side: one Ed25519 key, sealed in platform_ssh_keys. The executor makes it
 at a fresh install's first start, or takes over the old key file: it stores the file's bytes, proves the stored copy
-opens to the same bytes, and only then deletes the file. Nothing here logs or raises with key material."""
+opens to the same bytes, and only then deletes the file. Beside it, the executor makes the commands key, which signs
+in as a command account and which no vault door call hands out. Nothing here logs or raises with key material."""
 
 import hmac
 import logging
@@ -25,6 +26,7 @@ logger = logging.getLogger(__name__)
 PURPOSE = "ssh-key"
 CREATED, TAKEN_OVER = audit.SSH_KEY_CREATED, audit.SSH_KEY_TAKEN_OVER
 KEY_COMMENT = "megooitadmin"
+COMMANDS_KEY_COMMENT = "megooitadmin-commands"
 
 
 class KeyFileError(VaultError):
@@ -36,7 +38,7 @@ class TakeoverFailed(VaultError):
 
 
 class PlatformKeyMissing(VaultError):
-    """No platform SSH key is stored yet."""
+    """No platform SSH key (or no commands key) is stored yet."""
 
 
 class Outcome(StrEnum):
@@ -67,17 +69,19 @@ def _public_line(key: asyncssh.SSHKey) -> str:
     return key.export_public_key("openssh").decode().strip()
 
 
-async def store(session: AsyncSession, private_openssh: bytes, public_line: str, origin: str) -> uuid.UUID:
+async def store(
+    session: AsyncSession, private_openssh: bytes, public_line: str, origin: str, *, purpose: str = "platform"
+) -> uuid.UUID:
     """Seals the key to the row's own ID and adds the row. Flushes; never commits."""
     row_id = uuid.uuid4()
     sealed = await sealing.seal_value(session, PURPOSE, row_id, private_openssh)
-    session.add(PlatformSshKey(id=row_id, public_key=public_line, sealed=sealed, origin=origin))
+    session.add(PlatformSshKey(id=row_id, public_key=public_line, sealed=sealed, origin=origin, purpose=purpose))
     await session.flush()
     return row_id
 
 
-async def read_sealed(session: AsyncSession) -> PlatformSshKey | None:
-    return (await session.execute(select(PlatformSshKey))).scalar_one_or_none()
+async def read_sealed(session: AsyncSession, purpose: str = "platform") -> PlatformSshKey | None:
+    return (await session.execute(select(PlatformSshKey).where(PlatformSshKey.purpose == purpose))).scalar_one_or_none()
 
 
 async def open_key(session: AsyncSession, master_key: MasterKey) -> tuple[bytes, str]:
@@ -86,6 +90,32 @@ async def open_key(session: AsyncSession, master_key: MasterKey) -> tuple[bytes,
     if row is None:
         raise PlatformKeyMissing("no platform SSH key is stored")
     return crypto.open_blob(master_key, PURPOSE, str(row.id), row.sealed), row.public_key
+
+
+async def open_commands_key(session: AsyncSession, master_key: MasterKey) -> bytes:
+    """The commands key's private half as OpenSSH bytes, for the executor alone."""
+    row = await read_sealed(session, "commands")
+    if row is None:
+        raise PlatformKeyMissing("no commands key is stored")
+    return crypto.open_blob(master_key, PURPOSE, str(row.id), row.sealed)
+
+
+async def ensure_commands_key(sessions: async_sessionmaker[AsyncSession]) -> tuple[Outcome, str]:
+    """Makes the commands key at the executor's first start, or finds it stored. Returns the outcome and the
+    fingerprint. No file is ever taken over: the commands key was never on disk."""
+    async with sessions() as session:
+        row = await read_sealed(session, "commands")
+    if row is not None:
+        return Outcome.PRESENT, fingerprint(asyncssh.import_public_key(row.public_key))
+    key = asyncssh.generate_private_key("ssh-ed25519", comment=COMMANDS_KEY_COMMENT)
+    fp = fingerprint(key)
+    async with sessions() as session:
+        private = key.export_private_key("openssh")
+        row_id = await store(session, private, _public_line(key), "created", purpose="commands")
+        # record() last: it holds the audit chain lock until the commit.
+        await record(session, audit.ssh_key_created(row_id, fp, purpose="commands"))
+        await session.commit()
+    return Outcome.CREATED, fp
 
 
 async def ensure(

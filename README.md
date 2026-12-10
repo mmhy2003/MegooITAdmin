@@ -37,6 +37,9 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   the executor's vault door with their own one. `make up` and `make upgrade` add a missing one to an older `.env`.
   `make up` also writes `GATEWAY_SESSION_KEY`, which only the gateway holds: it checks agent sessions' tokens with
   it. A new key ends every agent session's token when the gateway restarts. `make upgrade` adds it when missing.
+  `make up` also writes `EXECUTOR_TOKEN`, which only the executor and the gateway hold: the gateway asks the
+  executor's door to run approved commands with it. Compose starts nothing without it. `make up` and `make upgrade`
+  add it to an older `.env` when it is missing.
 - **The gateway.** The `gateway` service is the one service agents call. It answers MCP on `POST /mcp`, port 8200,
   on its addresses on the internal `core` and `sandbox` networks only, publishes no port and never listens on
   `exec`, `vault` or `model_egress`. Without `GATEWAY_SESSION_KEY`, or with one shorter than 32 characters, only the
@@ -73,8 +76,9 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   so nobody has to act.
 - It also adds `POSTGRES_LOGS_PASSWORD` to `.env` when it is missing and starts the `logs` service, so nobody has
   to act. Run one `logs` service.
-- It also adds `POSTGRES_EXECUTOR_PASSWORD` to `.env` when it is missing and starts the `executor` service. Its
-  door stays shut, since `.env` gets no `EXECUTOR_TOKEN`, until Phase 4 brings the gateway that calls it.
+- It also adds `POSTGRES_EXECUTOR_PASSWORD` to `.env` when it is missing and starts the `executor` service.
+- It also adds `EXECUTOR_TOKEN` to `.env` when it is missing: the gateway calls the executor's door with it to run
+  approved commands. Compose starts nothing without it.
 - It also adds `POSTGRES_GATEWAY_PASSWORD` and `GATEWAY_SESSION_KEY` to `.env` when they are missing and starts
   the `gateway` service, so nobody has to act.
 - It also adds `VAULT_TOKEN_GATEWAY` to `.env` when it is missing: the gateway asks the executor's vault door for
@@ -158,7 +162,13 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   the one on the server: `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`.
 - People with Connect SSH in the group test the connection from the server page. The test checks seven things:
   the host key, the platform's key, not root, not in `docker`, the log groups, `megoo-ctl` through sudo, and that
-  sudo allows nothing else.
+  sudo allows nothing else. An eighth check, Command account, signs in to the server's command account with the
+  commands key and runs `sudo -n true`; it is not run while commands run as the login account.
+- Approved commands run as the login account, which may run only `megoo-ctl` with sudo, unless the server has a
+  command account (Edit → Commands run as): a second account, `megoo-run` by default, with full sudo, that accepts
+  only the commands key. The commands key is a second SSH key that only the executor holds; it is on the Platform
+  access card, and `make ssh-commands-key` prints it. A command account is root on its server: see
+  [A command account](docs/server-setup.md#a-command-account).
 - A changed host key blocks the server until an Admin accepts the new key, with a reason, or keeps the pinned one.
   Every step is in the audit log.
 - Once a Linux server's host key is pinned, the collector signs in as its login account from the platform's
@@ -386,3 +396,33 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   (`logs.unit_lines_read`).
 - Run one `logs` service: a second one would open every source twice. See
   [What the logs worker runs](docs/server-setup.md#what-the-logs-worker-runs).
+
+### Agents and approvals
+
+- An agent works on servers through five gateway tools: `run_command` (one command, or up to 10 ordered steps, on
+  up to 20 servers of one server group, with the names of the secrets it needs), `read_file`, `write_file` (exact
+  edits of a file's text, or the whole content of a new file), `read_logs` (a journal, a container, or a file that
+  the group's log file allowlist allows) and `list_processes`. Each call is a proposal: it names the agent's reason
+  and, for a change, the expected effect and how to undo it. Every command goes through the executor, and the
+  output the agent gets back is redacted for the secrets the command named.
+- The platform, not the agent, classes each step: a server read and a change need one approval, a destructive step
+  needs what its group's rule says, and a forbidden command (such as `rm -rf /`) is blocked and never becomes an
+  approval. A proposal with one destructive step follows the destructive rule as a whole.
+- The Owner sets each group's rule in Settings → Server groups → Approvals: one approver with an authenticator code,
+  two approvers, or two approvers each with a code (the default). The same dialog says whether a person may approve
+  a proposal of their own agent session (allowed by default; each such approval is marked in its event).
+- The Owner and the group's Admins decide through the API: `GET /api/proposals` and `/api/proposals/{id}`,
+  `POST /api/proposals/{id}/approve`, `/reject` (with a reason, which goes back to the agent) and
+  `/steps/{step}/command`, which edits a `run_command` step's command before approving: the edit is a new approval,
+  logged under the person's name. The approvals inbox and the chat cards come later.
+- An approval holds the exact command or edits, the server and the secret names. Anything else is refused by the
+  database, so a changed command needs a new approval. A proposal has 15 minutes to be decided; the backend marks
+  the ones past their time expired (`APPROVAL_SWEEPER`, on by default). Steps run in order, one server after the
+  other, and stop at the first failure.
+- The Owner and a group's Admins keep a per-server allowlist of exact read-only commands
+  (`/api/servers/{id}/allowlist`). Such a command, without secrets, runs with no approval.
+- The agent is told the outcome: `run` with each server's output, `rejected` with the reason, or `blocked` with
+  why. Every step, from the proposal to each execution, is in the audit log.
+- **A tool call waits for the decision.** Give every MCP client an agent uses a tool timeout of 20 minutes or more,
+  or it gives up before a person decides. A proposal whose call ends, or that waits while the gateway restarts, is
+  withdrawn and never runs.

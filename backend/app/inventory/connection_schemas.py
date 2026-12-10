@@ -21,9 +21,17 @@ Reason = Literal[
     "ssh_error",
     "rdp_error",
     "vault_unavailable",
+    "command_account_failed",
 ]
 CheckName = Literal[
-    "host_key", "platform_key", "not_root", "not_in_docker_group", "in_log_groups", "sudo_checker", "sudo_limited"
+    "host_key",
+    "platform_key",
+    "not_root",
+    "not_in_docker_group",
+    "in_log_groups",
+    "sudo_checker",
+    "sudo_limited",
+    "command_account",
 ]
 CheckStatus = Literal["passed", "failed", "not_run"]
 
@@ -36,7 +44,7 @@ class Check(BaseModel):
 class ConnectionTestResult(BaseModel):
     ok: bool
     reason: Reason | None
-    # Always the seven, in CheckName order.
+    # Always the eight, in CheckName order.
     checks: list[Check]
 
 
@@ -62,3 +70,5 @@ class HostKeyPin(BaseModel):
 
 class PublicKeyOut(BaseModel):
     public_key: str
+    # The commands key, for a command account's authorized_keys; None before the executor made it.
+    commands_key: str | None

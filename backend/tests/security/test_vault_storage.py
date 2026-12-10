@@ -4,12 +4,14 @@ servers."""
 
 import base64
 import os
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from conftest import owner_session
+from security.test_secret_leak import assert_no_form
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
+from vault_door_helpers import BACKEND_TOKEN, COLLECTOR_TOKEN, GATEWAY_TOKEN, LOGS_TOKEN, vault_app, vault_client
 from vault_helpers import make_group, make_secret, make_server, register_test_key
 
 from app.core.db import SessionLocal
@@ -322,18 +324,71 @@ async def test_the_api_cannot_add_a_vault_openings_row():
         )
 
 
-async def test_a_second_platform_key_row_is_refused():
+@pytest.mark.parametrize("purpose", ["platform", "commands"])
+async def test_a_second_key_row_of_a_purpose_is_refused(purpose: str):
     insert = (
-        "INSERT INTO platform_ssh_keys (id, public_key, sealed, origin)"
-        " VALUES (gen_random_uuid(), 'ssh-ed25519 AAAA probe', '\\x00', 'created')"
+        "INSERT INTO platform_ssh_keys (id, public_key, sealed, origin, purpose)"
+        " VALUES (gen_random_uuid(), 'ssh-ed25519 AAAA probe', '\\x00', 'created', :purpose)"
     )
+    other = "commands" if purpose == "platform" else "platform"
     # One transaction, rolled back: no row is left for the next test.
     async with owner_session() as session:
         await session.execute(text("DELETE FROM platform_ssh_keys"))
-        await session.execute(text(insert))
+        await session.execute(text(insert), {"purpose": purpose})
+        await session.execute(text(insert), {"purpose": other})
         with pytest.raises(IntegrityError) as exc:
-            await session.execute(text(insert))
+            await session.execute(text(insert), {"purpose": purpose})
         await session.rollback()
 
     assert exc.value.orig.sqlstate == UNIQUE_VIOLATION
-    assert "platform_ssh_keys_one_row_idx" in str(exc.value.orig)
+    assert "platform_ssh_keys_purpose_key" in str(exc.value.orig)
+
+
+# Every route of the vault door that answers, with a body that names a row where it needs one.
+OPENING_ROUTES = {
+    "/internal/openings/ssh-key": None,
+    "/internal/openings/desktop-password": {"account_id": str(uuid4())},
+    "/internal/openings/channel-secret": {"channel_id": str(uuid4())},
+    "/internal/openings/email-password": None,
+    "/internal/openings/recording-key": {"session_id": str(uuid4())},
+    "/internal/openings/model-key": None,
+    "/internal/openings/totp-check": {"user_id": str(uuid4()), "code": "123456", "pending": False, "last_step": None},
+    "/internal/command-account-check": {"server_id": str(uuid4())},
+}
+CALLER_TOKENS = {"backend": BACKEND_TOKEN, "collector": COLLECTOR_TOKEN, "logs": LOGS_TOKEN, "gateway": GATEWAY_TOKEN}
+
+
+@pytest.mark.parametrize("platform_row", [True, False], ids=["beside-the-platform-key", "alone"])
+async def test_no_vault_door_call_returns_the_commands_key(
+    vault_door, executor_sessions, commands_ssh_key, platform_row: bool
+):
+    if not platform_row:
+        # The vault_door fixture puts the session's platform key back for the next test.
+        async with owner_session() as session:
+            await session.execute(text("DELETE FROM platform_ssh_keys WHERE purpose = 'platform'"))
+            await session.commit()
+    public_body = commands_ssh_key.public_line.split()[1]
+
+    async with vault_client(vault_app(executor_sessions)) as door:
+        for caller, token in CALLER_TOKENS.items():
+            for path, body in OPENING_ROUTES.items():
+                response = await door.post(path, json=body, headers={"Authorization": f"Bearer {token}"})
+                assert response.status_code in {200, 403, 404}, (caller, path, response.text)
+                assert_no_form(commands_ssh_key.openssh, response.text, f"{path} as {caller} holds the commands key")
+                assert public_body not in response.text, f"{path} as {caller} holds the commands key's public half"
+
+
+async def test_only_the_executor_selects_the_commands_keys_blob(vault_door, executor_sessions, gateway_sessions):
+    commands = "SELECT sealed FROM platform_ssh_keys WHERE purpose = 'commands'"
+    async with SessionLocal() as session:
+        await assert_denied(session, commands)
+        line = await session.scalar(text("SELECT public_key FROM platform_ssh_keys WHERE purpose = 'commands'"))
+        assert line is not None
+    async with gateway_sessions() as session:
+        await assert_denied(session, commands)
+    for role in (COLLECTOR_ROLE, LOGS_ROLE):
+        async with owner_session() as session:
+            await session.execute(text(f"SET LOCAL ROLE {role}"))
+            await assert_denied(session, commands)
+    async with executor_sessions() as session:
+        assert await session.scalar(text(commands))

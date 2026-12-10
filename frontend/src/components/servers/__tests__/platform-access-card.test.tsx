@@ -9,6 +9,7 @@ vi.mock("@/lib/auth/navigate");
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx0ZXN0a2V5Zm9ydGhlcGxhdGZvcm1hY2Nlc3NjYXJk megooitadmin";
 const COMMAND = `sudo sh megoo-setup.sh --from '<platform-address>' --key '${KEY}'`;
+const COMMANDS_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHRoZWNvbW1hbmRza2V5b2Z0aGVleGVjdXRvcm9ubHk megooitadmin-commands";
 
 beforeEach(() => {
   vi.mocked(apiFetch).mockReset();
@@ -67,10 +68,57 @@ describe("PlatformAccessCard", () => {
     render(<PlatformAccessCard username="ops-bot" />);
     await screen.findByText(`${COMMAND} --user 'ops-bot'`);
 
-    await user.click(screen.getByRole("button", { name: "Copy" }));
+    await user.click(screen.getByRole("button", { name: "Copy the setup command" }));
 
     expect(writeText).toHaveBeenCalledWith(`${COMMAND} --user 'ops-bot'`);
-    expect(await screen.findByRole("button", { name: "Copied" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Copy the setup command" })).toHaveTextContent("Copied");
+  });
+
+  it("shows both keys, each with a copy button", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    vi.mocked(apiFetch).mockResolvedValue({ public_key: KEY, commands_key: COMMANDS_KEY });
+    render(<PlatformAccessCard username="megoo" />);
+
+    expect((await screen.findByText(KEY)).tagName).toBe("CODE");
+    expect(screen.getByText(COMMANDS_KEY).tagName).toBe("CODE");
+    expect(screen.getByText("The platform's key")).toBeInTheDocument();
+    expect(screen.getByText("The commands key")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Copy the commands key" }));
+    expect(writeText).toHaveBeenCalledWith(COMMANDS_KEY);
+    expect(screen.getByRole("button", { name: "Copy the commands key" })).toHaveTextContent("Copied");
+    expect(screen.getByRole("button", { name: "Copy the platform's key" })).toHaveTextContent("Copy");
+
+    await user.click(screen.getByRole("button", { name: "Copy the platform's key" }));
+    expect(writeText).toHaveBeenCalledWith(KEY);
+  });
+
+  it("gives the longer setup command for a command account", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    vi.mocked(apiFetch).mockResolvedValue({ public_key: KEY, commands_key: COMMANDS_KEY });
+    render(<PlatformAccessCard username="ops-bot" />);
+
+    const longer = `${COMMAND} --user 'ops-bot' --commands-key '${COMMANDS_KEY}'`;
+    expect(await screen.findByText("With a command account:")).toBeInTheDocument();
+    expect(screen.getByText(longer).tagName).toBe("CODE");
+    expect(screen.getByText(`${COMMAND} --user 'ops-bot'`)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Copy the setup command with a command account" }));
+    expect(writeText).toHaveBeenCalledWith(longer);
+  });
+
+  it("leaves the command account out while there is no commands key", async () => {
+    vi.mocked(apiFetch).mockResolvedValue({ public_key: KEY, commands_key: null });
+    render(<PlatformAccessCard username="megoo" />);
+
+    await screen.findByText(COMMAND);
+    expect(screen.queryByText("The commands key")).not.toBeInTheDocument();
+    expect(screen.queryByText("With a command account:")).not.toBeInTheDocument();
+    expect(screen.queryByText(/--commands-key/)).not.toBeInTheDocument();
   });
 
   it("shows step 3 and the firewall note", async () => {
@@ -91,7 +139,7 @@ describe("PlatformAccessCard", () => {
     render(<PlatformAccessCard username="megoo" />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Something went wrong. Try again.");
-    expect(screen.queryByRole("button", { name: "Copy" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Copy/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/sudo sh megoo-setup\.sh/)).not.toBeInTheDocument();
   });
 });

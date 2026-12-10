@@ -67,6 +67,21 @@ class ConnectionSettings(BaseModel):
     terminal_accounts: list[TerminalAccount] = Field(default=[], max_length=MAX_TERMINAL_ACCOUNTS)
     # The port of the server's VNC desktop: Linux servers only. None offers no desktop.
     vnc_port: Port | None = None
+    # The account approved commands run as, signed in with the commands key; None runs them as the login account.
+    command_account: TerminalAccount | None = None
+
+    @field_validator("command_account", mode="before")
+    @classmethod
+    def _empty_is_none(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @model_validator(mode="after")
+    def _command_account_is_its_own(self) -> "ConnectionSettings":
+        if self.command_account == "root":
+            raise ValueError("commands may not run as root")
+        if self.command_account == self.username:
+            raise ValueError("the command account may not be the login account")
+        return self
 
     @field_validator("username")
     @classmethod

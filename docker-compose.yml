@@ -144,19 +144,21 @@ services:
       <<: *healthcheck-timing
 
   executor:
-    # The backend's image with another command: it opens stored secrets in memory and runs one command on one server
-    # over SSH, with the values written to the remote shell's stdin. Its execution door listens only on its exec
-    # address, where agent containers never are: on servers, the backend and the workers could reach it too. The door
-    # stays shut until EXECUTOR_TOKEN is set, which the gateway brings once it runs commands (Phase 4): the gateway is
-    # on exec already, but nothing writes the token yet. Its second door, the vault door, listens only on its vault
-    # address (the alias vault-door, port 8101): the backend, the collector, the logs worker and the gateway ask it to
-    # open their credentials, each with its own token, and it answers each only what that caller may have.
+    # The backend's image with another command: it runs an approved command or file write on one server over SSH, as
+    # the server's login account, or as its command account with the commands key, which only the executor holds. It
+    # records each execution first, and the database refuses one without its approval or allowlist entry; then it
+    # opens the named secrets in memory and writes their values to the remote shell's stdin. Its execution door
+    # listens only on its exec address (the alias executor-door, port 8100), where agent containers never are: on
+    # servers, the backend and the workers could reach it too. Only the gateway calls it, with EXECUTOR_TOKEN, which
+    # make up writes. Its second door, the vault door, listens only on its vault address (the alias
+    # vault-door, port 8101): the backend, the collector, the logs worker and the gateway ask it to open their
+    # credentials, each with its own token, and it answers each only what that caller may have.
     image: ghcr.io/mmhy2003/megooitadmin-backend:${MEGOOITADMIN_VERSION:-latest}
     restart: unless-stopped
     entrypoint: ["python", "-m", "app.executor"]
     environment:
       DATABASE_URL: postgresql+asyncpg://megooitadmin_executor:${POSTGRES_EXECUTOR_PASSWORD:?POSTGRES_EXECUTOR_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
-      EXECUTOR_TOKEN: ${EXECUTOR_TOKEN:-}
+      EXECUTOR_TOKEN: ${EXECUTOR_TOKEN:?EXECUTOR_TOKEN is not set. Run make up or see .env.example}
       EXECUTOR_TIMEOUT_SECONDS: ${EXECUTOR_TIMEOUT_SECONDS:-60}
       EXECUTOR_MAX_TIMEOUT_SECONDS: ${EXECUTOR_MAX_TIMEOUT_SECONDS:-3600}
       EXECUTOR_MAX_OUTPUT_KB: ${EXECUTOR_MAX_OUTPUT_KB:-1024}
@@ -170,7 +172,8 @@ services:
       # The old key file, read once by the takeover, then deleted. Writable for the delete.
       - ssh_key:/var/lib/megooitadmin/ssh
     networks:
-      exec: {}
+      exec:
+        aliases: [executor-door]
       servers: {}
       vault:
         aliases: [vault-door]
@@ -186,17 +189,21 @@ services:
   gateway:
     # The backend's image with another command: the tool gateway, the one service agents call. It answers MCP on
     # POST /mcp, port 8200, on its core and sandbox addresses only (the aliases gateway-core and gateway-sandbox),
-    # never on exec, where it reaches the executor's door. On vault it asks the vault door for the model key, the
-    # only thing the door gives it, and on model_egress, which no other service joins, it reaches the decision model.
-    # It publishes no port and holds only its own role, its vault door token and GATEWAY_SESSION_KEY. A missing or
-    # short key stops only the gateway: the rest of the stack starts. It does not wait for the executor: while the
-    # vault door does not answer, the decision model is silent and the rules classify commands alone.
+    # never on exec, where it reaches the executor's door (executor-door:8100) with EXECUTOR_TOKEN to run approved
+    # commands. On vault it asks the vault door for the model key, the only thing the door gives it, and on
+    # model_egress, which no other service joins, it reaches the decision model. It publishes no port and holds only
+    # its own role, its vault door token, EXECUTOR_TOKEN and GATEWAY_SESSION_KEY. A missing or short key stops only
+    # the gateway: the rest of the stack starts. It does not wait for the executor: while the vault door does not
+    # answer, the decision model is silent and the rules classify commands alone.
     image: ghcr.io/mmhy2003/megooitadmin-backend:${MEGOOITADMIN_VERSION:-latest}
     restart: unless-stopped
     entrypoint: ["python", "-m", "app.gateway"]
     environment:
       DATABASE_URL: postgresql+asyncpg://megooitadmin_gateway:${POSTGRES_GATEWAY_PASSWORD:?POSTGRES_GATEWAY_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
       GATEWAY_SESSION_KEY: ${GATEWAY_SESSION_KEY:-}
+      # The token the executor's door checks, and where the door is.
+      EXECUTOR_TOKEN: ${EXECUTOR_TOKEN:?EXECUTOR_TOKEN is not set. Run make up or see .env.example}
+      EXECUTOR_URL: http://executor-door:8100
       # The gateway's own token for the executor's vault door.
       VAULT_TOKEN: ${VAULT_TOKEN_GATEWAY:?VAULT_TOKEN_GATEWAY is not set. Run make up or see .env.example}
       VAULT_DOOR_URL: http://vault-door:8101

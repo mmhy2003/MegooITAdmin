@@ -333,3 +333,50 @@ def test_a_program_no_table_names_is_not_known():
 async def test_a_known_program_by_its_path_is_classed_as_itself():
     assert await outcome("/sbin/reboot") == (DESTRUCTIVE, "power")
     assert await outcome("/usr/local/bin/frobnicate") == (CHANGE, "opaque_script_path")
+
+
+# The commands the server tools build, and megoo-ctl's calls.
+
+CTL = "sudo -n /usr/local/sbin/megoo-ctl"
+
+
+@pytest.mark.parametrize("command", [
+    "head -c 65536 -- /etc/hosts",
+    "sudo -n head -c 65536 -- /etc/hosts",
+    "journalctl --no-pager -o short-iso -n 200",
+    "journalctl --no-pager -o short-iso -n 200 -u nginx.service",
+    "tail -n 200 -- /var/log/syslog",
+    f"{CTL} docker logs web --tail 200",
+    "ps -ww -eo pid=,ppid=,user:32=,pcpu=,pmem=,etimes=,cgroup:4096=,args=",
+])
+async def test_the_commands_the_tools_build_are_reads(command):
+    assert await outcome(command) == (READ, "read_list")
+
+
+@pytest.mark.parametrize("call", ["version", "ports", "files 1234", "docker ps", "docker logs web",
+                                  "docker logs web --follow --since 2026-01-01"])
+async def test_megoo_ctl_calls_that_only_read_are_reads(call):
+    assert await outcome(f"{CTL} {call}") == (READ, "read_list")
+    assert await outcome(f"megoo-ctl {call}") == (READ, "read_list")
+
+
+@pytest.mark.parametrize("call", ["docker restart web", "docker start web", "docker stop web",
+                                  "signal TERM 1234 5678", "priority 5 1234 5678", "systemctl restart nginx.service",
+                                  "systemctl stop nginx.service", "frobnicate", "", "docker", "docker rm web"])
+async def test_other_megoo_ctl_calls_are_changes(call):
+    assert await outcome(f"{CTL} {call}".rstrip()) == (CHANGE, "megoo_ctl")
+    assert await outcome(f"megoo-ctl {call}".rstrip()) == (CHANGE, "megoo_ctl")
+
+
+@pytest.mark.parametrize("call", ["systemctl stop postgresql.service", "systemctl disable mysql.service",
+                                  "systemctl stop redis-server.service"])
+async def test_megoo_ctl_stopping_a_database_is_destructive(call):
+    assert await outcome(f"{CTL} {call}") == (DESTRUCTIVE, "megoo_ctl_database_stop")
+
+
+async def test_megoo_ctl_restarting_a_database_is_a_change():
+    assert await outcome(f"{CTL} systemctl restart postgresql.service") == (CHANGE, "megoo_ctl")
+
+
+def test_megoo_ctl_is_known():
+    assert known_program("megoo-ctl")

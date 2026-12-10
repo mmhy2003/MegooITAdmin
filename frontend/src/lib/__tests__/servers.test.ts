@@ -6,6 +6,7 @@ import {
   bodyOf,
   CHECK_LABELS,
   changesOf,
+  checkCommandAccount,
   cleanTag,
   connectOptions,
   DEFAULT_INTERVAL,
@@ -108,6 +109,7 @@ describe("draftOf", () => {
       username: "megoo",
       terminalAccounts: [],
       vncPort: "",
+      commandAccount: "",
     });
   });
 
@@ -124,6 +126,7 @@ describe("draftOf", () => {
       username: "megoo",
       terminalAccounts: [],
       vncPort: "",
+      commandAccount: "",
     });
   });
 
@@ -135,6 +138,16 @@ describe("draftOf", () => {
   it("copies the VNC port as text", () => {
     const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: 5901 } };
     expect(draftOf(server, "g").vncPort).toBe("5901");
+  });
+
+  it("copies the command account, none as empty", () => {
+    const server = {
+      ...SERVER,
+      connection_settings: { username: "megoo", terminal_accounts: [], command_account: "megoo-run" },
+    };
+    expect(draftOf(server, "g").commandAccount).toBe("megoo-run");
+    const none = { ...SERVER, connection_settings: { ...server.connection_settings, command_account: null } };
+    expect(draftOf(none, "g").commandAccount).toBe("");
   });
 });
 
@@ -153,6 +166,7 @@ describe("bodyOf", () => {
         username: " admin ",
         terminalAccounts: ["ops", "deploy"],
         vncPort: "",
+        commandAccount: "",
       }),
     ).toEqual({
       name: "web-01",
@@ -163,14 +177,24 @@ describe("bodyOf", () => {
       metrics_interval_seconds: 7,
       role: null,
       tags: ["db", "web"],
-      connection_settings: { username: "admin", terminal_accounts: ["ops", "deploy"], vnc_port: null },
+      connection_settings: {
+        username: "admin",
+        terminal_accounts: ["ops", "deploy"],
+        vnc_port: null,
+        command_account: null,
+      },
     });
   });
 
   it("round-trips a server's connection settings", () => {
     const server = {
       ...SERVER,
-      connection_settings: { username: "megoo", terminal_accounts: ["ops", "deploy"], vnc_port: 5900 },
+      connection_settings: {
+        username: "megoo",
+        terminal_accounts: ["ops", "deploy"],
+        vnc_port: 5900,
+        command_account: null,
+      },
     };
     expect(bodyOf(draftOf(server, "g")).connection_settings).toEqual(server.connection_settings);
   });
@@ -182,6 +206,26 @@ describe("bodyOf", () => {
 
   it("sends no VNC port for a Windows server", () => {
     expect(bodyOf({ ...draftOf(null, "g"), os: "windows", vncPort: "5901" }).connection_settings.vnc_port).toBeNull();
+  });
+
+  it("round-trips a server with a command account", () => {
+    const server = {
+      ...SERVER,
+      connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null, command_account: "megoo-run" },
+    };
+    expect(bodyOf(draftOf(server, "g")).connection_settings).toEqual(server.connection_settings);
+  });
+
+  it("sends a trimmed command account, an empty one as null", () => {
+    expect(bodyOf({ ...draftOf(null, "g"), commandAccount: " megoo-run " }).connection_settings.command_account).toBe(
+      "megoo-run",
+    );
+    expect(bodyOf({ ...draftOf(null, "g"), commandAccount: " " }).connection_settings.command_account).toBeNull();
+  });
+
+  it("sends no command account for a Windows server", () => {
+    const draft = { ...draftOf(null, "g"), os: "windows" as const, commandAccount: "megoo-run" };
+    expect(bodyOf(draft).connection_settings.command_account).toBeNull();
   });
 
   it("keeps a role", () => {
@@ -213,13 +257,13 @@ describe("changesOf", () => {
     expect(changesOf(SERVER, { ...draftOf(SERVER, "g"), role: "", tags: ["db"], username: "root" })).toEqual({
       role: null,
       tags: ["db"],
-      connection_settings: { username: "root", terminal_accounts: [], vnc_port: null },
+      connection_settings: { username: "root", terminal_accounts: [], vnc_port: null, command_account: null },
     });
   });
 
   it("holds both connection settings after the accounts changed", () => {
     expect(changesOf(SERVER, { ...draftOf(SERVER, "g"), terminalAccounts: ["ops"] })).toEqual({
-      connection_settings: { username: "megoo", terminal_accounts: ["ops"], vnc_port: null },
+      connection_settings: { username: "megoo", terminal_accounts: ["ops"], vnc_port: null, command_account: null },
     });
   });
 
@@ -227,7 +271,12 @@ describe("changesOf", () => {
     const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: ["ops", "deploy"] } };
     expect(changesOf(server, draftOf(server, "g"))).toEqual({});
     expect(changesOf(server, { ...draftOf(server, "g"), terminalAccounts: ["deploy", "ops"] })).toEqual({
-      connection_settings: { username: "megoo", terminal_accounts: ["deploy", "ops"], vnc_port: null },
+      connection_settings: {
+        username: "megoo",
+        terminal_accounts: ["deploy", "ops"],
+        vnc_port: null,
+        command_account: null,
+      },
     });
   });
 
@@ -235,15 +284,29 @@ describe("changesOf", () => {
     const server = { ...SERVER, connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: 5900 } };
     expect(changesOf(server, draftOf(server, "g"))).toEqual({});
     expect(changesOf(server, { ...draftOf(server, "g"), vncPort: "5901" })).toEqual({
-      connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: 5901 },
+      connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: 5901, command_account: null },
     });
     expect(changesOf(server, { ...draftOf(server, "g"), vncPort: "" })).toEqual({
-      connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null },
+      connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null, command_account: null },
     });
   });
 
   it("treats a server stored without a VNC port as having none", () => {
     expect(changesOf(SERVER, { ...draftOf(SERVER, "g"), vncPort: "" })).toEqual({});
+  });
+
+  it("holds the connection settings only after the command account changed", () => {
+    expect(changesOf(SERVER, { ...draftOf(SERVER, "g"), commandAccount: "megoo-run" })).toEqual({
+      connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null, command_account: "megoo-run" },
+    });
+    const server = {
+      ...SERVER,
+      connection_settings: { username: "megoo", terminal_accounts: [], command_account: "megoo-run" },
+    };
+    expect(changesOf(server, draftOf(server, "g"))).toEqual({});
+    expect(changesOf(server, { ...draftOf(server, "g"), commandAccount: "" })).toEqual({
+      connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null, command_account: null },
+    });
   });
 });
 
@@ -260,6 +323,23 @@ describe("addTerminalAccount", () => {
     expect(addTerminalAccount(["ops"], "ops")).toBe("ops is listed already.");
     const full = Array.from({ length: MAX_TERMINAL_ACCOUNTS }, (_, i) => `u${i}`);
     expect(addTerminalAccount(full, "ops")).toBe("A server allows up to 8 terminal accounts.");
+  });
+});
+
+describe("checkCommandAccount", () => {
+  it("accepts another account, and none", () => {
+    expect(checkCommandAccount("megoo-run", "megoo")).toBeNull();
+    expect(checkCommandAccount(" ", "megoo")).toBeNull();
+  });
+
+  it("refuses an invalid name, root and the login account", () => {
+    expect(checkCommandAccount("Run", "megoo")).toBe(
+      "Use a Linux user name: lowercase letters, digits, dots, dashes and underscores, up to 32.",
+    );
+    expect(checkCommandAccount("root", "megoo")).toBe("Commands may not run as root.");
+    expect(checkCommandAccount("megoo", " megoo ")).toBe(
+      "The command account must not be the login account: choose megoo (the login account) instead.",
+    );
   });
 });
 
@@ -353,8 +433,9 @@ describe("isCertificate", () => {
 });
 
 describe("CHECK_LABELS", () => {
-  it("names the seven checks", () => {
+  it("names the eight checks", () => {
     expect(Object.keys(CHECK_LABELS).sort()).toEqual([
+      "command_account",
       "host_key",
       "in_log_groups",
       "not_in_docker_group",

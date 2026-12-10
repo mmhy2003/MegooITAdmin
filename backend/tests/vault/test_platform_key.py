@@ -17,7 +17,8 @@ from app.vault.platform_key import KeyFileError, Outcome, TakeoverFailed
 
 
 @pytest.fixture(autouse=True)
-async def no_platform_key(database_at_head):
+async def no_platform_key(executor):
+    # After the executor fixture, which stores this run's commands key.
     async with owner_session() as session:
         await session.execute(text("DELETE FROM platform_ssh_keys"))
         await session.commit()
@@ -37,7 +38,7 @@ def write_key(path: Path, mode: int = 0o600) -> asyncssh.SSHKey:
 
 async def stored_rows() -> list:
     async with owner_session() as session:
-        return list(await session.execute(text("SELECT id, public_key, origin FROM platform_ssh_keys")))
+        return list(await session.execute(text("SELECT id, public_key, origin, purpose FROM platform_ssh_keys")))
 
 
 async def test_a_fresh_install_makes_a_key_and_records_created(executor_sessions, master_key, tmp_path):
@@ -49,7 +50,7 @@ async def test_a_fresh_install_makes_a_key_and_records_created(executor_sessions
     assert row.origin == "created"
     assert row.public_key.endswith(" megooitadmin")
     [event] = await audit_rows(platform_key.CREATED)
-    assert event.result_detail == {"fingerprint": fp}
+    assert event.result_detail == {"fingerprint": fp, "purpose": "platform"}
     assert event.target_id == str(row.id)
     async with executor_sessions() as session:
         private, public_line = await platform_key.open_key(session, master_key)
@@ -211,3 +212,53 @@ async def test_a_new_key_on_an_instance_with_servers_logs_that_every_server_need
     [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert "every server" in warning.getMessage()
     assert fp in warning.getMessage()
+
+
+async def test_the_commands_key_is_made_once_then_present(executor_sessions, master_key):
+    outcome, fp = await platform_key.ensure_commands_key(executor_sessions)
+
+    assert outcome is Outcome.CREATED
+    [row] = await stored_rows()
+    assert (row.origin, row.purpose) == ("created", "commands")
+    assert row.public_key.endswith(" megooitadmin-commands")
+    [event] = await audit_rows(platform_key.CREATED)
+    assert event.result_detail == {"fingerprint": fp, "purpose": "commands"}
+    assert event.target_id == str(row.id)
+    async with executor_sessions() as session:
+        private = await platform_key.open_commands_key(session, master_key)
+    assert platform_key.fingerprint(asyncssh.import_private_key(private)) == fp
+
+    assert await platform_key.ensure_commands_key(executor_sessions) == (Outcome.PRESENT, fp)
+    assert len(await stored_rows()) == 1
+    assert len(await audit_rows(platform_key.CREATED)) == 1
+
+
+async def test_the_platform_key_and_the_commands_key_are_two_rows(executor_sessions, master_key, tmp_path):
+    _, commands_fp = await platform_key.ensure_commands_key(executor_sessions)
+
+    # A commands row alone is no platform key: a fresh install still makes one.
+    outcome, platform_fp = await platform_key.ensure(executor_sessions, master_key, tmp_path / "id_ed25519")
+
+    assert outcome is Outcome.CREATED
+    assert platform_fp != commands_fp
+    assert sorted(row.purpose for row in await stored_rows()) == ["commands", "platform"]
+    async with executor_sessions() as session:
+        platform_private, platform_line = await platform_key.open_key(session, master_key)
+        commands_private = await platform_key.open_commands_key(session, master_key)
+        assert (await platform_key.read_sealed(session)).purpose == "platform"
+    assert platform_key.fingerprint(asyncssh.import_private_key(platform_private)) == platform_fp
+    assert platform_line.endswith(" megooitadmin")
+    assert platform_key.fingerprint(asyncssh.import_private_key(commands_private)) == commands_fp
+    assert await platform_key.ensure(executor_sessions, master_key, tmp_path / "id_ed25519") == (
+        Outcome.PRESENT,
+        platform_fp,
+    )
+    assert await platform_key.ensure_commands_key(executor_sessions) == (Outcome.PRESENT, commands_fp)
+
+
+async def test_no_commands_key_cannot_be_opened(executor_sessions, master_key, tmp_path):
+    await platform_key.ensure(executor_sessions, master_key, tmp_path / "id_ed25519")
+
+    async with executor_sessions() as session:
+        with pytest.raises(platform_key.PlatformKeyMissing):
+            await platform_key.open_commands_key(session, master_key)

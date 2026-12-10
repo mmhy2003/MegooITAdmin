@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from typing import get_args
 from uuid import UUID
 
+import asyncssh
 from fastapi import HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,8 @@ from app.inventory.models import Server
 from app.inventory.server_schemas import ServerOut
 from app.ssh import client, hostkeys
 from app.ssh.setup import ctl_version
+from app.vault.crypto import VaultError
+from app.vault.door import door
 
 
 class ConnectionRefused(Exception):
@@ -252,10 +255,12 @@ async def open_connection(
     source: Source | None,
     username: str | None = None,
     keepalive: float | None = None,
+    key: asyncssh.SSHKey | None = None,
 ) -> AsyncIterator[client.Connection]:
-    """The door to a server for every feature: signs in with the platform's key, only with the pinned host key, as
-    `username` or else the server's account, with client.connect's `keepalive`. Refuses a non-Linux server, one without a pinned key and one that is flagged (ConnectionRefused). When the
-    server presents another key, it flags the server and re-raises client.HostKeyChanged."""
+    """The door to a server for every feature: signs in with `key` or else the platform's key, only with the pinned
+    host key, as `username` or else the server's account, with client.connect's `keepalive`. Refuses a non-Linux
+    server, one without a pinned key and one that is flagged (ConnectionRefused). When the server presents another
+    key, it flags the server and re-raises client.HostKeyChanged."""
     if server.os != "linux":
         raise ConnectionRefused("not_an_ssh_server")
     if server.host_key is None:
@@ -264,7 +269,9 @@ async def open_connection(
         raise ConnectionRefused("host_key_changed")
     username = username or server.connection_settings["username"]
     try:
-        async with client.connect(server.address, server.port, username, server.host_key, keepalive=keepalive) as conn:
+        async with client.connect(
+            server.address, server.port, username, server.host_key, keepalive=keepalive, key=key
+        ) as conn:
             yield conn
     except client.HostKeyChanged as changed:
         await _flag_changed(server, changed.presented, actor=actor, source=source)
@@ -288,8 +295,14 @@ def _passed(ok: bool) -> CheckStatus:
     return "passed" if ok else "failed"
 
 
-def _checks(reason: str | None, account: tuple[int, list[str]] | None, sudo: client.Setup | None) -> list[Check]:
-    """The seven checks of an outcome, in CheckName order. `account` and `sudo` are what was read, or None."""
+def _checks(
+    reason: str | None,
+    account: tuple[int, list[str]] | None,
+    sudo: client.Setup | None,
+    command_account: CheckStatus = "not_run",
+) -> list[Check]:
+    """The eight checks of an outcome, in CheckName order. `account` and `sudo` are what was read, or None;
+    `command_account` is what the executor answered for the command account."""
     statuses: tuple[CheckStatus, ...] = _SIGN_IN_CHECKS.get(reason, ("passed", "passed"))
     if account is None:
         statuses += ("not_run",) * 3
@@ -303,6 +316,7 @@ def _checks(reason: str | None, account: tuple[int, list[str]] | None, sudo: cli
             _passed(sudo.version is not None and sudo.version >= ctl_version()),
             "not_run" if sudo.limited is None else _passed(sudo.limited),
         )
+    statuses += (command_account,)
     return [Check(name=name, status=status) for name, status in zip(get_args(CheckName), statuses, strict=True)]
 
 
@@ -327,8 +341,9 @@ def _reason(account: tuple[int, list[str]], sudo: client.Setup, bundled: int) ->
 
 async def test_connection(db: AsyncSession, request: Request, user: User, server_id: UUID) -> ConnectionTestResult:
     """Signs in as the server's account and runs the seven checks: the host key, the platform key, not root, not in
-    the docker group, in the log groups, megoo-ctl answering through sudo, and sudo allowing only megoo-ctl. A failed
-    test answers 200 with its reason; a server that cannot be tried (not Linux, not pinned, flagged) answers 409."""
+    the docker group, in the log groups, megoo-ctl answering through sudo, and sudo allowing only megoo-ctl. Then the
+    executor tries the command account, when the server has one: the eighth check. A failed test answers 200 with its
+    reason, the first failed check's; a server that cannot be tried (not Linux, not pinned, flagged) answers 409."""
     server = await _load(db, server_id)
     actor, source = _who(request, user)
     username = server.connection_settings["username"]
@@ -345,13 +360,26 @@ async def test_connection(db: AsyncSession, request: Request, user: User, server
     else:
         reason = _reason(account, sudo, ctl_version())
 
-    checks = _checks(reason, account, sudo)
+    command_account = server.connection_settings.get("command_account")
+    tried: CheckStatus = "not_run"
+    tried_reason: str | None = None
+    if command_account is not None:
+        try:
+            tried, tried_reason = await door().command_account_check(server.id)
+        except VaultError:
+            tried_reason = "vault_unavailable"
+            reason = reason or "vault_unavailable"
+        if tried == "failed":
+            reason = reason or "command_account_failed"
+
+    checks = _checks(reason, account, sudo, tried)
     detail = {
         "username": username,
         "address": server.address,
         "port": server.port,
         "reason": reason,
         "checks": {check.name: check.status for check in checks},
+        "command_account": None if command_account is None else {"username": command_account, "reason": tried_reason},
     }
     result = Result.SUCCESS if reason is None else Result.FAILURE
     event = _event(

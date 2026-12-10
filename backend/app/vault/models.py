@@ -122,6 +122,7 @@ class SecretUsage(Base):
         PrimaryKeyConstraint("id", name="secret_usage_pkey"),
         ForeignKeyConstraint(["secret_id"], ["secrets.id"], ondelete="CASCADE", name="secret_usage_secret_id_fkey"),
         ForeignKeyConstraint(["server_id"], ["servers.id"], ondelete="SET NULL", name="secret_usage_server_id_fkey"),
+        ForeignKeyConstraint(["execution_id"], ["executions.id"], name="secret_usage_execution_id_fkey"),
         Index("secret_usage_secret_id_used_at_idx", "secret_id", "used_at"),
     )
 
@@ -130,10 +131,15 @@ class SecretUsage(Base):
     server_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     server_name: Mapped[str | None] = mapped_column(Text)
     tool: Mapped[str | None] = mapped_column(Text)
+    # The execution that used it; empty for uses recorded before executions were (migration 0028).
+    execution_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 SSH_KEY_ORIGINS = ("created", "taken_over")
+# The platform's key signs in as the login account; the commands key, which only the executor holds, as a command
+# account.
+SSH_KEY_PURPOSES = ("platform", "commands")
 OPENING_KINDS = ("ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key", "model-key")
 OPENING_CALLERS = ("backend", "collector", "logs", "gateway")
 
@@ -143,20 +149,22 @@ def _in(values: tuple[str, ...]) -> str:
 
 
 class PlatformSshKey(Base):
-    """The platform's SSH key: its authorized_keys line, and the private key as a sealed blob. At most one row; only
-    the executor's role selects `sealed` (migration 0023)."""
+    """The platform's SSH key and the commands key: each one's authorized_keys line, and the private key as a sealed
+    blob. At most one row per purpose (migration 0029); only the executor's role selects `sealed` (migration 0023)."""
 
     __tablename__ = "platform_ssh_keys"
     __table_args__ = (
         PrimaryKeyConstraint("id", name="platform_ssh_keys_pkey"),
         CheckConstraint(f"origin IN ({_in(SSH_KEY_ORIGINS)})", name="platform_ssh_keys_origin_check"),
-        Index("platform_ssh_keys_one_row_idx", text("(true)"), unique=True),
+        CheckConstraint(f"purpose IN ({_in(SSH_KEY_PURPOSES)})", name="platform_ssh_keys_purpose_check"),
+        Index("platform_ssh_keys_purpose_key", "purpose", unique=True),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
     public_key: Mapped[str] = mapped_column(Text)
     sealed: Mapped[bytes] = mapped_column(LargeBinary)
     origin: Mapped[str] = mapped_column(Text)
+    purpose: Mapped[str] = mapped_column(Text, server_default=text("'platform'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

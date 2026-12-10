@@ -3,7 +3,8 @@
 megoo-setup.sh prepares megoo (the platform's account) and megoo-nologs (not in adm), megoo-nosudo (without its sudo
 rule) and megoo-wide (allowed everything by sudo). megoo-docker (in the docker group) and megoo-root (uid 0) are made
 by the image, and so is ops, a plain account without sudo that terminals sign in as. All seven sign in with this run's
-platform key.
+platform key. megoo-run, the command account with full sudo, is made by the script too and signs in only with this
+run's commands key.
 """
 
 import os
@@ -25,7 +26,7 @@ LOG = "/var/log/fake-tools.log"
 FIXTURES = "/etc/fake-tools"
 # What a stub called with -f or --follow prints after its fixture: what feed() appends to <fixture name> here.
 FOLLOW = "/var/lib/fake-tools/follow"
-ACCOUNTS = ("megoo", "megoo-nologs", "megoo-nosudo", "megoo-wide", "megoo-docker", "megoo-root", "ops")
+ACCOUNTS = ("megoo", "megoo-nologs", "megoo-nosudo", "megoo-wide", "megoo-docker", "megoo-root", "ops", "megoo-run")
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class FakeServer:
     port: int
     container: str
     public_line: str  # this run's platform key, as one authorized_keys line
+    commands_line: str | None = None  # this run's commands key, for megoo-run; None: no command account is made
 
     def exec(self, *args: str, input: str | None = None, user: str | None = None) -> subprocess.CompletedProcess[str]:
         """Runs a command in the container, as root unless a user is given."""
@@ -47,9 +49,10 @@ class FakeServer:
         )
 
     def authorize(self, addresses: str | None = None) -> None:
-        """Prepares the accounts with this run's platform key, accepted from these addresses (default: loopback and the
-        private ranges)."""
-        result = self.exec("authorize-key", *([addresses] if addresses else []), input=self.public_line + "\n")
+        """Prepares the accounts with this run's platform key, and megoo-run with the commands key when there is one,
+        accepted from these addresses (default: loopback and the private ranges)."""
+        lines = self.public_line + "\n" + (self.commands_line + "\n" if self.commands_line else "")
+        result = self.exec("authorize-key", *([addresses] if addresses else []), input=lines)
         assert result.returncode == 0, result.stdout + result.stderr
 
     def setup(self, *args: str) -> subprocess.CompletedProcess[str]:
@@ -174,9 +177,9 @@ class FakeServer:
         return (logs.stdout + logs.stderr).count("Accepted publickey")
 
 
-def start(public_line: str) -> FakeServer:
-    """Finds the fake server of this run's test set and prepares its accounts with this run's platform key, given as
-    its authorized_keys line."""
+def start(public_line: str, commands_line: str | None = None) -> FakeServer:
+    """Finds the fake server of this run's test set and prepares its accounts with this run's platform key, and
+    megoo-run with the commands key when given, each as its authorized_keys line."""
     port = os.environ.get("SSH_PORT")
     project = os.environ.get("MEGOO_SERVICES_PROJECT")
     for name, value in (("SSH_PORT", port), ("MEGOO_SERVICES_PROJECT", project)):
@@ -201,6 +204,8 @@ def start(public_line: str) -> FakeServer:
         pytest.fail(
             f"The fake server of {project} is not running ({found.stderr.strip()}). Run the suite as: {RUN_TESTS}"
         )
-    server = FakeServer(host="127.0.0.1", port=int(port), container=container, public_line=public_line)
+    server = FakeServer(
+        host="127.0.0.1", port=int(port), container=container, public_line=public_line, commands_line=commands_line
+    )
     server.authorize()
     return server

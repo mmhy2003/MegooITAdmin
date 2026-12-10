@@ -77,7 +77,12 @@ async def test_an_admin_registers_a_server_into_their_group(api, clock):
     )
     assert (server["group_id"], server["group_name"]) == (str(staging.id), "staging")
     assert server["tags"] == ["eu-west", "web"]
-    assert server["connection_settings"] == {"username": "megoo", "terminal_accounts": [], "vnc_port": None}
+    assert server["connection_settings"] == {
+        "username": "megoo",
+        "terminal_accounts": [],
+        "vnc_port": None,
+        "command_account": None,
+    }
     assert server["host_key"] is None
     assert server["host_key_state"] == "not_pinned"
     for field in ("fingerprint", "type", "pinned_at", "changed_at", "offered"):
@@ -96,7 +101,7 @@ async def test_an_admin_registers_a_server_into_their_group(api, clock):
         "address": {"before": None, "after": "10.0.0.1"},
         "connection_settings": {
             "before": None,
-            "after": {"username": "megoo", "terminal_accounts": [], "vnc_port": None},
+            "after": {"username": "megoo", "terminal_accounts": [], "vnc_port": None, "command_account": None},
         },
         "group": {"before": None, "after": "staging"},
         "metrics_interval_seconds": {"before": None, "after": 5},
@@ -116,11 +121,34 @@ async def test_the_role_and_login_account_are_kept_and_recorded(api, clock):
         )
 
     assert response.status_code == 200, response.text
-    settings = {"username": "admin", "terminal_accounts": [], "vnc_port": None}
+    settings = {"username": "admin", "terminal_accounts": [], "vnc_port": None, "command_account": None}
     assert (response.json()["role"], response.json()["connection_settings"]) == ("db", settings)
     (created,) = await events("server.created")
     assert created.change["role"] == {"before": None, "after": "db"}
     assert created.change["connection_settings"] == {"before": None, "after": settings}
+
+
+async def test_a_command_account_is_kept_and_shown_back(api, clock):
+    staging = await make_group("staging")
+    settings = {"username": "megoo", "command_account": "megoo-run"}
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        response = await owner.post("/api/servers", json=body(staging.id, connection_settings=settings))
+
+    assert response.status_code == 200, response.text
+    assert response.json()["connection_settings"]["command_account"] == "megoo-run"
+    (created,) = await events("server.created")
+    assert created.change["connection_settings"]["after"]["command_account"] == "megoo-run"
+
+
+@pytest.mark.parametrize("account", ["root", "megoo", "Bad Name"])
+async def test_a_bad_command_account_is_refused(api, clock, account):
+    staging = await make_group("staging")
+    settings = {"username": "megoo", "command_account": account}
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        response = await owner.post("/api/servers", json=body(staging.id, connection_settings=settings))
+
+    assert response.status_code == 422, response.text
+    assert await server_count() == 0
 
 
 async def refused(client, group_id, status, user_id):

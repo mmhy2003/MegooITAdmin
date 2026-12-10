@@ -367,12 +367,14 @@ def test_the_backend_starts_without_a_key_file():
     assert "Checking the platform's SSH key" not in logs.stdout + logs.stderr
 
 
-def test_public_key_prints_the_executors_key_after_its_start(vault_key_volume):
+def test_public_key_prints_the_executors_keys_after_its_start(vault_key_volume):
     with _running_executor(vault_key_volume):
         line = _exec("python", "-m", "app.ssh.cli", "public-key")
+        commands = _exec("python", "-m", "app.ssh.cli", "public-key", "--commands")
     assert re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+ megooitadmin", line), line
-    rows = asyncio.run(_fetch("SELECT public_key FROM platform_ssh_keys"))
-    assert [row["public_key"] for row in rows] == [line]
+    assert re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+ megooitadmin-commands", commands), commands
+    rows = asyncio.run(_fetch("SELECT purpose, public_key FROM platform_ssh_keys ORDER BY purpose"))
+    assert [(row["purpose"], row["public_key"]) for row in rows] == [("commands", commands), ("platform", line)]
 
 
 def test_the_image_holds_the_setup_script():

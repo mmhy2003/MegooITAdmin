@@ -99,6 +99,8 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["NOTIFICATION_SENDER"] = "false"
     # The tests that need the recording sweeper call it themselves.
     os.environ["RECORDING_SWEEPER"] = "false"
+    # The tests that need the approval sweeper call it themselves.
+    os.environ["APPROVAL_SWEEPER"] = "false"
     # The tests that need the re-seal call it themselves.
     os.environ["VAULT_RESEAL"] = "false"
     # Each run makes its own platform key in a fresh directory, never the image's path.
@@ -240,10 +242,11 @@ async def clean_auth(empty_audit_log):
     # (its tags cascade) before the server groups that hold them, and the setup code. Secrets go first: a group that
     # still holds one cannot be deleted (their values, grants and usage cascade). The agent tables go before users:
     # a person's conversations, the tool calls and messages in them, and the approvals, executions and allowlist
-    # entries, do not cascade.
+    # entries, do not cascade. The secret uses go before the executions they name.
     async with owner_session() as session:
         await session.execute(text("DELETE FROM auth_setup"))
         for table in (
+            "secret_usage",
             "executions",
             "approvals",
             "command_allowlist",
@@ -356,9 +359,9 @@ async def gateway_sessions(database_at_head):
 
 
 @pytest.fixture
-async def executor(clean_vault, executor_sessions, fake_server, monkeypatch: pytest.MonkeyPatch):
+async def executor(clean_vault, executor_sessions, fake_server, commands_ssh_key, monkeypatch: pytest.MonkeyPatch):
     """The executor as its process runs it: its role's sessions (open_connection flags a changed host key through them
-    too), this run's master key made and registered, and the settings."""
+    too), this run's master key made and registered, this run's commands key stored and held, and the settings."""
     from app.core.config import get_settings
     from app.executor.service import Executor
     from app.vault import keys
@@ -367,7 +370,28 @@ async def executor(clean_vault, executor_sessions, fake_server, monkeypatch: pyt
     async with executor_sessions() as session:
         await keys.init_key(session)
         await session.commit()
+    await keep_commands_key(executor_sessions, commands_ssh_key)
     return Executor(executor_sessions, keys.load_key_file(), get_settings())
+
+
+async def keep_commands_key(executor_sessions, commands_ssh_key) -> None:
+    """Stores this run's commands key, as the executor does at its start, unless it is stored already (a test may have
+    emptied platform_ssh_keys or stored another), and holds it, as the executor holds the key it opened."""
+    from sqlalchemy import delete, select
+
+    from app.ssh import keys as ssh_keys
+    from app.vault import platform_key
+    from app.vault.models import PlatformSshKey
+
+    async with executor_sessions() as session:
+        line = await session.scalar(select(PlatformSshKey.public_key).where(PlatformSshKey.purpose == "commands"))
+        if line != commands_ssh_key.public_line:
+            await session.execute(delete(PlatformSshKey).where(PlatformSshKey.purpose == "commands"))
+            await platform_key.store(
+                session, commands_ssh_key.openssh, commands_ssh_key.public_line, "created", purpose="commands"
+            )
+            await session.commit()
+    ssh_keys.hold_commands(commands_ssh_key.key)
 
 
 @pytest.fixture
@@ -380,9 +404,10 @@ async def executor_door(executor, executor_sessions):
 
 
 @pytest.fixture
-async def vault_door(clean_vault, executor_sessions, platform_ssh_key):
-    """This run's master key made and registered, this run's platform key stored, and every caller's door() pointed at
-    the vault door app in-process, with the backend's token. Put back to the settings' door afterwards."""
+async def vault_door(clean_vault, executor_sessions, platform_ssh_key, commands_ssh_key):
+    """This run's master key made and registered, this run's platform key and commands key stored, and every caller's
+    door() pointed at the vault door app in-process, with the backend's token. Put back to the settings' door
+    afterwards."""
     from sqlalchemy import delete, text
     from vault_door_helpers import caller_door, vault_app
 
@@ -409,9 +434,10 @@ async def vault_door(clean_vault, executor_sessions, platform_ssh_key):
     async with executor_sessions() as session:
         row = await platform_key.read_sealed(session)
         if row is None or row.public_key != platform_ssh_key.public_line:
-            await session.execute(delete(PlatformSshKey))
+            await session.execute(delete(PlatformSshKey).where(PlatformSshKey.purpose == "platform"))
             await platform_key.store(session, platform_ssh_key.openssh, platform_ssh_key.public_line, "created")
             await session.commit()
+    await keep_commands_key(executor_sessions, commands_ssh_key)
     use_door(caller_door(vault_app(executor_sessions)))
     yield
     use_door(None)
@@ -467,6 +493,17 @@ def platform_ssh_key(database_at_head) -> TestPlatformKey:
     return TestPlatformKey(key=key, openssh=openssh, public_line=public_line)
 
 
+@pytest.fixture(scope="session")
+def commands_ssh_key() -> TestPlatformKey:
+    """This run's commands key: a throwaway Ed25519 key, as the executor makes at its start. The executor and
+    vault_door fixtures store it with the purpose commands and hold it."""
+    import asyncssh
+
+    key = asyncssh.generate_private_key("ssh-ed25519", comment="megooitadmin-commands")
+    public_line = key.export_public_key("openssh").decode().strip()
+    return TestPlatformKey(key=key, openssh=key.export_private_key("openssh"), public_line=public_line)
+
+
 @pytest.fixture
 def no_held_key(platform_ssh_key):
     """No key held in memory, so the next sign-in asks door(). The session's key is held again afterwards, and door()
@@ -481,11 +518,12 @@ def no_held_key(platform_ssh_key):
 
 
 @pytest.fixture(scope="session")
-def fake_server(platform_ssh_key):
-    """The fake sshd of the test set, prepared by megoo-setup.sh, with this run's platform key."""
+def fake_server(platform_ssh_key, commands_ssh_key):
+    """The fake sshd of the test set, prepared by megoo-setup.sh, with this run's platform key, and megoo-run with
+    its commands key."""
     from fake_server import start
 
-    return start(platform_ssh_key.public_line)
+    return start(platform_ssh_key.public_line, commands_ssh_key.public_line)
 
 
 @pytest.fixture(scope="session")

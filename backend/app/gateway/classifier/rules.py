@@ -172,6 +172,11 @@ def _container_words(part: Part) -> list[str]:
     return _words(part.argv[1:], _CONTAINER_VALUES)
 
 
+def _ctl_words(part: Part) -> list[str]:
+    """The words of a `megoo-ctl` call after the program: it takes no options of its own before its verb."""
+    return list(part.argv[1:])
+
+
 def _power(part: Part) -> bool:
     if part.program in _POWER:
         return True
@@ -211,6 +216,10 @@ def _firewall(part: Part) -> bool:
     return part.program in _FIREWALLS and not _firewall_read(part)
 
 
+def _database_unit(unit: str) -> bool:
+    return any(name in unit for name in _DATABASE_UNITS)
+
+
 def _database_unit_stop(part: Part) -> bool:
     if part.program == "systemctl":
         verb, units = _systemctl(part)
@@ -220,7 +229,14 @@ def _database_unit_stop(part: Part) -> bool:
         units, stops = [unit] if unit else [], verb == "stop"
     else:
         return False
-    return stops and any(name in unit for unit in units for name in _DATABASE_UNITS)
+    return stops and any(_database_unit(unit) for unit in units)
+
+
+def _megoo_ctl_database_stop(part: Part) -> bool:
+    if part.program != "megoo-ctl":
+        return False
+    words = _ctl_words(part)
+    return len(words) == 3 and words[0] == "systemctl" and words[1] in ("stop", "disable") and _database_unit(words[2])
 
 
 def _removes_volumes(argv: tuple[str, ...]) -> bool:
@@ -315,6 +331,12 @@ def _container_change(part: Part) -> bool:
     return bool(words) and words[0] in _CONTAINER_CHANGES
 
 
+def _megoo_ctl_change(part: Part) -> bool:
+    """Any `megoo-ctl` call that does not only read: a container's start, stop or restart, a signal, a priority, a
+    unit's verb, and every call it does not know (it refuses those, but the rules do not count on it)."""
+    return part.program == "megoo-ctl" and not _megoo_ctl_read(part)
+
+
 FORBIDDEN_RULES: tuple[Rule, ...] = (
     Rule("rm_root", RiskClass.FORBIDDEN, _rm_root),
     Rule("make_filesystem", RiskClass.FORBIDDEN, _make_filesystem),
@@ -333,6 +355,7 @@ DESTRUCTIVE_RULES: tuple[Rule, ...] = (
     Rule("power", RiskClass.DESTRUCTIVE, _power),
     Rule("firewall", RiskClass.DESTRUCTIVE, _firewall),
     Rule("database_unit_stop", RiskClass.DESTRUCTIVE, _database_unit_stop),
+    Rule("megoo_ctl_database_stop", RiskClass.DESTRUCTIVE, _megoo_ctl_database_stop),
     Rule("container_data", RiskClass.DESTRUCTIVE, _container_data),
     Rule("sql_delete", RiskClass.DESTRUCTIVE, _sql_delete),
 )
@@ -348,6 +371,7 @@ CHANGE_RULES: tuple[Rule, ...] = (
     Rule("file_change", RiskClass.CHANGE, lambda part: part.program in _FILE_CHANGES),
     Rule("user_change", RiskClass.CHANGE, lambda part: part.program in _USER_CHANGES),
     Rule("container_change", RiskClass.CHANGE, _container_change),
+    Rule("megoo_ctl", RiskClass.CHANGE, _megoo_ctl_change),
 )
 
 # Matched on the raw command, before it is parsed, so that no way of writing it hides it from the rules.
@@ -371,6 +395,13 @@ _CONTAINER_READS = {"ps", "logs", "inspect", "images"}
 _IP_OBJECTS = {"addr", "address", "a", "link", "l", "route", "r", "neigh", "n", "rule", "ru"}
 _IP_VERBS = {"show", "list", "ls"}
 _FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
+
+
+def _megoo_ctl_read(part: Part) -> bool:
+    """`megoo-ctl version`, `ports`, `files <pid>`, `docker ps` and `docker logs <name> ...`."""
+    words = _ctl_words(part)
+    return words in (["version"], ["ports"], ["docker", "ps"]) or (
+        len(words) == 2 and words[0] == "files") or (len(words) >= 3 and words[:2] == ["docker", "logs"])
 
 
 def is_read(part: Part) -> bool:
@@ -397,13 +428,16 @@ def is_read(part: Part) -> bool:
         return bool(words) and words[0] in _IP_OBJECTS and (len(words) == 1 or words[1] in _IP_VERBS)
     if program == "find":
         return not any(arg in _FIND_ACTIONS for arg in args)
+    if program == "megoo-ctl":
+        return _megoo_ctl_read(part)
     return _firewall_read(part)
 
 
 _KNOWN = (_WIPE_DISK | _POWER | _FIREWALLS | _CONTAINERS | _SQL_CLIENTS | _PACKAGE_MANAGERS | _KILL | _FILE_CHANGES
           | _USER_CHANGES | _READS
           | {"mkfs", "mke2fs", "mkswap", "dd", "shred", "truncate", "find", "systemctl", "service", "init", "telinit",
-             "tee", "sed", "set", "export", "declare", "typeset", "hostname", "date", "dmesg", "journalctl", "ip"})
+             "tee", "sed", "set", "export", "declare", "typeset", "hostname", "date", "dmesg", "journalctl", "ip",
+             "megoo-ctl"})
 
 
 def known_program(name: str) -> bool:

@@ -80,7 +80,9 @@ describe("SessionPolicyDialog", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
-  it("sends the whole policy, with the hours under from and to, and hands back the saved group", async () => {
+  // About 20 typed keys, each re-rendering the dialog: 3.7 s alone, over the 5 s default under a full parallel run.
+  const name = "sends the whole policy, with the hours under from and to, and hands back the saved group";
+  it(name, { timeout: 15_000 }, async () => {
     const saved = { ...PRODUCTION, session_policy: { ...PRODUCTION.session_policy, require_second_factor: true } };
     vi.mocked(apiFetch).mockResolvedValue(saved);
     const { user, onSaved } = renderDialog(PRODUCTION);

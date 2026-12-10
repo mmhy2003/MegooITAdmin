@@ -1,7 +1,7 @@
 """python -m app.executor: the executor's process. It makes or checks the vault's master key, makes or takes over the
-platform's SSH key, then serves two doors: the execution door on its address on the exec network, and the vault door on
-its address on the vault network. When either door stops, the other is stopped too. A failed start exits with status
-1, so that Compose restarts the executor."""
+platform's SSH key, makes the commands key, then serves two doors: the execution door on its address on the exec
+network, and the vault door on its address on the vault network. When either door stops, the other is stopped too. A
+failed start exits with status 1, so that Compose restarts the executor."""
 
 import asyncio
 import logging
@@ -16,6 +16,7 @@ from app.core.db import SessionLocal
 from app.core.serve import serve_all
 from app.executor.auth import check_token_setting
 from app.executor.main import create_app, exec_address, vault_address
+from app.executor.service import close_unfinished
 from app.executor.vault_auth import check_vault_tokens
 from app.executor.vault_door import create_vault_app
 from app.ssh import keys as ssh_keys
@@ -33,6 +34,8 @@ async def _start() -> None:
         await session.commit()
     logger.info(_MESSAGES[result].format(path=keys.key_path(), fp=fp))
     key = keys.load_key_file()
+    closed = await close_unfinished(SessionLocal)
+    logger.info("Executions closed as interrupted: %d.", closed)
     outcome, fp = await platform_key.ensure(SessionLocal, key, Path(settings.ssh_key_file))
     log = logger.warning if outcome is platform_key.Outcome.CONFLICT else logger.info
     log("The platform SSH key %s: %s.", fp, outcome)
@@ -40,6 +43,12 @@ async def _start() -> None:
     async with SessionLocal() as session:
         private, _ = await platform_key.open_key(session, key)
     ssh_keys.hold(asyncssh.import_private_key(private))
+    outcome, fp = await platform_key.ensure_commands_key(SessionLocal)
+    logger.info("The commands key %s: %s.", fp, outcome)
+    # Only the executor holds the commands key: no vault door call hands it out.
+    async with SessionLocal() as session:
+        commands = await platform_key.open_commands_key(session, key)
+    ssh_keys.hold_commands(asyncssh.import_private_key(commands))
     execution = uvicorn.Config(
         create_app(settings, private_half=key),
         host=exec_address(settings.database_url),

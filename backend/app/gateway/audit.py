@@ -12,6 +12,8 @@ GATEWAY = Actor.system("gateway")
 TOOL_CALL_RUN = "tool_call.run"
 TOOL_CALL_FAILED = "tool_call.failed"
 TOOL_CALL_BLOCKED = "tool_call.blocked"
+TOOL_CALL_REJECTED = "tool_call.rejected"
+APPROVAL_REQUESTED = "approval.requested"
 ACCESS_DENIED = "gateway.access_denied"
 
 
@@ -32,9 +34,10 @@ def tool_call_event(
     server: Server | None,
     detail: dict[str, Any],
     source: Source,
+    group_id: UUID | None = None,
 ) -> Event:
-    """One tool call, by the agent on behalf of its person, in the context of the one server it named, if any. An
-    unknown tool has no tool call ID and no risk class."""
+    """One tool call, by the agent on behalf of its person, in the context of the one server it named, if any, or of
+    the server group of its several servers. An unknown tool has no tool call ID and no risk class."""
     context = {"agent_session_id": str(identity.session_id)}
     if tool_call_id is not None:
         context["tool_call_id"] = str(tool_call_id)
@@ -42,6 +45,8 @@ def tool_call_event(
     if server is not None:
         context["server_group_id"] = str(server.server_group_id)
         target = Target(type="server", id=str(server.id), name=server.name)
+    elif group_id is not None:
+        context["server_group_id"] = str(group_id)
     return Event(
         action=action,
         actor=actor(identity),

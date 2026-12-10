@@ -234,14 +234,24 @@ async def test_an_ssh_server_has_no_certificate(api, clock, fake_server):
     assert (pinned["host_key_type"], pinned["certificate"]) == ("ssh-ed25519", None)
 
 
-async def test_any_signed_in_person_reads_the_public_key(api, clock, platform_ssh_key):
+async def test_any_signed_in_person_reads_both_public_keys(api, clock, platform_ssh_key, commands_ssh_key):
     signed_out = await api.get("/api/ssh/public-key")
     async with signed_in(api, clock, OPERATOR) as (_, client):
         response = await client.get("/api/ssh/public-key")
 
     assert signed_out.status_code == 401
     assert response.status_code == 200, response.text
-    assert response.json() == {"public_key": platform_ssh_key.public_line}
+    assert response.json() == {"public_key": platform_ssh_key.public_line, "commands_key": commands_ssh_key.public_line}
+
+
+async def test_no_commands_key_yet_answers_none(api, clock, platform_ssh_key):
+    # The vault_door fixture puts the session's commands key back for the next test.
+    await owner_call("DELETE FROM platform_ssh_keys WHERE purpose = 'commands'")
+    async with signed_in(api, clock, OPERATOR) as (_, client):
+        response = await client.get("/api/ssh/public-key")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"public_key": platform_ssh_key.public_line, "commands_key": None}
 
 
 async def test_no_platform_key_gives_503_vault_not_ready(api, clock):

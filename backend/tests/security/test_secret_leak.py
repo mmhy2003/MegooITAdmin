@@ -16,7 +16,7 @@ from uuid import UUID
 
 import pytest
 from conftest import owner_session
-from executor_helpers import bearer, server, stored_secret
+from executor_helpers import approved_body, bearer, server, stored_secret
 from httpx import AsyncClient, Response
 from sqlalchemy import text
 
@@ -49,7 +49,7 @@ class Leak:
     canary: bytes
 
     async def run(self, command: str, **fields) -> Response:
-        body = {"server_id": str(self.server_id), "command": command, "secrets": ["TEST_SECRET"], **fields}
+        body = await approved_body(self.server_id, command, ["TEST_SECRET"], **fields)
         return await self.door.post("/internal/executions", json=body, headers=bearer(), timeout=60)
 
 
@@ -140,7 +140,7 @@ async def test_no_log_record_and_no_error_answer_holds_the_value(leak, fake_serv
         succeeded = await leak.run('echo "$TEST_SECRET"')
         refused = await leak.door.post(
             "/internal/executions",
-            json={"server_id": str(other.id), "command": 'echo "$TEST_SECRET"', "secrets": ["TEST_SECRET"]},
+            json=await approved_body(other.id, 'echo "$TEST_SECRET"', ["TEST_SECRET"]),
             headers=bearer(),
         )
 

@@ -2,17 +2,22 @@
 # Reads one public key line on stdin and prepares the fake server with it, as megoo-setup.sh prepares a real server:
 # megoo, and megoo-nologs (then taken out of adm), megoo-nosudo (then without its sudo rule) and megoo-wide (then
 # allowed everything). megoo-docker, megoo-root and ops (the plain account terminals sign in as) get the plain key.
+# An optional second line is the commands key: megoo's setup then also makes megoo-run, the command account.
 # $1: the addresses the key is accepted from; the default is loopback and the private ranges, which covers pytest on
 # the host and the Compose networks.
 set -e
 from=${1:-127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1,fc00::/7}
-key=$(head -n 1)
+key= commands_key=
+IFS= read -r key || true
+IFS= read -r commands_key || true
 printf '%s\n' "$key" > /tmp/authorized.pub
 ssh-keygen -l -f /tmp/authorized.pub > /dev/null || { echo "Not a public key." >&2; exit 1; }
 # The script refuses a server where megoo-wide may do more, so its extra rule goes first and comes back after.
 rm -f /etc/sudoers.d/megoo-wide-all
 for user in megoo megoo-nologs megoo-nosudo megoo-wide; do
-  out=$(sh /usr/local/lib/megoo-setup.sh --user "$user" --from "$from" --key "$key") || { printf '%s\n' "$out" >&2; exit 1; }
+  set -- --user "$user" --from "$from" --key "$key"
+  if [ "$user" = megoo ] && [ -n "$commands_key" ]; then set -- "$@" --commands-key "$commands_key"; fi
+  out=$(sh /usr/local/lib/megoo-setup.sh "$@") || { printf '%s\n' "$out" >&2; exit 1; }
 done
 gpasswd -d megoo-nologs adm > /dev/null
 rm -f /etc/sudoers.d/megoo-ctl-megoo-nosudo
@@ -27,4 +32,5 @@ for user in megoo-docker megoo-root ops; do
   install -m 0600 -o "$user" -g "$group" /tmp/authorized.pub "$home/.ssh/authorized_keys"
 done
 rm -f /tmp/authorized.pub
-echo "Prepared megoo, the wrong accounts and ops with the key, accepted from $from."
+echo "Prepared megoo, the wrong accounts and ops with the key${commands_key:+, and megoo-run with the commands key},\
+ accepted from $from."

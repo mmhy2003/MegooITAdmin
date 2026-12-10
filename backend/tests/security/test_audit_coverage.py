@@ -59,7 +59,7 @@ def test_the_gateway_app_has_exactly_its_two_routes():
     assert routes == {"POST /mcp", "GET /health"}
 
 
-def test_the_vault_door_has_exactly_its_eight_routes():
+def test_the_vault_door_has_exactly_its_nine_routes():
     # The vault door writes its own events and openings in its own transactions: this pins its routes.
     app = create_vault_app(vault_settings(), private_half=generate_master_key())
     routes = {f"{method} {route.path}" for route in api_routes(app) for method in route.methods}
@@ -71,6 +71,7 @@ def test_the_vault_door_has_exactly_its_eight_routes():
         "POST /internal/openings/recording-key",
         "POST /internal/openings/totp-check",
         "POST /internal/openings/model-key",
+        "POST /internal/command-account-check",
         "GET /internal/health",
     }
 
@@ -121,6 +122,52 @@ def test_the_decision_model_routes_declare_their_events():
     assert declared[("GET", "/api/decision-model")] == set()
     assert declared[("PUT", "/api/decision-model")] == {"decision_model.changed"}
     assert declared[("POST", "/api/decision-model/test")] == {"decision_model.tested"}
+
+
+def test_the_approval_policy_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    policy = "/api/server-groups/{group_id}/approval-policy"
+    assert declared[("GET", policy)] == set()
+    assert declared[("PUT", policy)] == {"server_group.approval_policy_changed"}
+
+
+def test_the_proposal_approve_route_declares_its_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("POST", "/api/proposals/{proposal_id}/approve")] == {
+        "approval.granted",
+        "auth.mfa_used",
+        "auth.mfa_failed",
+    }
+
+
+def test_the_proposal_edit_and_reject_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("POST", "/api/proposals/{proposal_id}/steps/{step}/command")] == {"approval.edited"}
+    assert declared[("POST", "/api/proposals/{proposal_id}/reject")] == {"approval.rejected"}
+
+
+def test_the_allowlist_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    allowlist = "/api/servers/{server_id}/allowlist"
+    assert declared[("GET", allowlist)] == set()
+    assert declared[("POST", allowlist)] == {"allowlist.added"}
+    assert declared[("DELETE", f"{allowlist}/{{entry_id}}")] == {"allowlist.removed"}
 
 
 def test_the_protected_process_routes_declare_their_events():

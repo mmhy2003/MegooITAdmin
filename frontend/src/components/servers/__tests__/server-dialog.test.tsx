@@ -105,7 +105,7 @@ describe("ServerDialog", () => {
         metrics_interval_seconds: 5,
         role: null,
         tags: ["web"],
-        connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null },
+        connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null, command_account: null },
       },
     });
     expect(onSaved).toHaveBeenCalledWith(saved);
@@ -301,7 +301,9 @@ describe("ServerDialog", () => {
 
       expect(apiFetch).toHaveBeenCalledWith("/servers/s-1", {
         method: "PATCH",
-        body: { connection_settings: { username: "megoo", terminal_accounts: ["ops"], vnc_port: null } },
+        body: {
+          connection_settings: { username: "megoo", terminal_accounts: ["ops"], vnc_port: null, command_account: null },
+        },
       });
     });
 
@@ -386,7 +388,9 @@ describe("ServerDialog", () => {
       await user.click(screen.getByRole("button", { name: "Register server" }));
 
       expect(vi.mocked(apiFetch).mock.calls[0][1]).toMatchObject({
-        body: { connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: 5900 } },
+        body: {
+          connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: 5900, command_account: null },
+        },
       });
     });
 
@@ -414,7 +418,9 @@ describe("ServerDialog", () => {
 
       expect(apiFetch).toHaveBeenCalledWith("/servers/s-1", {
         method: "PATCH",
-        body: { connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null } },
+        body: {
+          connection_settings: { username: "megoo", terminal_accounts: [], vnc_port: null, command_account: null },
+        },
       });
     });
 
@@ -432,6 +438,90 @@ describe("ServerDialog", () => {
 
       expect(vi.mocked(apiFetch).mock.calls[0][1]).toMatchObject({
         body: { os: "windows", connection_settings: { vnc_port: null } },
+      });
+    });
+  });
+  describe("Commands run as", () => {
+    const HELP =
+      "An account with full sudo that accepts only the commands key. Approved commands then run as root when they use sudo.";
+
+    async function chooseCommandAccount(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(screen.getByRole("combobox", { name: "Commands run as" }));
+      await user.click(await screen.findByRole("option", { name: "A command account" }));
+    }
+
+    it("runs commands as the login account by default", () => {
+      renderDialog();
+
+      expect(screen.getByRole("combobox", { name: "Commands run as" })).toHaveTextContent("megoo (the login account)");
+      expect(screen.queryByLabelText("Command account")).toBeNull();
+      expect(screen.getByText(HELP)).toBeInTheDocument();
+    });
+
+    it("sends a chosen command account, megoo-run by default", async () => {
+      vi.mocked(apiFetch).mockResolvedValue(WEB);
+      const { user } = renderDialog({ server: WEB });
+
+      await chooseCommandAccount(user);
+      expect(screen.getByLabelText("Command account")).toHaveValue("megoo-run");
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(apiFetch).toHaveBeenCalledWith("/servers/s-1", {
+        method: "PATCH",
+        body: {
+          connection_settings: {
+            username: "megoo",
+            terminal_accounts: [],
+            vnc_port: null,
+            command_account: "megoo-run",
+          },
+        },
+      });
+    });
+
+    it("goes back to the login account with null", async () => {
+      vi.mocked(apiFetch).mockResolvedValue(WEB);
+      const server = { ...WEB, connection_settings: { ...WEB.connection_settings, command_account: "ops-run" } };
+      const { user } = renderDialog({ server });
+
+      expect(screen.getByLabelText("Command account")).toHaveValue("ops-run");
+      await user.click(screen.getByRole("combobox", { name: "Commands run as" }));
+      await user.click(await screen.findByRole("option", { name: "megoo (the login account)" }));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+
+      expect(vi.mocked(apiFetch).mock.calls[0][1]).toMatchObject({
+        body: { connection_settings: { command_account: null } },
+      });
+    });
+
+    it.each([
+      ["root", "Commands may not run as root."],
+      ["megoo", "The command account must not be the login account: choose megoo (the login account) instead."],
+    ])("refuses %s", async (name, message) => {
+      const { user } = renderDialog({ server: WEB });
+
+      await chooseCommandAccount(user);
+      await user.clear(screen.getByLabelText("Command account"));
+      await user.type(screen.getByLabelText("Command account"), name);
+
+      expect(screen.getByText(message)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    });
+
+    it("is not shown for Windows, which sends no command account", async () => {
+      vi.mocked(apiFetch).mockResolvedValue(WEB);
+      const { user } = renderDialog();
+
+      await chooseCommandAccount(user);
+      await user.click(screen.getByRole("radio", { name: "Windows" }));
+      expect(screen.queryByRole("combobox", { name: "Commands run as" })).toBeNull();
+      expect(screen.queryByLabelText("Command account")).toBeNull();
+      await user.type(screen.getByLabelText("Name"), "win-01");
+      await user.type(screen.getByLabelText("Address"), "10.0.0.7");
+      await user.click(screen.getByRole("button", { name: "Register server" }));
+
+      expect(vi.mocked(apiFetch).mock.calls[0][1]).toMatchObject({
+        body: { os: "windows", connection_settings: { command_account: null } },
       });
     });
   });

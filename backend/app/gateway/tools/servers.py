@@ -128,7 +128,15 @@ async def get_server(db: AsyncSession, identity: Identity, args: GetServerArgs, 
         "tx": overview.tx if seen else None,
     }
     view = server_view(server, group, tags.get(server.id, []), status)
-    return ToolResult(answer={**view, "latest": latest}, counts={"servers": 1}, server=server)
+    # Commands run as the command account, which has full sudo, when one is set; else as megoo, which has none.
+    command_account = server.connection_settings.get("command_account")
+    answer = {
+        **view,
+        "latest": latest,
+        "command_account": command_account,
+        "command_account_has_sudo": command_account is not None,
+    }
+    return ToolResult(answer=answer, counts={"servers": 1}, server=server)
 
 
 LIST_SERVERS = ToolSpec(
@@ -141,7 +149,10 @@ LIST_SERVERS = ToolSpec(
 
 GET_SERVER = ToolSpec(
     name="get_server",
-    description="Shows one server, named by its name or ID, with its monitoring state and its newest readings.",
+    description=(
+        "Shows one server, named by its name or ID, with its monitoring state, its newest readings, and the "
+        "`command_account` approved commands run as (null: megoo, without sudo) and whether it has sudo."
+    ),
     arguments=GetServerArgs,
     risk_class=RiskClass.PLATFORM_READ,
     run=get_server,

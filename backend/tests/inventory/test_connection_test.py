@@ -24,6 +24,7 @@ CHECKS = (
     "in_log_groups",
     "sudo_checker",
     "sudo_limited",
+    "command_account",
 )
 P, F, N = "passed", "failed", "not_run"
 
@@ -44,7 +45,7 @@ async def test_the_test_passes_as_megoo(api, clock, fake_server):
         response = await client.post(f"/api/servers/{server.id}/connection-test")
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": True, "reason": None, "checks": checks(*[P] * 7)}
+    assert response.json() == {"ok": True, "reason": None, "checks": checks(*[P] * 7, N)}
     (tested,) = await events("server.connection_tested")
     assert (tested.actor_id, tested.result, tested.mfa) == (str(owner.id), "success", True)
     assert (tested.target_type, tested.target_id, tested.target_name) == ("server", str(server.id), "ssh-01")
@@ -54,9 +55,56 @@ async def test_the_test_passes_as_megoo(api, clock, fake_server):
         "address": fake_server.host,
         "port": fake_server.port,
         "reason": None,
-        "checks": dict.fromkeys(CHECKS, "passed"),
+        "checks": dict.fromkeys(CHECKS, "passed") | {"command_account": "not_run"},
+        "command_account": None,
     }
     assert await events("server.host_key_mismatch") == []
+
+
+async def connection_test_with_command_account(api, clock, fake_server, account: str):
+    """Pins the fake server's key, sets its command account, then tests the connection."""
+    server = await ssh_server(fake_server)
+    async with signed_in(api, clock, OWNER, "owner") as (_, client):
+        await pin_host_key(client, server.id)
+        settings = {"connection_settings": {"username": "megoo", "command_account": account}}
+        patched = await client.patch(f"/api/servers/{server.id}", json=settings)
+        assert patched.status_code == 200, patched.text
+        return await client.post(f"/api/servers/{server.id}/connection-test")
+
+
+async def test_the_command_account_passes_when_it_signs_in_with_the_commands_key_and_has_sudo(api, clock, fake_server):
+    response = await connection_test_with_command_account(api, clock, fake_server, "megoo-run")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": True, "reason": None, "checks": checks(*[P] * 8)}
+    (tested,) = await events("server.connection_tested")
+    assert tested.result == "success"
+    assert tested.result_detail["checks"]["command_account"] == "passed"
+    assert tested.result_detail["command_account"] == {"username": "megoo-run", "reason": None}
+
+
+async def test_a_command_account_that_refuses_the_commands_key_fails_the_test(api, clock, fake_server):
+    # ops signs in with the platform's key only, so the commands key is refused.
+    response = await connection_test_with_command_account(api, clock, fake_server, "ops")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": False, "reason": "command_account_failed", "checks": checks(*[P] * 7, F)}
+    (tested,) = await events("server.connection_tested")
+    assert (tested.result, tested.result_detail["reason"]) == ("failure", "command_account_failed")
+    assert tested.result_detail["command_account"] == {"username": "ops", "reason": "key_refused"}
+
+
+async def test_an_earlier_failure_keeps_its_reason_with_a_command_account(api, clock, fake_server):
+    server = await ssh_server(fake_server)
+    async with signed_in(api, clock, OWNER, "owner") as (_, client):
+        await pin_host_key(client, server.id)
+        settings = {"connection_settings": {"username": "megoo-wide", "command_account": "megoo-run"}}
+        patched = await client.patch(f"/api/servers/{server.id}", json=settings)
+        assert patched.status_code == 200, patched.text
+        response = await client.post(f"/api/servers/{server.id}/connection-test")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": False, "reason": "sudo_too_wide", "checks": checks(*[P] * 6, F, P)}
 
 
 async def connection_test_as(api, clock, fake_server, username: str):
@@ -74,11 +122,11 @@ async def connection_test_as(api, clock, fake_server, username: str):
 @pytest.mark.parametrize(
     ("username", "reason", "statuses"),
     [
-        ("megoo-docker", "account_in_docker_group", (P, P, P, F, F, F, N)),
-        ("megoo-root", "account_is_root", (P, P, F, P, F, P, F)),
-        ("megoo-nologs", "account_not_in_log_groups", (P, P, P, P, F, P, P)),
-        ("megoo-nosudo", "sudo_checker_missing", (P, P, P, P, P, F, N)),
-        ("megoo-wide", "sudo_too_wide", (P, P, P, P, P, P, F)),
+        ("megoo-docker", "account_in_docker_group", (P, P, P, F, F, F, N, N)),
+        ("megoo-root", "account_is_root", (P, P, F, P, F, P, F, N)),
+        ("megoo-nologs", "account_not_in_log_groups", (P, P, P, P, F, P, P, N)),
+        ("megoo-nosudo", "sudo_checker_missing", (P, P, P, P, P, F, N, N)),
+        ("megoo-wide", "sudo_too_wide", (P, P, P, P, P, P, F, N)),
     ],
 )
 async def test_the_wrong_accounts_fail(api, clock, fake_server, username, reason, statuses):
@@ -98,7 +146,7 @@ async def test_an_older_megoo_ctl_fails_the_checker(api, clock, fake_server, mon
     response = await connection_test_as(api, clock, fake_server, "megoo")
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": False, "reason": "sudo_checker_missing", "checks": checks(P, P, P, P, P, F, P)}
+    assert response.json() == {"ok": False, "reason": "sudo_checker_missing", "checks": checks(P, P, P, P, P, F, P, N)}
 
 
 ROOM = (1000, ["adm", "systemd-journal"])
@@ -121,8 +169,8 @@ def test_the_reason_order(account, setup, reason):
 
 
 def test_an_unreadable_list_is_not_checked():
-    (*_, last) = _checks(None, ROOM, Setup(1, None))
-    assert last.status == N
+    limited = next(check for check in _checks(None, ROOM, Setup(1, None)) if check.name == "sudo_limited")
+    assert limited.status == N
     assert _reason(ROOM, Setup(1, None), bundled=1) == "account_check_failed"
 
 
@@ -135,7 +183,7 @@ async def test_with_the_vault_door_down_the_test_answers_vault_unavailable(api, 
         response = await client.post(f"/api/servers/{server.id}/connection-test")
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"ok": False, "reason": "vault_unavailable", "checks": checks(*[N] * 7)}
+    assert response.json() == {"ok": False, "reason": "vault_unavailable", "checks": checks(*[N] * 8)}
     assert fake_server.sign_ins() == sign_ins
     (tested,) = await events("server.connection_tested")
     assert (tested.result, tested.result_detail["reason"]) == ("failure", "vault_unavailable")
@@ -166,7 +214,7 @@ async def test_a_swapped_key_is_refused_flagged_and_blocks_the_next_test(api, cl
     assert response.json() == {
         "ok": False,
         "reason": "host_key_changed",
-        "checks": checks(F, *[N] * 6),
+        "checks": checks(F, *[N] * 7),
     }
     presented = fingerprint(fake_server.host_key())
     assert after["host_key_state"] == "changed"

@@ -276,7 +276,7 @@ def test_the_allow_list():
         "model-key",
     }
     assert openings.ALLOWED == {
-        "backend": openings.KINDS | {"totp-check"},
+        "backend": openings.KINDS | {"totp-check", "command-account-check"},
         "collector": {"ssh-key"},
         "logs": {"ssh-key"},
         "gateway": {"model-key"},
@@ -497,6 +497,77 @@ async def test_totp_check_for_a_missing_user_gives_404(door, totp_user):
     assert (response.status_code, response.json()) == (404, {"detail": "not_found"})
 
 
+COMMAND_ACCOUNT_CHECK = "/internal/command-account-check"
+
+
+async def _command_account_server(fake_server, name: str, account: str | None):
+    """A server pinned to the fake server whose commands run as `account` (None: as megoo)."""
+    from executor_helpers import server
+
+    target = await server(fake_server, name)
+    settings = {"username": "megoo", "command_account": account}
+    async with owner_session() as session:
+        await session.execute(
+            text("UPDATE servers SET connection_settings = CAST(:s AS jsonb) WHERE id = :id"),
+            {"s": json.dumps(settings), "id": target.id},
+        )
+        await session.commit()
+    return target
+
+
+@pytest.mark.parametrize(
+    ("account", "answer"),
+    [
+        (None, {"status": "not_run", "reason": None}),
+        ("megoo-run", {"status": "passed", "reason": None}),
+        ("ops", {"status": "failed", "reason": "key_refused"}),
+    ],
+)
+async def test_the_command_account_check_signs_in_with_the_commands_key(door, fake_server, account, answer):
+    target = await _command_account_server(fake_server, f"cmd-{uuid.uuid4().hex[:8]}", account)
+
+    response = await door.post(COMMAND_ACCOUNT_CHECK, json={"server_id": str(target.id)}, headers=bearer())
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == answer
+    assert await opening_rows() == []
+
+
+async def test_the_command_account_check_fails_no_sudo_for_an_account_without_it(door, fake_server):
+    # megoo-run without its sudo rule for the while: it signs in, but sudo -n true fails.
+    rule = "/etc/sudoers.d/megoo-run-megoo-run"
+    moved = fake_server.exec("mv", rule, "/root/megoo-run-rule")
+    assert moved.returncode == 0, moved.stderr
+    try:
+        target = await _command_account_server(fake_server, "cmd-nosudo", "megoo-run")
+        response = await door.post(COMMAND_ACCOUNT_CHECK, json={"server_id": str(target.id)}, headers=bearer())
+    finally:
+        fake_server.exec("mv", "/root/megoo-run-rule", rule)
+
+    assert (response.status_code, response.json()) == (200, {"status": "failed", "reason": "no_sudo"})
+
+
+async def test_the_command_account_check_of_a_missing_server_gives_404(door, executor):
+    response = await door.post(COMMAND_ACCOUNT_CHECK, json={"server_id": str(uuid.uuid4())}, headers=bearer())
+
+    assert (response.status_code, response.json()) == (404, {"detail": "not_found"})
+
+
+@pytest.mark.parametrize("caller", ["collector", "logs", "gateway"])
+async def test_only_the_backend_may_ask_the_command_account_check(door, fake_server, caller):
+    target = await _command_account_server(fake_server, f"cmd-{caller}", "megoo-run")
+    token = {**TOKENS, "gateway": GATEWAY_TOKEN}[caller]
+    sign_ins = fake_server.sign_ins()
+
+    response = await door.post(COMMAND_ACCOUNT_CHECK, json={"server_id": str(target.id)}, headers=bearer(token))
+
+    assert (response.status_code, response.json()) == (403, {"detail": "not_allowed"})
+    [denied] = await denied_rows()
+    assert denied.result_detail == {"caller": caller, "kind": "command-account-check"}
+    assert fake_server.sign_ins() == sign_ins
+
+
 @pytest.mark.parametrize(
     ("path", "body"),
     [
@@ -507,8 +578,20 @@ async def test_totp_check_for_a_missing_user_gives_404(door, totp_user):
         (TOTP_CHECK, {**_totp_body(uuid.uuid4(), "123456"), "extra": 1}),
         (TOTP_CHECK, _totp_body(uuid.uuid4(), "")),
         (TOTP_CHECK, _totp_body(uuid.uuid4(), "1" * 17)),
+        (COMMAND_ACCOUNT_CHECK, {"server_id": "not-a-uuid"}),
+        (COMMAND_ACCOUNT_CHECK, {"server_id": str(uuid.uuid4()), "extra": 1}),
     ],
-    ids=["extra-field", "bad-uuid", "missing-field", "bad-session-uuid", "totp-extra", "empty-code", "long-code"],
+    ids=[
+        "extra-field",
+        "bad-uuid",
+        "missing-field",
+        "bad-session-uuid",
+        "totp-extra",
+        "empty-code",
+        "long-code",
+        "account-check-bad-uuid",
+        "account-check-extra",
+    ],
 )
 async def test_a_body_that_does_not_fit_gives_422(door, executor, path, body):
     response = await door.post(path, json=body, headers=bearer())

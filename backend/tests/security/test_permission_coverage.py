@@ -35,6 +35,15 @@ ANY_SIGNED_IN: dict[str, str] = {
     "PUT /api/log-views/{view_id}": "the list and the save filter and check by the person itself",
     "DELETE /api/log-views/{view_id}": "the list and the save filter and check by the person itself",
     "GET /api/secrets": "the list filters itself to the secrets the person manages",
+    "GET /api/proposals": "the list and the read filter themselves by the person's access",
+    "GET /api/proposals/{proposal_id}": "the list and the read filter themselves by the person's access",
+    "POST /api/proposals/{proposal_id}/approve": "the service checks that the person manages the proposal's group",
+    "POST /api/proposals/{proposal_id}/steps/{step}/command": (
+        "the service checks that the person manages the proposal's group"
+    ),
+    "POST /api/proposals/{proposal_id}/reject": (
+        "the service checks that the person manages the proposal's group or that their own agent session made it"
+    ),
 }
 
 
@@ -120,6 +129,29 @@ def test_the_log_allowlist_routes_need_a_visible_group_or_an_admin():
     assert requirements.get(("GET", collection)) == "group"
     assert requirements.get(("POST", collection)) == "admin"
     assert requirements.get(("DELETE", f"{collection}/{{pattern_id}}")) == "admin"
+
+
+def test_the_approval_policy_routes_need_a_visible_group_or_the_owner():
+    requirements = {
+        (method, context.path): access_requirement(context)
+        for context in api_routes(create_app())
+        for method in context.original_route.methods
+    }
+    policy = "/api/server-groups/{group_id}/approval-policy"
+    assert requirements.get(("GET", policy)) == "group"
+    assert requirements.get(("PUT", policy)) == "owner"
+
+
+def test_the_allowlist_routes_need_an_admin_of_the_servers_group():
+    requirements = {
+        (method, context.path): access_requirement(context)
+        for context in api_routes(create_app())
+        for method in context.original_route.methods
+    }
+    collection = "/api/servers/{server_id}/allowlist"
+    assert requirements.get(("GET", collection)) == "admin"
+    assert requirements.get(("POST", collection)) == "admin"
+    assert requirements.get(("DELETE", f"{collection}/{{entry_id}}")) == "admin"
 
 
 def test_the_protected_process_routes_need_a_visible_group_or_an_admin():

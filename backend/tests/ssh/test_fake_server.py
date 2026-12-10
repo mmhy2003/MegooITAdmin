@@ -1,6 +1,9 @@
 import json
 import socket
 
+import asyncssh
+import pytest
+
 from app.ssh.client import account_of, connect
 
 
@@ -49,6 +52,34 @@ def test_the_platform_key_is_authorized_for_every_account(fake_server):
         result = fake_server.exec("cat", f"/home/{user}/.ssh/authorized_keys")
         assert result.returncode == 0, result.stderr
         assert result.stdout.split()[:2] == key.split(), user
+
+
+async def test_megoo_run_signs_in_with_the_commands_key_and_may_use_sudo(fake_server, commands_ssh_key):
+    async with asyncssh.connect(
+        fake_server.host,
+        fake_server.port,
+        username="megoo-run",
+        client_keys=[commands_ssh_key.key],
+        known_hosts=([asyncssh.import_public_key(fake_server.host_key())], [], []),
+        agent_path=None,
+        preferred_auth="publickey",
+    ) as conn:
+        result = await conn.run("sudo -n true")
+
+    assert result.exit_status == 0, result.stderr
+
+
+async def test_megoo_run_refuses_the_platform_key(fake_server, platform_ssh_key):
+    with pytest.raises(asyncssh.PermissionDenied):
+        await asyncssh.connect(
+            fake_server.host,
+            fake_server.port,
+            username="megoo-run",
+            client_keys=[platform_ssh_key.key],
+            known_hosts=([asyncssh.import_public_key(fake_server.host_key())], [], []),
+            agent_path=None,
+            preferred_auth="publickey",
+        )
 
 
 def test_the_accounts_are_what_the_checks_expect(fake_server):

@@ -11,7 +11,7 @@ from uuid import UUID
 import asyncssh
 import pytest
 from conftest import owner_session
-from executor_helpers import ask, audit_rows, server, stored_secret, usage_rows, without_bash
+from executor_helpers import approved_ask, ask, audit_rows, server, stored_secret, usage_rows, without_bash
 from pydantic import ValidationError
 from sqlalchemy import func, select, text, update
 
@@ -100,13 +100,22 @@ async def test_a_refused_execution_writes_its_reason_and_opens_nothing(executor,
     server_id, names, secrets = await setup(fake_server)
     sign_ins = fake_server.sign_ins()
 
+    # Refused before the execution's row: the basis is not looked at.
+    basis = {"tool_call_id": uuid.uuid4(), "approval_id": uuid.uuid4()}
+
     with pytest.raises(ExecutionFailed) as failed:
-        await executor.prepare(ask(server_id, secrets=names, tool="db_backup"))
+        await executor.prepare(ask(server_id, secrets=names, tool="db_backup", **basis))
 
     assert (failed.value.status, failed.value.reason, str(failed.value)) == (status, reason, reason)
     [refused] = await audit_rows("execution.refused")
     assert refused.result == "failure"
-    assert refused.result_detail == {"reason": reason, "secrets": names, "tool": "db_backup"}
+    assert refused.result_detail == {
+        "reason": reason,
+        "secrets": names,
+        "tool": "db_backup",
+        "basis": {"approval_id": str(basis["approval_id"])},
+        "kind": "command",
+    }
     assert refused.target_id == str(server_id)
     assert await audit_rows("execution.started") == []
     for secret in secrets:
@@ -118,7 +127,7 @@ async def test_names_match_without_regard_to_case_and_the_stored_spelling_is_use
     target = await server(fake_server, "db-01")
     await stored_secret("Db_Backup_Password", VALUE, server_id=target.id, env_var="DB_PASSWORD")
 
-    prepared = await executor.prepare(ask(target.id, secrets=["db_backup_password"]))
+    prepared = await executor.prepare(await approved_ask(target.id, secrets=["db_backup_password"]))
 
     assert prepared.names == ("Db_Backup_Password",)
     assert prepared.exports == [("DB_PASSWORD", VALUE)]
@@ -145,7 +154,7 @@ async def test_the_use_and_the_started_event_are_committed_before_any_value_is_o
     monkeypatch.setattr(DatabaseSecretBackend, "get", must_not_open)
 
     with pytest.raises(ExecutionFailed) as failed:
-        await executor.prepare(ask(target.id, secrets=["DB_PASSWORD"]))
+        await executor.prepare(await approved_ask(target.id, secrets=["DB_PASSWORD"]))
 
     assert (failed.value.status, failed.value.reason) == (503, "audit_unavailable")
     assert await usage_rows(secret) == []
@@ -158,16 +167,15 @@ async def test_started_holds_the_command_names_tool_and_limits_and_usage_rows_ar
     second = await stored_secret("API_TOKEN", b"another value of some length", server_id=target.id)
     command = 'mysqldump -p"$DB_PASSWORD" shop'
 
-    prepared = await executor.prepare(
-        ask(
-            target.id,
-            command,
-            secrets=["DB_PASSWORD", "API_TOKEN"],
-            tool="db_backup",
-            timeout_seconds=120,
-            max_output_bytes=4096,
-        )
+    request = await approved_ask(
+        target.id,
+        command,
+        secrets=["DB_PASSWORD", "API_TOKEN"],
+        tool="db_backup",
+        timeout_seconds=120,
+        max_output_bytes=4096,
     )
+    prepared = await executor.prepare(request)
 
     [started] = await audit_rows("execution.started")
     assert started.result == "success"
@@ -177,10 +185,15 @@ async def test_started_holds_the_command_names_tool_and_limits_and_usage_rows_ar
         "tool": "db_backup",
         "timeout_seconds": 120,
         "max_output_bytes": 4096,
+        "account": "megoo",
+        "basis": {"approval_id": str(request.approval_id)},
+        "kind": "command",
     }
     assert started.context == {
         "execution_id": str(prepared.execution_id),
         "server_group_id": str(target.server_group_id),
+        "tool_call_id": str(request.tool_call_id),
+        "agent_session_id": started.context["agent_session_id"],
     }
     assert started.target_id == str(target.id)
     for secret in (first, second):
@@ -195,7 +208,7 @@ async def test_started_holds_the_command_names_tool_and_limits_and_usage_rows_ar
 async def test_without_secrets_the_defaults_apply_and_nothing_is_opened(executor, fake_server):
     target = await server(fake_server, "web-01")
 
-    prepared = await executor.prepare(ask(target.id, "uptime"))
+    prepared = await executor.prepare(await approved_ask(target.id, "uptime"))
 
     assert (prepared.names, prepared.exports, prepared.redactor, prepared.margin) == ((), [], None, 0)
     assert (prepared.timeout, prepared.cap) == (60, 1024 * 1024)
@@ -209,8 +222,8 @@ async def _ended_with(reason: str, secret: UUID) -> None:
     [started] = await audit_rows("execution.started")
     [finished] = await audit_rows("execution.finished")
     assert finished.result == "error"
-    assert finished.result_detail == {"reason": reason}
-    assert finished.context["execution_id"] == started.context["execution_id"]
+    assert finished.result_detail == {"reason": reason, "basis": started.result_detail["basis"], "kind": "command"}
+    assert finished.context == started.context
 
 
 async def test_a_short_value_ends_with_value_too_short_after_the_record(executor, fake_server):
@@ -218,7 +231,7 @@ async def test_a_short_value_ends_with_value_too_short_after_the_record(executor
     secret = await stored_secret("PIN", b"1234", server_id=target.id)
 
     with pytest.raises(ExecutionFailed) as failed:
-        await executor.prepare(ask(target.id, secrets=["PIN"]))
+        await executor.prepare(await approved_ask(target.id, secrets=["PIN"]))
 
     assert (failed.value.status, failed.value.reason) == (409, "value_too_short")
     await _ended_with("value_too_short", secret)
@@ -229,7 +242,7 @@ async def test_a_value_with_nul_ends_with_value_not_exportable(executor, fake_se
     secret = await stored_secret("BINARY", b"before\0after-the-nul", server_id=target.id)
 
     with pytest.raises(ExecutionFailed) as failed:
-        await executor.prepare(ask(target.id, secrets=["BINARY"]))
+        await executor.prepare(await approved_ask(target.id, secrets=["BINARY"]))
 
     assert (failed.value.status, failed.value.reason) == (409, "value_not_exportable")
     assert "after-the-nul" not in str(failed.value)
@@ -246,7 +259,7 @@ async def test_a_value_that_does_not_open_ends_with_value_unreadable(executor, f
         await session.commit()
 
     with pytest.raises(ExecutionFailed) as failed:
-        await executor.prepare(ask(target.id, secrets=["DB_PASSWORD"]))
+        await executor.prepare(await approved_ask(target.id, secrets=["DB_PASSWORD"]))
 
     assert (failed.value.status, failed.value.reason) == (409, "value_unreadable")
     await _ended_with("value_unreadable", secret)
@@ -261,7 +274,7 @@ async def test_the_bounds_are_checked_before_anything_is_written(executor, fake_
     secret = await stored_secret("DB_PASSWORD", VALUE, server_id=target.id)
 
     with pytest.raises(ExecutionFailed) as failed:
-        await executor.prepare(ask(target.id, secrets=["DB_PASSWORD"], **fields))
+        await executor.prepare(await approved_ask(target.id, secrets=["DB_PASSWORD"], **fields))
 
     assert (failed.value.status, failed.value.reason) == (422, reason)
     for action in ("execution.refused", "execution.started", "execution.finished"):
@@ -273,7 +286,7 @@ async def test_prepared_has_no_repr_of_its_values(executor, fake_server):
     target = await server(fake_server, "db-01")
     await stored_secret("DB_PASSWORD", VALUE, server_id=target.id)
 
-    prepared = await executor.prepare(ask(target.id, secrets=["DB_PASSWORD"]))
+    prepared = await executor.prepare(await approved_ask(target.id, secrets=["DB_PASSWORD"]))
 
     for text in (repr(prepared), str(prepared)):
         assert "correct horse" not in text
@@ -281,20 +294,21 @@ async def test_prepared_has_no_repr_of_its_values(executor, fake_server):
 
 
 SERVER_ID = "00000000-0000-0000-0000-000000000001"
+BASIS = {"tool_call_id": "00000000-0000-0000-0000-000000000002", "approval_id": "00000000-0000-0000-0000-000000000003"}
 
 
 @pytest.mark.parametrize(
     "body",
     [
-        {"server_id": SERVER_ID, "command": "true", "user": "root"},
-        {"server_id": SERVER_ID, "command": "echo a\x00b"},
-        {"server_id": SERVER_ID, "command": "true", "secrets": [f"S{i}" for i in range(17)]},
-        {"server_id": SERVER_ID, "command": "true", "secrets": ["a", "A"]},
-        {"server_id": SERVER_ID, "command": ""},
-        {"server_id": SERVER_ID, "command": "true", "secrets": ["not a name"]},
-        {"server_id": SERVER_ID, "command": "true", "tool": "Bad-Tool"},
-        {"server_id": SERVER_ID, "command": "true", "timeout_seconds": 0},
-        {"server_id": SERVER_ID, "command": "true", "max_output_bytes": 0},
+        {**BASIS, "server_id": SERVER_ID, "command": "true", "user": "root"},
+        {**BASIS, "server_id": SERVER_ID, "command": "echo a\x00b"},
+        {**BASIS, "server_id": SERVER_ID, "command": "true", "secrets": [f"S{i}" for i in range(17)]},
+        {**BASIS, "server_id": SERVER_ID, "command": "true", "secrets": ["a", "A"]},
+        {**BASIS, "server_id": SERVER_ID, "command": ""},
+        {**BASIS, "server_id": SERVER_ID, "command": "true", "secrets": ["not a name"]},
+        {**BASIS, "server_id": SERVER_ID, "command": "true", "tool": "Bad-Tool"},
+        {**BASIS, "server_id": SERVER_ID, "command": "true", "timeout_seconds": 0},
+        {**BASIS, "server_id": SERVER_ID, "command": "true", "max_output_bytes": 0},
     ],
     ids=["extra", "nul", "17-secrets", "same-name", "empty", "bad-name", "bad-tool", "no-time", "no-output"],
 )
@@ -305,7 +319,7 @@ def test_a_request_that_does_not_fit_is_refused(body):
 
 def test_a_request_with_sixteen_secrets_fits():
     request = ExecutionRequest.model_validate(
-        {"server_id": SERVER_ID, "command": "true", "secrets": [f"S{i}" for i in range(16)]}
+        {**BASIS, "server_id": SERVER_ID, "command": "true", "secrets": [f"S{i}" for i in range(16)]}
     )
     assert len(request.secrets) == 16
 
@@ -332,7 +346,8 @@ async def test_a_command_using_a_secret_runs_and_its_output_is_redacted(executor
     target = await server(fake_server, "db-01")
     await stored_secret("TEST_SECRET", SECRET_VALUE, server_id=target.id)
 
-    result = await executor.execute(ask(target.id, 'echo "$TEST_SECRET"; echo ok', secrets=["TEST_SECRET"]))
+    request = await approved_ask(target.id, 'echo "$TEST_SECRET"; echo ok', secrets=["TEST_SECRET"])
+    result = await executor.execute(request)
 
     assert result.exit_status == 0
     assert result.output == "[REDACTED:TEST_SECRET]\nok\n"
@@ -349,6 +364,8 @@ async def test_a_command_using_a_secret_runs_and_its_output_is_redacted(executor
         "output_bytes": result.output_bytes,
         "truncated": False,
         "output_sha256": hashlib.sha256(result.output.encode()).hexdigest(),
+        "basis": {"approval_id": str(request.approval_id)},
+        "kind": "command",
     }
     await _no_row_holds(SECRET_VALUE)
 
@@ -356,7 +373,7 @@ async def test_a_command_using_a_secret_runs_and_its_output_is_redacted(executor
 async def test_a_command_without_secrets_runs(executor, fake_server):
     target = await server(fake_server, "web-01")
 
-    result = await executor.execute(ask(target.id, "echo hello"))
+    result = await executor.execute(await approved_ask(target.id, "echo hello"))
 
     assert (result.exit_status, result.output) == (0, "hello\n")
     assert (await _finished()).result == "success"
@@ -365,7 +382,7 @@ async def test_a_command_without_secrets_runs(executor, fake_server):
 async def test_error_output_is_mixed_in_where_it_was_printed(executor, fake_server):
     target = await server(fake_server, "web-01")
 
-    result = await executor.execute(ask(target.id, "echo a; echo b >&2; echo c"))
+    result = await executor.execute(await approved_ask(target.id, "echo a; echo b >&2; echo c"))
 
     assert result.output == "a\nb\nc\n"
 
@@ -373,7 +390,7 @@ async def test_error_output_is_mixed_in_where_it_was_printed(executor, fake_serv
 async def test_a_non_zero_exit_is_a_failure_event(executor, fake_server):
     target = await server(fake_server, "web-01")
 
-    result = await executor.execute(ask(target.id, "exit 7"))
+    result = await executor.execute(await approved_ask(target.id, "exit 7"))
 
     assert (result.exit_status, result.timed_out) == (7, False)
     finished = await _finished()
@@ -383,7 +400,7 @@ async def test_a_non_zero_exit_is_a_failure_event(executor, fake_server):
 async def test_a_timeout_is_reported(executor, fake_server):
     target = await server(fake_server, "web-01")
 
-    result = await executor.execute(ask(target.id, "sleep 30", timeout_seconds=1))
+    result = await executor.execute(await approved_ask(target.id, "sleep 30", timeout_seconds=1))
 
     assert (result.exit_status, result.timed_out) == (124, True)
     assert result.duration_ms >= 1000
@@ -396,7 +413,7 @@ async def test_a_long_output_is_cut_and_marked(executor, fake_server):
     target = await server(fake_server, "web-01")
 
     result = await executor.execute(
-        ask(target.id, "head -c 300000 /dev/zero | tr '\\0' x", max_output_bytes=1000)
+        await approved_ask(target.id, "head -c 300000 /dev/zero | tr '\\0' x", max_output_bytes=1000)
     )
 
     assert result.output == "x" * 1000
@@ -410,7 +427,7 @@ async def test_sh_runs_where_bash_is_missing(executor, fake_server):
     target = await server(fake_server, "ops-01", username="ops")
 
     with without_bash(fake_server):
-        result = await executor.execute(ask(target.id, "echo $0"))
+        result = await executor.execute(await approved_ask(target.id, "echo $0"))
 
     assert (result.shell, result.exit_status) == ("sh", 0)
     assert (await _finished()).result_detail["shell"] == "sh"
@@ -421,7 +438,7 @@ async def test_no_timeout_command_ends_with_timeout_unavailable(executor, fake_s
     secret = await stored_secret("TEST_SECRET", SECRET_VALUE, server_id=target.id)
 
     with fake_server.hidden("/usr/bin/timeout"), pytest.raises(ExecutionFailed) as failed:
-        await executor.execute(ask(target.id, 'echo "$TEST_SECRET"', secrets=["TEST_SECRET"]))
+        await executor.execute(await approved_ask(target.id, 'echo "$TEST_SECRET"', secrets=["TEST_SECRET"]))
 
     assert (failed.value.status, failed.value.reason) == (409, "timeout_unavailable")
     await _ended_with("timeout_unavailable", secret)
@@ -432,7 +449,7 @@ async def test_a_host_key_change_flags_the_server(executor, fake_server):
     await _set(target.id, host_key=openssh_line(asyncssh.generate_private_key("ssh-ed25519")))
 
     with pytest.raises(ExecutionFailed) as failed:
-        await executor.execute(ask(target.id, "true"))
+        await executor.execute(await approved_ask(target.id, "true"))
 
     assert (failed.value.status, failed.value.reason) == (502, "host_key_changed")
     async with owner_session() as session:
@@ -441,7 +458,7 @@ async def test_a_host_key_change_flags_the_server(executor, fake_server):
     [mismatch] = await audit_rows("server.host_key_mismatch")
     assert mismatch.target_id == str(target.id)
     finished = await _finished()
-    assert (finished.result, finished.result_detail) == ("error", {"reason": "host_key_changed"})
+    assert (finished.result, finished.result_detail["reason"]) == ("error", "host_key_changed")
 
 
 @pytest.mark.parametrize(
@@ -458,7 +475,7 @@ async def test_an_unexpected_end_after_the_record_still_writes_finished(
 
     monkeypatch.setattr(service.client, "run_stdin_script", fails)
     with pytest.raises(type(error)):
-        await executor.execute(ask(target.id, 'echo "$TEST_SECRET"', secrets=["TEST_SECRET"]))
+        await executor.execute(await approved_ask(target.id, 'echo "$TEST_SECRET"', secrets=["TEST_SECRET"]))
 
     await _ended_with(reason, secret)
 
@@ -474,11 +491,11 @@ async def test_an_unreachable_server_is_502(executor, fake_server):
     await _set(target.id, address="127.0.0.1", port=_closed_port())
 
     with pytest.raises(ExecutionFailed) as failed:
-        await executor.execute(ask(target.id, "true"))
+        await executor.execute(await approved_ask(target.id, "true"))
 
     assert (failed.value.status, failed.value.reason) == (502, "unreachable")
     finished = await _finished()
-    assert (finished.result, finished.result_detail) == ("error", {"reason": "unreachable"})
+    assert (finished.result, finished.result_detail["reason"]) == ("error", "unreachable")
 
 
 async def test_the_log_holds_no_value_and_no_output(executor, fake_server, caplog):
@@ -488,7 +505,7 @@ async def test_the_log_holds_no_value_and_no_output(executor, fake_server, caplo
     with caplog.at_level(logging.DEBUG):
         # The output's last line is computed on the server, so the command's text does not hold it.
         result = await executor.execute(
-            ask(target.id, 'echo "$TEST_SECRET"; echo out-$((6*7))-put', secrets=["TEST_SECRET"])
+            await approved_ask(target.id, 'echo "$TEST_SECRET"; echo out-$((6*7))-put', secrets=["TEST_SECRET"])
         )
 
     assert result.output == "[REDACTED:TEST_SECRET]\nout-42-put\n"
