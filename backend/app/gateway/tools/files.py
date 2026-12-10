@@ -16,9 +16,9 @@ from app.executor.schemas import MAX_COMMAND
 from app.gateway.classifier import DecisionModel
 from app.gateway.dispatch import ToolSpec
 from app.gateway.identity import Identity
-from app.gateway.proposals import Plan, Ran
+from app.gateway.proposals import Plan
 from app.gateway.tools.commands import DEFAULT_TIMEOUT_SECONDS, Text, TimeoutSeconds
-from app.gateway.tools.common import resolve_servers, rules_step
+from app.gateway.tools.common import resolve_servers, rules_step, shape_one
 from app.gateway.tools.servers import Args, ServerRef
 from app.remote.files import PATH_MAX, clean_path
 
@@ -78,18 +78,6 @@ class WriteFileArgs(Args):
         return files.canonical(self.path, self.as_root, edits=edits, content=self.content)
 
 
-def _shape(ran: Callable[[dict[str, Any]], dict[str, Any]]) -> Callable[[Ran], dict[str, Any]]:
-    """The answer of a one-step, one-server plan: `ran` of its result, or the result's error."""
-
-    def shape(done: Ran) -> dict[str, Any]:
-        [result] = done.steps[0]["results"]
-        if result.get("error"):
-            return {"outcome": "run", "server": result["server"], "error": result["error"]}
-        return {"outcome": "run", "server": result["server"], **ran(result)}
-
-    return shape
-
-
 def _read(path: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
     def read(result: dict[str, Any]) -> dict[str, Any]:
         if result["exit_status"] == 0 and not result["timed_out"]:
@@ -120,7 +108,7 @@ async def plan_read_file(db: AsyncSession, identity: Identity, args: ReadFileArg
         undo=None,
         timeout_seconds=args.timeout_seconds,
         output_limit_bytes=limit,
-        shape=_shape(_read(args.path)),
+        shape=shape_one(_read(args.path)),
     )
 
 
@@ -137,7 +125,7 @@ async def plan_write_file(
         undo=args.undo,
         timeout_seconds=args.timeout_seconds,
         output_limit_bytes=get_settings().executor_max_output_bytes(),
-        shape=_shape(_written(args.path)),
+        shape=shape_one(_written(args.path)),
     )
 
 

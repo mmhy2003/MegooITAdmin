@@ -1,7 +1,7 @@
 """What the tools that propose work on servers share: the servers a call names, and the steps of its plan."""
 
-from collections.abc import Sequence
-from typing import Literal
+from collections.abc import Callable, Sequence
+from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +10,7 @@ from app.audit import RiskClass
 from app.gateway.classifier import Classification, DecisionModel, classify
 from app.gateway.classifier.paths import is_secret_path, mentions_secret_path
 from app.gateway.dispatch import ToolRefused
-from app.gateway.proposals import SECRET_PATH, Step
+from app.gateway.proposals import SECRET_PATH, Ran, Step
 from app.gateway.tools.servers import resolve_server
 from app.inventory.models import Server
 
@@ -78,3 +78,15 @@ async def rules_step(
         flags=_flags(secret_path),
         editable=False,
     )
+
+
+def shape_one(ran: Callable[[dict[str, Any]], dict[str, Any]]) -> Callable[[Ran], dict[str, Any]]:
+    """The answer of a one-step, one-server plan: `ran` of its result, or the result's error."""
+
+    def shape(done: Ran) -> dict[str, Any]:
+        [result] = done.steps[0]["results"]
+        if result.get("error"):
+            return {"outcome": "run", "server": result["server"], "error": result["error"]}
+        return {"outcome": "run", "server": result["server"], **ran(result)}
+
+    return shape
