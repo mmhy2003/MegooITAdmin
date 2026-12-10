@@ -518,11 +518,12 @@ def no_held_key(platform_ssh_key):
 
 
 @pytest.fixture(scope="session")
-def fake_server(platform_ssh_key):
-    """The fake sshd of the test set, prepared by megoo-setup.sh, with this run's platform key."""
+def fake_server(platform_ssh_key, commands_ssh_key):
+    """The fake sshd of the test set, prepared by megoo-setup.sh, with this run's platform key, and megoo-run with
+    its commands key."""
     from fake_server import start
 
-    return start(platform_ssh_key.public_line)
+    return start(platform_ssh_key.public_line, commands_ssh_key.public_line)
 
 
 @pytest.fixture(scope="session")

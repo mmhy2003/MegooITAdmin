@@ -90,6 +90,30 @@ def test_megoo_is_in_the_log_groups_and_not_in_docker(fake_server):
     assert "docker" not in groups
 
 
+def test_the_command_account_is_not_root_and_sudo_allows_it_everything(fake_server):
+    assert fake_server.exec("id", "-u", "megoo-run").stdout.strip() not in ("", "0")
+    groups = fake_server.exec("id", "-Gn", "megoo-run").stdout.split()
+    assert {"systemd-journal", "adm"} <= set(groups)
+    assert "docker" not in groups
+    keys = fake_server.exec("cat", "/home/megoo-run/.ssh/authorized_keys").stdout.splitlines()
+    assert len(keys) == 1
+    assert keys[0].startswith('from="')
+    assert keys[0].endswith(fake_server.commands_line)
+    assert "(ALL) NOPASSWD: ALL" in fake_server.exec("sudo", "-l", "-U", "megoo-run").stdout
+
+
+def test_the_command_account_leaves_megoos_sudo_rule_alone(fake_server):
+    megoo = fake_server.exec("sudo", "-l", "-U", "megoo").stdout
+    assert "NOPASSWD: /usr/local/sbin/megoo-ctl" in megoo
+    assert "NOPASSWD: ALL" not in megoo
+
+    check = fake_server.setup("--check", "--user", "megoo")
+
+    assert check.returncode == 0, check.stdout + check.stderr
+    assert "sudo allows megoo only /usr/local/sbin/megoo-ctl." in check.stdout
+    assert "sudo allows megoo-run everything." in check.stdout
+
+
 @pytest.mark.parametrize(("args", "logged"), ALLOWED)
 def test_an_allowed_call_reaches_the_tool_with_exactly_these_arguments(fake_server, args, logged):
     fake_server.clear_tool_log()

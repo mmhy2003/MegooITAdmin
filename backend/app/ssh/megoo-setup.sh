@@ -1,11 +1,15 @@
 #!/bin/sh
 # megoo-setup.sh: prepares a Linux server for MegooITAdmin. Run it as root:
 #   sh megoo-setup.sh --from <addresses> --key '<public key line>' [--user <name>]
-#   sh megoo-setup.sh --check [--user <name>]
+#                     [--commands-key '<commands key line>' [--commands-user <name>]]
+#   sh megoo-setup.sh --check [--user <name>] [--commands-user <name>]
 # It creates the account (megoo by default), puts it in systemd-journal and adm and never in docker, installs
 # /usr/local/sbin/megoo-ctl and the one sudo rule that allows it, and accepts the platform's key only from the given
-# addresses. Then it checks all of that. --check only checks and changes nothing. It installs no packages and
-# changes no firewall or sshd setting. Exit: 0 ready, 1 a check failed, 2 refused before any change.
+# addresses. With --commands-key it also creates the command account (megoo-run by default), in the same groups and
+# never in docker, that sudo allows everything (it is root) and that accepts only the commands key, from the same
+# addresses. Then it checks all of that, and the command account whenever it exists. --check only checks and changes
+# nothing. It installs no packages and changes no firewall or sshd setting. Exit: 0 ready, 1 a check failed,
+# 2 refused before any change.
 # See docs/server-setup.md.
 set -eu
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -20,17 +24,20 @@ NL='
 
 usage() {
   echo "Usage: sh megoo-setup.sh --from <addresses> --key '<public key line>' [--user <name>]" >&2
-  echo "       sh megoo-setup.sh --check [--user <name>]" >&2
+  echo "                         [--commands-key '<commands key line>' [--commands-user <name>]]" >&2
+  echo "       sh megoo-setup.sh --check [--user <name>] [--commands-user <name>]" >&2
   exit 2
 }
 stop() { echo "megoo-setup: $1 Nothing was changed." >&2; exit 2; }
 
-user=megoo from= key= check=
+user=megoo from= key= check= ckey= cuser=megoo-run cuser_given=
 while [ $# -gt 0 ]; do
   case "$1" in
     --from) [ $# -ge 2 ] || usage; from=$2; shift 2 ;;
     --key) [ $# -ge 2 ] || usage; key=$2; shift 2 ;;
     --user) [ $# -ge 2 ] || usage; user=$2; shift 2 ;;
+    --commands-key) [ $# -ge 2 ] || usage; ckey=$2; shift 2 ;;
+    --commands-user) [ $# -ge 2 ] || usage; cuser=$2; cuser_given=1; shift 2 ;;
     --check) check=1; shift ;;
     *) usage ;;
   esac
@@ -44,36 +51,53 @@ done
 getent group systemd-journal > /dev/null || stop "The group systemd-journal is missing: the server needs systemd."
 getent group adm > /dev/null || stop "The group adm is missing."
 [ -d /etc/sudoers.d ] || stop "/etc/sudoers.d is missing."
-case "$user" in
-  root) stop "The account may not be root." ;;
-  ''|[!a-z_]*|*[!a-z0-9_-]*) stop "Not an account name: $user (use a-z, 0-9, _ and -)." ;;
-esac
-[ ${#user} -le 32 ] || stop "Not an account name: $user (32 characters at most)."
-if getent passwd "$user" > /dev/null && [ "$(id -u "$user")" = 0 ]; then
-  stop "$user has uid 0: use an account that is not root."
+# check_account <name>: refuses root, a name that is not an account name, uid 0 and a symlinked .ssh.
+check_account() {
+  case "$1" in
+    root) stop "The account may not be root." ;;
+    ''|[!a-z_]*|*[!a-z0-9_-]*) stop "Not an account name: $1 (use a-z, 0-9, _ and -)." ;;
+  esac
+  [ ${#1} -le 32 ] || stop "Not an account name: $1 (32 characters at most)."
+  if getent passwd "$1" > /dev/null && [ "$(id -u "$1")" = 0 ]; then
+    stop "$1 has uid 0: use an account that is not root."
+  fi
+  # The account owns its home, so it could point .ssh or authorized_keys at a root file to have root change it.
+  if getent passwd "$1" > /dev/null; then
+    for path in .ssh .ssh/authorized_keys; do
+      path="$(getent passwd "$1" | cut -d: -f6)/$path"
+      [ ! -L "$path" ] || stop "$path is a symbolic link: remove it, then run the script again."
+    done
+  fi
+}
+# check_key <option> <line>: refuses anything but one public key line.
+check_key() {
+  case "$2" in
+    *"$NL"*|*\"*|*\'*) stop "$1 must be one public key line." ;;
+    ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*\ *|sk-*\ *) ;;
+    *) stop "$1 must start with the key type, such as ssh-ed25519." ;;
+  esac
+  keyfile=$(mktemp)
+  printf '%s\n' "$2" > "$keyfile"
+  if ! ssh-keygen -l -f "$keyfile" > /dev/null 2>&1; then rm -f "$keyfile"; stop "$1 is not a public key."; fi
+  rm -f "$keyfile"
+}
+check_account "$user"
+if [ "$cuser" = "$user" ]; then
+  [ -z "$ckey$cuser_given" ] || stop "The command account may not be $user, the account the platform signs in as."
+  cuser=
 fi
-# The account owns its home, so it could point .ssh or authorized_keys at a root file to have root change it.
-if getent passwd "$user" > /dev/null; then
-  for path in .ssh .ssh/authorized_keys; do
-    path="$(getent passwd "$user" | cut -d: -f6)/$path"
-    [ ! -L "$path" ] || stop "$path is a symbolic link: remove it, then run the script again."
-  done
-fi
+[ -z "$cuser" ] || check_account "$cuser"
+[ -z "$ckey" ] || [ -n "$from" ] || stop "--commands-key needs --from: it is accepted only from the platform's address."
 if [ -z "$check" ]; then
   [ -n "$from" ] || stop "--from is required: the platform's address, for example --from 203.0.113.10."
   case "$from" in
     *[!A-Za-z0-9.:/,*?!-]*) stop "--from may hold only addresses, ranges, host names, * ? ! and commas." ;;
   esac
   [ -n "$key" ] || stop "--key is required: the platform's public key line, from the server page."
-  case "$key" in
-    *"$NL"*|*\"*|*\'*) stop "--key must be one public key line." ;;
-    ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-*\ *|sk-*\ *) ;;
-    *) stop "--key must start with the key type, such as ssh-ed25519." ;;
-  esac
-  keyfile=$(mktemp)
-  printf '%s\n' "$key" > "$keyfile"
-  if ! ssh-keygen -l -f "$keyfile" > /dev/null 2>&1; then rm -f "$keyfile"; stop "--key is not a public key."; fi
-  rm -f "$keyfile"
+  check_key --key "$key"
+  [ -z "$ckey" ] || check_key --commands-key "$ckey"
+elif [ -n "$ckey" ]; then
+  stop "--check takes no --commands-key: it only checks."
 fi
 
 changed=
@@ -205,57 +229,79 @@ esac
 CTL
 }
 
-if [ -z "$check" ]; then
-  # 2. The account.
-  if ! getent passwd "$user" > /dev/null; then
-    useradd -m -s /bin/bash "$user"
-    usermod -p '*' "$user"
-    say "Created the account $user."
+# make_account <name>: creates the account without a password, in systemd-journal and adm and never in docker.
+make_account() {
+  if ! getent passwd "$1" > /dev/null; then
+    useradd -m -s /bin/bash "$1"
+    usermod -p '*' "$1"
+    say "Created the account $1."
   fi
-  # 3. Its groups.
   for group in systemd-journal adm; do
-    if ! in_group "$user" "$group"; then usermod -aG "$group" "$user"; say "Added $user to $group."; fi
+    if ! in_group "$1" "$group"; then usermod -aG "$group" "$1"; say "Added $1 to $group."; fi
   done
-  if getent group docker > /dev/null && in_group "$user" docker; then
-    gpasswd -d "$user" docker > /dev/null
-    say "Removed $user from the docker group: that group is as strong as root."
+  if getent group docker > /dev/null && in_group "$1" docker; then
+    gpasswd -d "$1" docker > /dev/null
+    say "Removed $1 from the docker group: that group is as strong as root."
   fi
-  # 4. megoo-ctl.
-  [ -d /usr/local/sbin ] || install -d -m 0755 -o root -g root /usr/local/sbin
-  tmp=$(mktemp /usr/local/sbin/.megoo-ctl.XXXXXX)
-  ctl_text > "$tmp"
-  write_file "$CTL" root root 755 "$tmp"
-  # 5. The sudo rule. sudo skips files in /etc/sudoers.d whose name holds a dot, so the temporary file is never read.
-  tmp=$(mktemp /etc/sudoers.d/.megoo-ctl.XXXXXX)
-  printf '%s ALL=(root) NOPASSWD: %s\n' "$user" "$CTL" > "$tmp"
+}
+
+# write_sudo_rule <name> <rule>: installs /etc/sudoers.d/<name> once visudo -c passes it. sudo skips files in
+# /etc/sudoers.d whose name holds a dot, so the temporary file is never read.
+write_sudo_rule() {
+  tmp=$(mktemp "/etc/sudoers.d/.$1.XXXXXX")
+  printf '%s\n' "$2" > "$tmp"
   chmod 440 "$tmp"
   if ! visudo -cf "$tmp" > /dev/null 2>&1; then
     rm -f "$tmp"
     echo "megoo-setup: the sudo rule did not pass visudo -c, so it was not installed." >&2
     exit 1
   fi
-  write_file "/etc/sudoers.d/megoo-ctl-$user" root root 440 "$tmp"
-  # 6. The key, accepted only from the platform's addresses. The account owns .ssh, so everything in it is done as
-  # the account (runuser): a symlink it puts there cannot make root change another file. chown -h never follows one.
-  home=$(getent passwd "$user" | cut -d: -f6)
-  group=$(id -gn "$user")
-  [ -d "$home/.ssh" ] || runuser -u "$user" -- mkdir -m 0700 "$home/.ssh"
-  chown -h "$user:$group" "$home/.ssh"
-  runuser -u "$user" -- chmod 0700 "$home/.ssh"
+  write_file "/etc/sudoers.d/$1" root root 440 "$tmp"
+}
+
+# authorize <name> <key line>: the account's authorized_keys holds only this key, accepted only from the platform's
+# addresses. The account owns .ssh, so everything in it is done as the account (runuser): a symlink it puts there
+# cannot make root change another file. chown -h never follows one.
+authorize() {
+  home=$(getent passwd "$1" | cut -d: -f6)
+  group=$(id -gn "$1")
+  [ -d "$home/.ssh" ] || runuser -u "$1" -- mkdir -m 0700 "$home/.ssh"
+  chown -h "$1:$group" "$home/.ssh"
+  runuser -u "$1" -- chmod 0700 "$home/.ssh"
   # The temporary file is made only when the key file differs, so a run that changes nothing leaves .ssh untouched.
   authorized=$home/.ssh/authorized_keys
   if ! { [ -f "$authorized" ] && [ ! -L "$authorized" ] \
-    && printf 'from="%s" %s\n' "$from" "$key" | cmp -s - "$authorized" \
-    && [ "$(stat -c '%U:%G %a' "$authorized")" = "$user:$group 600" ]; }; then
-    printf 'from="%s" %s\n' "$from" "$key" | runuser -u "$user" -g "$group" -- sh -c \
+    && printf 'from="%s" %s\n' "$from" "$2" | cmp -s - "$authorized" \
+    && [ "$(stat -c '%U:%G %a' "$authorized")" = "$1:$group 600" ]; }; then
+    printf 'from="%s" %s\n' "$from" "$2" | runuser -u "$1" -g "$group" -- sh -c \
       'umask 077; tmp=$(mktemp "$1/.authorized_keys.XXXXXX") && cat > "$tmp" && mv -f "$tmp" "$1/authorized_keys"' \
       sh "$home/.ssh"
     say "Wrote $authorized."
   fi
+}
+
+if [ -z "$check" ]; then
+  # 2. The account and 3. its groups.
+  make_account "$user"
+  # 4. megoo-ctl.
+  [ -d /usr/local/sbin ] || install -d -m 0755 -o root -g root /usr/local/sbin
+  tmp=$(mktemp /usr/local/sbin/.megoo-ctl.XXXXXX)
+  ctl_text > "$tmp"
+  write_file "$CTL" root root 755 "$tmp"
+  # 5. The sudo rule.
+  write_sudo_rule "megoo-ctl-$user" "$user ALL=(root) NOPASSWD: $CTL"
+  # 6. The key, accepted only from the platform's addresses.
+  authorize "$user" "$key"
+  # 7. The command account, when asked for: root through sudo, signed in to only with the commands key.
+  if [ -n "$ckey" ]; then
+    make_account "$cuser"
+    write_sudo_rule "megoo-run-$cuser" "$cuser ALL=(ALL) NOPASSWD: ALL"
+    authorize "$cuser" "$ckey"
+  fi
   [ -n "$changed" ] || echo "Nothing to change."
 fi
 
-# 7. The checks.
+# 8. The checks.
 failed=0
 ok() { printf '[ok]   %s\n' "$1"; }
 fail() { printf '[FAIL] %s\n' "$1"; failed=$((failed + 1)); }
@@ -282,14 +328,37 @@ else
   fail "sudo allows $user more than $CTL, or not $CTL. It allows:"
   printf '%s\n' "${allowed:-nothing}" | sed 's/^/         /'
 fi
-home=$(getent passwd "$user" | cut -d: -f6)
-keys=$home/.ssh/authorized_keys
-if [ -f "$keys" ] && [ ! -L "$keys" ] && [ ! -L "$home/.ssh" ] \
-  && [ "$(stat -c '%U %a' "$keys")" = "$user 600" ] && [ "$(stat -c '%U %a' "$home/.ssh")" = "$user 700" ] \
-  && [ "$(grep -cv -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$keys")" = 1 ] && grep -q '^from="[^"]*" ' "$keys"; then
-  ok "$keys holds one key, $(ssh-keygen -l -f "$keys" | cut -d' ' -f2), accepted from $(sed -n 's/^from="\([^"]*\)" .*/\1/p' "$keys")."
-else
-  fail "$keys must hold exactly one key limited with from=\"…\", owned by $user, mode 600, in a 700 directory."
+# check_keys <name>: the account's authorized_keys holds one key, limited with from="…".
+check_keys() {
+  home=$(getent passwd "$1" | cut -d: -f6)
+  keys=$home/.ssh/authorized_keys
+  if [ -f "$keys" ] && [ ! -L "$keys" ] && [ ! -L "$home/.ssh" ] \
+    && [ "$(stat -c '%U %a' "$keys")" = "$1 600" ] && [ "$(stat -c '%U %a' "$home/.ssh")" = "$1 700" ] \
+    && [ "$(grep -cv -e '^[[:space:]]*#' -e '^[[:space:]]*$' "$keys")" = 1 ] && grep -q '^from="[^"]*" ' "$keys"; then
+    accepted=$(sed -n 's/^from="\([^"]*\)" .*/\1/p' "$keys")
+    ok "$keys holds one key, $(ssh-keygen -l -f "$keys" | cut -d' ' -f2), accepted from $accepted."
+  else
+    fail "$keys must hold exactly one key limited with from=\"…\", owned by $1, mode 600, in a 700 directory."
+  fi
+}
+check_keys "$user"
+# The command account: checked whenever it exists, and failed when it was named but is missing.
+if [ -n "$cuser" ] && getent passwd "$cuser" > /dev/null; then
+  ok "The command account $cuser exists and is not root (uid $(id -u "$cuser"))."
+  if in_group "$cuser" docker; then
+    fail "$cuser is in the docker group."
+  else
+    ok "$cuser is not in the docker group."
+  fi
+  if sudo -l -U "$cuser" 2> /dev/null | sed -n '/may run the following commands/,$p' | sed '1d' \
+    | sed -e 's/^[[:space:]]*//' | grep -qx -e '(ALL) NOPASSWD: ALL' -e '(ALL : ALL) NOPASSWD: ALL'; then
+    ok "sudo allows $cuser everything."
+  else
+    fail "sudo does not allow $cuser everything without a password: /etc/sudoers.d/megoo-run-$cuser is missing."
+  fi
+  check_keys "$cuser"
+elif [ -n "$cuser_given" ]; then
+  fail "The command account $cuser does not exist."
 fi
 if [ "$failed" = 0 ]; then
   echo "The server is ready. Pin its host key and test the connection on the server page."
