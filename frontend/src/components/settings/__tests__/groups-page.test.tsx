@@ -256,6 +256,59 @@ describe("GroupsPage", () => {
     expect(apiFetch).toHaveBeenCalledWith("/server-groups/g-staging/protected-processes");
   });
 
+  it("opens a group's Approvals from its button, warning when only the Owner may approve", async () => {
+    const lab = { ...STAGING, id: "g-lab", name: "lab", member_count: 0 };
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === "/server-groups/g-lab/approval-policy") {
+        return { destructive_approval: "two_approvers", own_session_approvals: true };
+      }
+      if (path === "/server-groups") return [PRODUCTION, lab];
+      if (path === "/users") return USERS;
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<GroupsPage />);
+    const user = userEvent.setup();
+
+    const production = within(await screen.findByRole("row", { name: /production/ }));
+    expect(production.getByRole("button", { name: "Approvals of production" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approvals of lab" }));
+
+    expect(screen.getByRole("heading", { name: "Approvals of lab" })).toBeInTheDocument();
+    expect(await screen.findByRole("radio", { name: "Two approvers" })).toBeChecked();
+    expect(screen.getByText(/Only one person may approve here/)).toBeInTheDocument();
+  });
+
+  it("counts a group's Admins and the Owner as the people who may approve", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === "/server-groups/g-production/approval-policy") {
+        return { destructive_approval: "two_approvers", own_session_approvals: true };
+      }
+      if (path === "/server-groups") return [PRODUCTION, STAGING];
+      if (path === "/users") return USERS;
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<GroupsPage />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Approvals of production" }));
+
+    expect(await screen.findByRole("radio", { name: "Two approvers" })).toBeChecked();
+    expect(screen.queryByText(/Only one person may approve here/)).not.toBeInTheDocument();
+  });
+
+  it("shows no Approvals button to an Admin, who is not told who holds a role in a group", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === "/server-groups") return [{ ...STAGING, member_count: null }];
+      if (path === "/users") return USERS;
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<GroupsPage />);
+
+    const staging = within(await screen.findByRole("row", { name: /staging/ }));
+    expect(staging.getByRole("button", { name: "Remote access of staging" })).toBeInTheDocument();
+    expect(staging.queryByRole("button", { name: "Approvals of staging" })).not.toBeInTheDocument();
+  });
+
   it("names the people who hold a role in a group before deleting it", async () => {
     mockApi();
     render(<GroupsPage />);
