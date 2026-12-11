@@ -13,6 +13,9 @@ from app.core.valkey import valkey_client
 logger = logging.getLogger(__name__)
 
 QUEUE = "megooitadmin:agent:turns"
+# How long a pop waits: under the client's socket timeout (5 s by default), which would end a longer wait with
+# TimeoutError instead of None.
+BLOCK_SECONDS = 2
 
 
 async def push(session_id: UUID, settings: Settings | None = None) -> bool:
@@ -33,7 +36,7 @@ async def push(session_id: UUID, settings: Settings | None = None) -> bool:
         await client.aclose()
 
 
-async def pop(client: Valkey, timeout: int = 5) -> UUID | None:
+async def pop(client: Valkey, timeout: int = BLOCK_SECONDS) -> UUID | None:
     """The oldest pushed session ID, waiting up to `timeout` seconds; None when none comes, or the item is no ID."""
     item = await client.brpop([QUEUE], timeout=timeout)
     if item is None:

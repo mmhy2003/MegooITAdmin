@@ -37,6 +37,13 @@ async def test_an_empty_list_pops_none_after_the_timeout(client):
     assert await queue.pop(client, timeout=1) is None
 
 
+async def test_an_empty_list_pops_none_after_the_default_wait_within_the_clients_read_timeout(client):
+    # The client gives up reading after its socket timeout (5 s by default): a wait as long as that raises
+    # TimeoutError instead of answering None, and the pop loop would never wake for a push.
+    assert queue.BLOCK_SECONDS < client.connection_pool.connection_kwargs.get("socket_timeout", 5)
+    assert await queue.pop(client) is None
+
+
 async def test_an_item_that_is_no_id_is_dropped(client, caplog):
     session_id = uuid4()
     await client.lpush(queue.QUEUE, "not-an-id")

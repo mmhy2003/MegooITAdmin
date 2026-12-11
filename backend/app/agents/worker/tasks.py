@@ -32,7 +32,7 @@ RETRY = 5.0
 async def pop_loop(runner: Runner, valkey: Valkey) -> None:
     while True:
         try:
-            session_id = await queue.pop(valkey, 5)
+            session_id = await queue.pop(valkey)
         except (ValkeyError, OSError) as error:
             logger.warning("agent worker: pop failed (%s)", type(error).__name__)
             await asyncio.sleep(RETRY)

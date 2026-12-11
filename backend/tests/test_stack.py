@@ -43,6 +43,8 @@ NETWORKS = {
     # MCP answers on core and sandbox only. On exec the gateway reaches the executor's door, on vault the vault door,
     # on model_egress the decision model; it listens on none of them.
     "gateway": {"core", "sandbox", "exec", "vault", "model_egress"},
+    # The agent worker: the gateway on core, the vault door on vault for provider keys, the models on model_egress.
+    "agent": {"core", "vault", "model_egress"},
     "db": {"core", "exec"},
     "valkey": {"core"},
     "guacd": {"desktop", "desktop_egress"},
@@ -164,7 +166,7 @@ def test_caddy_passes_the_upstream_proxys_forwarded_proto_on():
     assert response.headers["location"].startswith("https://")
 
 
-def test_the_stack_has_exactly_its_ten_services():
+def test_the_stack_has_exactly_its_eleven_services():
     assert set(_model()["services"]) == set(NETWORKS)
 
 
@@ -188,16 +190,17 @@ def test_core_exec_sandbox_desktop_and_vault_are_internal_and_edge_servers_and_t
     assert internal == {"core", "exec", "sandbox", "desktop", "vault"}
 
 
-def test_the_vault_network_holds_exactly_the_executor_and_its_four_callers():
+def test_the_vault_network_holds_exactly_the_executor_and_its_five_callers():
     services = _model()["services"]
     assert {name for name, service in services.items() if "vault" in service["networks"]} == {
-        "backend", "collector", "logs", "gateway", "executor"
+        "backend", "collector", "logs", "gateway", "agent", "executor"
     }
 
 
-def test_the_model_egress_network_holds_exactly_the_gateway():
+def test_the_model_egress_network_holds_exactly_the_gateway_and_the_agent_worker():
     services = _model()["services"]
-    assert {name for name, service in services.items() if "model_egress" in service["networks"]} == {"gateway"}
+    holders = {name for name, service in services.items() if "model_egress" in service["networks"]}
+    assert holders == {"gateway", "agent"}
 
 
 def test_vault_door_resolves_to_the_executors_address_on_vault():
@@ -274,16 +277,16 @@ def test_docker_compose_yml_pulls_the_two_release_images_and_builds_nothing():
     services = _written(COMPOSE_FILE)
     for name in ("backend", "frontend"):
         assert services[name]["image"] == f"{GHCR}{name}:${{MEGOOITADMIN_VERSION:-latest}}"
-    for name in ("collector", "logs", "executor", "gateway"):
+    for name in ("collector", "logs", "executor", "gateway", "agent"):
         assert services[name]["image"] == f"{GHCR}backend:${{MEGOOITADMIN_VERSION:-latest}}", name
     assert {name for name, service in services.items() if "build" in service} == set()
 
 
 def test_the_build_overlay_builds_exactly_the_two_images_under_local_names():
     services = _written(BUILD_FILE)
-    assert set(services) == {"backend", "frontend", "collector", "logs", "executor", "gateway"}
+    assert set(services) == {"backend", "frontend", "collector", "logs", "executor", "gateway", "agent"}
     # The workers, the executor and the gateway run the image the backend service builds, and never pull it.
-    for name in ("collector", "logs", "executor", "gateway"):
+    for name in ("collector", "logs", "executor", "gateway", "agent"):
         assert services.pop(name) == {"image": "megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}", "pull_policy": "never"}, name
     for name, service in services.items():
         assert service["build"] == f"./{name}"
@@ -293,7 +296,7 @@ def test_the_build_overlay_builds_exactly_the_two_images_under_local_names():
 
 def test_the_stack_runs_the_images_it_built_under_its_own_tag():
     project = _env("MEGOO_SERVICES_PROJECT")
-    for name in ("backend", "frontend", "collector", "logs", "executor", "gateway"):
+    for name in ("backend", "frontend", "collector", "logs", "executor", "gateway", "agent"):
         image = "frontend" if name == "frontend" else "backend"
         container = _compose("ps", "-q", name).stdout.strip()
         inspected = subprocess.run(
@@ -367,14 +370,37 @@ def test_the_gateway_runs_the_backends_image_as_its_own_role():
     assert not gateway.get("volumes")
 
 
-def test_only_the_gateway_holds_the_session_key():
-    # Compared, never printed.
-    assert (_environ_of("gateway").get("GATEWAY_SESSION_KEY") == _env("GATEWAY_SESSION_KEY")) is True
+def test_the_agent_worker_runs_the_backends_image_as_its_own_role():
+    agent = _model()["services"]["agent"]
+    assert agent["entrypoint"] == ["python", "-m", "app.agents.worker"]
+    # Names and booleans only, so a failure never prints a password, a token or the key.
+    for variables in (agent["environment"], _environ_of("agent")):
+        assert variables.get("DATABASE_URL", "").startswith("postgresql+asyncpg://megooitadmin_agent:") is True
+        assert variables.get("VALKEY_URL") == "valkey://valkey:6379/0"
+        assert variables.get("GATEWAY_URL") == "http://gateway-core:8200"
+        assert not set(variables) & {"AUTH_SECRET_KEY", "DATABASE_OWNER_URL", "DATABASE_AGENT_URL", "EXECUTOR_TOKEN"}
+        assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN_")}
+    assert {name: d["condition"] for name, d in agent["depends_on"].items()} == {
+        "backend": "service_healthy",
+        "valkey": "service_healthy",
+    }
+    assert agent["healthcheck"]["test"] == ["CMD", "python", "-m", "app.agents.worker.health"]
+    assert not agent.get("volumes")
+
+
+def test_the_agent_worker_answers_health():
+    assert _compose("exec", "-T", "agent", "python", "-m", "app.agents.worker.health").returncode == 0
+
+
+def test_only_the_gateway_and_the_agent_worker_hold_the_session_key():
+    # Compared, never printed: the worker signs the session tokens the gateway checks.
+    for service in ("gateway", "agent"):
+        assert (_environ_of(service).get("GATEWAY_SESSION_KEY") == _env("GATEWAY_SESSION_KEY")) is True, service
     holders = {
         service for service, declared in _model()["services"].items()
         if "GATEWAY_SESSION_KEY" in (declared.get("environment") or {})
     }
-    assert holders == {"gateway"}
+    assert holders == {"gateway", "agent"}
 
 
 def test_the_gateway_answers_health():
@@ -386,6 +412,7 @@ VAULT_TOKENS = {
     "collector": "VAULT_TOKEN_COLLECTOR",
     "logs": "VAULT_TOKEN_LOGS",
     "gateway": "VAULT_TOKEN_GATEWAY",
+    "agent": "VAULT_TOKEN_AGENT",
 }
 
 
@@ -398,7 +425,7 @@ def test_each_caller_holds_only_its_own_vault_token():
         assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN_")}, service
 
 
-def test_only_the_executor_holds_the_four_vault_tokens():
+def test_only_the_executor_holds_the_five_vault_tokens():
     variables = _environ_of("executor")
     for name in VAULT_TOKENS.values():
         assert (variables.get(name) == _env(name)) is True, name
@@ -511,6 +538,7 @@ def _resolves(service: str, host: str) -> bool:
         "logs": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
         "executor": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
         "gateway": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
+        "agent": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
     }
     return _compose("exec", "-T", service, *commands[service]).returncode == 0
 
@@ -536,6 +564,10 @@ def _resolves(service: str, host: str) -> bool:
         ("executor", "db", True),
         ("executor", "valkey", False),
         ("gateway", "db", True),
+        ("agent", "db", True),
+        ("agent", "valkey", True),
+        ("agent", "gateway-core", True),
+        ("agent", "executor-door", False),
     ],
 )
 def test_only_the_backend_and_the_workers_can_find_the_database_and_valkey(service, host, expected):
@@ -640,6 +672,20 @@ def test_the_backend_sets_the_gateway_password_and_does_not_hold_it():
     assert "DATABASE_GATEWAY_URL" not in _environ_of("backend")
 
 
+def _psql_as_agent_role(sql: str) -> subprocess.CompletedProcess[str]:
+    return _compose(
+        "exec", "-T", "-e", f"PGPASSWORD={_env('POSTGRES_AGENT_PASSWORD')}", "db",
+        "psql", "-h", "127.0.0.1", "-U", "megooitadmin_agent", "-d", "megooitadmin", "-tAc", sql,
+    )
+
+
+def test_the_backend_sets_the_agent_password_and_does_not_hold_it():
+    login = _psql_as_agent_role("SELECT current_user")
+    assert login.returncode == 0, login.stderr
+    assert login.stdout.strip() == "megooitadmin_agent"
+    assert "DATABASE_AGENT_URL" not in _environ_of("backend")
+
+
 def test_the_backend_holds_no_executor_token():
     assert "EXECUTOR_TOKEN" not in _environ_of("backend")
 
@@ -739,7 +785,7 @@ def test_no_caller_holds_auth_secret_key():
     # Tested outside the assert, so a failure never prints the backend's environment or a key.
     holds_a_key = bool(_environ_of("backend").get("AUTH_SECRET_KEY"))
     assert not holds_a_key
-    for service in ("collector", "logs", "executor", "gateway"):
+    for service in ("collector", "logs", "executor", "gateway", "agent"):
         assert "AUTH_SECRET_KEY" not in _environ_of(service), service
 
 
@@ -1751,6 +1797,90 @@ def _forms(value: bytes) -> list[str]:
         urllib.parse.quote(value, safe=""),
         json.dumps(value.decode())[1:-1],
     ]
+
+
+def _agent_session(owner: httpx.Client, session_id: str) -> dict:
+    response = owner.get(f"/api/agent-sessions/{session_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _proposals_of(owner: httpx.Client, session_id: str) -> list[dict]:
+    response = owner.get("/api/proposals", params={"agent_session_id": session_id})
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+def test_an_agent_session_lists_the_servers_and_runs_an_approved_command_on_the_fake_server(owner):
+    # The done-when check of the agent worker: the stack's model stub (on model_egress) tours the gateway's tools: it
+    # lists the servers, proposes uptime on the first one, and replies once it has run. The fake server is registered
+    # again as agent-lab, a name that sorts before every other server of the stack (desk-1, fake-…, fleet-…, stack-…).
+    public = _compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key")
+    assert public.returncode == 0, public.stderr
+    authorized = _compose_with_fake_server("exec", "-T", "fake-server", "authorize-key", input=public.stdout)
+    assert authorized.returncode == 0, authorized.stderr
+    group = owner.post("/api/server-groups", json={"name": "agent-lab"}).json()["id"]
+    server = {"name": "agent-lab", "address": "fake-server", "group_id": group, "os": "linux", "port": 22}
+    server_id = owner.post("/api/servers", json=server).json()["id"]
+    fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+    assert fetched["ok"], fetched
+    pinned = owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]})
+    assert pinned.status_code == 200, pinned.text
+    key = "stack-provider-key-not-a-secret-" + uuid4().hex
+    profile = {
+        "name": "Stack stub", "backend": "litellm", "model": "openai/megoo-stub", "api_base": "http://model-stub:8091",
+        "api_key": key, "system_instructions": None, "timeout_seconds": 600, "max_commands": 20,
+        "token_budget": 2_000_000,
+    }
+    created = owner.post("/api/agent-profiles", json=profile)
+    assert created.status_code == 201, created.text
+    started = owner.post(
+        "/api/agent-sessions", json={"agent_profile_id": created.json()["id"], "message": "How long has it run?"}
+    )
+    assert started.status_code == 200, started.text
+    session_id = started.json()["id"]
+
+    def tools() -> list[str]:
+        return [row["content"]["tool"] for row in _agent_session(owner, session_id)["messages"] if row["role"] == "tool"]
+
+    _wait(lambda: "list_servers" in tools(), 90, "the worker's list_servers call")
+    _wait(lambda: bool(_proposals_of(owner, session_id)), 60, "the run_command proposal")
+    [proposal] = _proposals_of(owner, session_id)
+    assert (proposal["tool"], proposal["servers"], proposal["state"]) == ("run_command", ["agent-lab"], "waiting")
+    detail = owner.get(f"/api/proposals/{proposal['id']}").json()
+    assert [(step["command"], [s["server_id"] for s in step["servers"]]) for step in detail["steps"]] == [
+        ("uptime", [server_id])
+    ]
+    approved = owner.post(f"/api/proposals/{proposal['id']}/approve", json={})
+    assert approved.status_code == 200, approved.text
+
+    def replied() -> bool:
+        rows = _agent_session(owner, session_id)["messages"]
+        return bool(rows) and rows[-1]["role"] == "assistant" and rows[-1]["content"].get("text") == "uptime ran."
+
+    _wait(replied, 90, "the agent's reply after the run")
+    read = _agent_session(owner, session_id)
+    rows = read["messages"]
+    assert [row["role"] for row in rows] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
+    assert [rows[i]["content"]["tool"] for i in (2, 4)] == ["list_servers", "run_command"]
+    # The run's output, as the fake server's uptime prints it.
+    assert "load average" in json.dumps(rows[4]["content"]["answer"])
+    for row in rows:
+        if row["role"] == "assistant":
+            assert row["input_tokens"] > 0 and row["output_tokens"] > 0, row
+    assert read["input_tokens"] > 0 and read["output_tokens"] > 0
+    assert read["turn_in_progress"] is False
+    # The provider key went to the stub in the Authorization header, compared and never printed.
+    received = _compose_with_fake_server("exec", "-T", "model-stub", "python", "-c", READ_MODEL_STUB)
+    assert received.returncode == 0, received.stderr
+    authorizations = {request["authorization"] for request in json.loads(received.stdout)}
+    assert (authorizations == {f"Bearer {key}"}) is True
+
+
+READ_MODEL_STUB = """
+import urllib.request
+print(urllib.request.urlopen("http://127.0.0.1:8091/received", timeout=5).read().decode())
+"""
 
 
 def test_no_container_log_holds_a_canary_after_a_code_sign_in_and_a_terminal(owner):

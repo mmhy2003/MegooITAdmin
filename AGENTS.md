@@ -65,14 +65,20 @@ Run these before any merge:
   check: `megoocolab-runner services run web -- npm run test:image`.
 - **Stack** (`backend/`): `megoocolab-runner services run stack -- uv run pytest -m stack`. It starts the whole
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
-  The `stack` set passes four throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
-  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY`, in `megoocolab.toml`): only the executor holds all four, and each caller
-  only its own as `VAULT_TOKEN`. The checks prove that the internal `vault` network holds exactly the executor and
-  its four callers (the backend, the collector, the logs worker and the gateway), that `vault-door:8101` answers
+  The `stack` set passes five throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
+  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY`, `VAULT_TOKEN_AGENT`, in `megoocolab.toml`): only the executor holds all
+  five, and each caller only its own as `VAULT_TOKEN`. The checks prove that the internal `vault` network holds exactly
+  the executor and its five callers (the backend, the collector, the logs worker, the gateway and the agent worker,
+  service `agent`), that `vault-door:8101` answers
   there and not on the executor's `servers` or `exec` address, that no caller holds `AUTH_SECRET_KEY`, and that no
   container's log holds a canary after a code sign-in and a terminal. The `model_egress` network, which has a route
-  out, holds only the gateway: the stack set's `decision-stub` (`backend/tests/decision_stub.py`) stands in for the
-  decision model there, and a container on `sandbox` reaches neither it nor the internet.
+  out, holds only the gateway and the agent worker: the stack set's `decision-stub` (`backend/tests/decision_stub.py`)
+  stands in for the decision model there, and a container on `sandbox` reaches neither it nor the internet. Its
+  `model-stub` (`backend/tests/model_stub.py`, port 8091) stands in for an agent profile's model: the done-when check
+  starts an agent session whose model lists the servers and proposes `uptime` on the fake server, approves it, and
+  waits for the transcript's output and reply. The worker holds `GATEWAY_SESSION_KEY`, `GATEWAY_URL` and its own
+  role (`POSTGRES_AGENT_PASSWORD`), and its other settings (`AGENT_MAX_TURNS`, `AGENT_MODEL_TIMEOUT_SECONDS`,
+  `AGENT_SESSION_IDLE_HOURS`, `AGENT_HEARTBEAT_FILE`) keep their defaults.
   The backend tests set `VAULT_RESEAL=false` and point the callers' vault door client at the vault door app
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
