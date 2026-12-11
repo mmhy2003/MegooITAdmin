@@ -1,0 +1,165 @@
+"""The runner: one owed turn of an agent session at a time per session, under its advisory lock, so a second worker
+leaves it alone. It checks the session, its person and its profile, opens the provider key through the vault door, runs
+the driver of the profile's backend and writes each event to the transcript with its audit event. A check that fails,
+a stop, a limit or an error ends the turn with a note. Nothing here logs a message, an answer or a key."""
+
+import asyncio
+import logging
+from collections.abc import Callable
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.agents.driver import AgentDriver, AgentSaid, ProfileNow, ToolAnswered, Turn, TurnEnded, TurnEvent, driver_for
+from app.agents.transcript import turn_state
+from app.agents.worker import store
+from app.agents.worker.store import SessionNow
+from app.core.config import Settings
+from app.gateway import tokens
+from app.vault.crypto import VaultError
+from app.vault.door import OpeningNotFound, VaultDoor, door
+
+logger = logging.getLogger(__name__)
+
+# The first key of a session's turn lock; the API's write lock is 4802.
+LOCK_CLASS = 4801
+
+
+class Runner:
+    def __init__(
+        self,
+        sessions: async_sessionmaker[AsyncSession],
+        settings: Settings,
+        *,
+        vault: Callable[[], VaultDoor] = door,
+        drivers: Callable[[str], AgentDriver | None] = driver_for,
+    ) -> None:
+        self.sessions = sessions
+        self.settings = settings
+        self._vault = vault
+        self._drivers = drivers
+        self._slots = asyncio.Semaphore(settings.agent_max_turns)
+        self._stopped: set[UUID] = set()
+        self.running: dict[UUID, asyncio.Task] = {}
+
+    async def offer(self, session_id: UUID) -> None:
+        """Starts the session's turn in a task of its own, which waits for one of agent_max_turns slots. A session that
+        runs here already is left alone."""
+        if session_id in self.running:
+            return
+        task = asyncio.create_task(self._run(session_id))
+        self.running[session_id] = task
+        task.add_done_callback(lambda done: self._forget(session_id, done))
+
+    async def _run(self, session_id: UUID) -> None:
+        async with self._slots:
+            await self.run_turn(session_id)
+
+    def _forget(self, session_id: UUID, task: asyncio.Task) -> None:
+        if self.running.get(session_id) is task:
+            del self.running[session_id]
+            self._stopped.discard(session_id)
+
+    async def stop(self, session_id: UUID) -> None:
+        """Marks the session stopped and cancels its turn, which ends with a turn_stopped note; returns once it has."""
+        task = self.running.get(session_id)
+        if task is None:
+            return
+        self._stopped.add(session_id)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    async def close(self) -> None:
+        """Cancels every turn and writes nothing: the next start finds them interrupted."""
+        tasks = list(self.running.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def run_turn(self, session_id: UUID) -> None:
+        """Runs the session's owed turn under its advisory lock, held on a connection of its own for the whole turn.
+        Returns at once when another worker holds it."""
+        key = {"key": LOCK_CLASS, "id": str(session_id)}
+        async with self.sessions.kw["bind"].connect() as connection:
+            lock = await connection.execution_options(isolation_level="AUTOCOMMIT")
+            if not await lock.scalar(text("SELECT pg_try_advisory_lock(:key, hashtext(:id))"), key):
+                return
+            try:
+                await self._turn(session_id)
+            finally:
+                await lock.execute(text("SELECT pg_advisory_unlock(:key, hashtext(:id))"), key)
+
+    async def _turn(self, session_id: UUID) -> None:
+        s: SessionNow | None = None
+        try:
+            async with self.sessions() as db:
+                s = await store.read_session(db, session_id)
+                if s is None or s.ended_at is not None:
+                    return
+                transcript = await store.read_transcript(db, session_id)
+                state = turn_state(transcript)
+                if not state.owed:
+                    return
+                profile = None if s.profile_id is None else await store.read_profile(db, s.profile_id)
+                input_tokens, output_tokens, _ = await store.read_totals(db, session_id)
+            driver = None if profile is None else self._drivers(profile.backend)
+            if state.stop_requested:
+                await self._note(s, "turn_stopped")
+            elif state.started:
+                await self._note(s, "turn_failed", "interrupted")
+            elif s.person_disabled:
+                await self._note(s, "session_ended", "person_disabled", end_session=True)
+            elif profile is None:
+                await self._note(s, "session_ended", "profile_deleted", end_session=True)
+            elif driver is None:
+                await self._note(s, "turn_failed", "backend_unavailable")
+            else:
+                await self._drive(s, profile, driver, transcript, input_tokens + output_tokens)
+        except asyncio.CancelledError:
+            if s is None or session_id not in self._stopped:
+                raise
+            await asyncio.shield(self._note(s, "turn_stopped"))
+        except Exception as error:
+            logger.error("agent turn failed session=%s (%s)", session_id, type(error).__name__)
+            if s is not None:
+                await self._note(s, "turn_failed", "error")
+
+    async def _drive(
+        self, s: SessionNow, profile: ProfileNow, driver: AgentDriver, transcript: tuple, tokens_used: int
+    ) -> None:
+        key = None
+        if profile.key_set:
+            try:
+                key = await self._vault().agent_key(profile.id)
+            except OpeningNotFound:
+                key = None
+            except VaultError:
+                await self._note(s, "turn_failed", "vault_unavailable")
+                return
+        turn = Turn(
+            session_id=s.id,
+            profile=profile,
+            provider_key=key,
+            transcript=transcript,
+            gateway_url=self.settings.gateway_url,
+            session_token=tokens.make(self.settings.gateway_session_key or "", s.id),
+            tokens_used=tokens_used,
+            model_timeout=float(self.settings.agent_model_timeout_seconds),
+        )
+        async for event in driver.run_turn(turn):
+            await self._write(s, event)
+
+    async def _write(self, s: SessionNow, event: TurnEvent) -> None:
+        if isinstance(event, TurnEnded):
+            await self._note(s, event.event, event.reason, end_session=event.end_session)
+            return
+        async with self.sessions() as db:
+            if isinstance(event, AgentSaid):
+                await store.write_said(db, s, event)
+            elif isinstance(event, ToolAnswered):
+                await store.write_answered(db, s, event)
+
+    async def _note(self, s: SessionNow, event: str, reason: str | None = None, *, end_session: bool = False) -> None:
+        async with self.sessions() as db:
+            await store.write_note(db, s, event, reason, end_session=end_session)

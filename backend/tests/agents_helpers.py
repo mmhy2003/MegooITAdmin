@@ -1,6 +1,6 @@
 """Shared helpers of the agents' tests: a profile's body as the Settings page sends it, a profile inserted as the
-owner, with its provider key sealed as the API seals it, and a driver's turn with a session token signed with the
-gateway tests' key."""
+owner, with its provider key sealed as the API seals it, agent sessions and their transcripts written and read as the
+owner, and a driver's turn with a session token signed with the gateway tests' key."""
 
 from collections.abc import Sequence
 from dataclasses import replace
@@ -9,10 +9,10 @@ from uuid import UUID, uuid4
 
 from conftest import owner_session
 from gateway_helpers import TEST_KEY
-from sqlalchemy import func
+from sqlalchemy import func, select
 
 from app.agents.driver import ProfileNow, Turn
-from app.agents.models import AgentProfile
+from app.agents.models import AgentMessage, AgentProfile, AgentSession
 from app.gateway import tokens
 from app.vault.sealing import seal_value
 from app.vault.value import SecretValue
@@ -64,6 +64,58 @@ async def make_profile(
         )
         await session.commit()
     return profile_id
+
+
+async def make_session(
+    user_id: UUID,
+    profile_id: UUID | None,
+    *rows: tuple[str, dict[str, Any]],
+    backend: str = "litellm",
+    title: str = "How are the servers?",
+) -> UUID:
+    """Inserts, as the owner, an agent session of the person on the profile, with its transcript `rows` of (role,
+    content) in order (a user row has the person as its author), and returns its ID."""
+    session_id = uuid4()
+    async with owner_session() as session:
+        session.add(
+            AgentSession(
+                id=session_id,
+                user_id=user_id,
+                agent_profile_id=profile_id,
+                profile_name="probe",
+                backend=backend,
+                model=None if backend == "acp" else "openai/megoo-stub",
+                title=title,
+            )
+        )
+        await session.flush()
+        for role, content in rows:
+            await add_row(session_id, role, content, user_id=user_id, session=session)
+        await session.commit()
+    return session_id
+
+
+async def add_row(
+    session_id: UUID, role: str, content: dict[str, Any], *, user_id: UUID | None = None, session=None
+) -> None:
+    """Adds one row to the transcript as the owner; a user row is written by `user_id`."""
+    row = AgentMessage(
+        session_id=session_id, role=role, content=content, author_id=user_id if role == "user" else None
+    )
+    if session is not None:
+        session.add(row)
+        await session.flush()
+        return
+    async with owner_session() as own:
+        own.add(row)
+        await own.commit()
+
+
+async def transcript_of(session_id: UUID) -> list[AgentMessage]:
+    """The session's transcript, read as the owner, in seq order."""
+    async with owner_session() as session:
+        query = select(AgentMessage).where(AgentMessage.session_id == session_id).order_by(AgentMessage.seq)
+        return list((await session.scalars(query)).all())
 
 
 def profile_now(api_base: str | None, **over: Any) -> ProfileNow:

@@ -57,9 +57,16 @@ class Settings(BaseSettings):
     executor_max_timeout_seconds: int = Field(default=3600, ge=1, le=86400)
     # The most output an execution returns, in KiB; the rest is cut.
     executor_max_output_kb: int = Field(default=1024, ge=1)
-    # The gateway only, and later the worker. The key that signs agent session tokens (app/gateway/tokens.py checks
-    # its length at the gateway's start).
+    # The gateway and the worker. The key that signs agent session tokens (app/gateway/tokens.py checks its length at
+    # their start).
     gateway_session_key: str | None = Field(default=None, repr=False)
+    # The worker: where the gateway answers, how many turns it runs at once, how long one model call may take, how
+    # long an open session may sit idle before it is ended, and the file it touches to say it is alive.
+    gateway_url: str = "http://gateway-core:8200"
+    agent_max_turns: int = Field(default=8, ge=1, le=64)
+    agent_model_timeout_seconds: int = Field(default=120, ge=1, le=3600)
+    agent_session_idle_hours: int = Field(default=24, ge=1)
+    agent_heartbeat_file: str = "/tmp/megooitadmin-agent.heartbeat"
     # The gateway's port on the core and sandbox networks.
     gateway_port: int = Field(default=8200, ge=1, le=65535)
     # The gateway role's URL, for the entrypoint's password step only (DATABASE_GATEWAY_URL). The API never gets it.
