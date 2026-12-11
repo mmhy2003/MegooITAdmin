@@ -1,7 +1,7 @@
-"""The executor's vault door: openings for the backend, the collector, the logs worker and the gateway, each behind its
-own token, the backend's try of a server's command account with the commands key, which never leaves, and a health
-route. A second app of the executor's process, on the vault network. It serves no documentation, every answer carries
-Cache-Control: no-store, and its logs name the caller, the kind and the outcome, never a value."""
+"""The executor's vault door: openings for the backend, the collector, the logs worker, the gateway and the agent
+worker, each behind its own token, the backend's try of a server's command account with the commands key, which never
+leaves, and a health route. A second app of the executor's process, on the vault network. It serves no documentation,
+every answer carries Cache-Control: no-store, and its logs name the caller, the kind and the outcome, never a value."""
 
 import base64
 import logging
@@ -52,6 +52,12 @@ class RecordingKeyAsked(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     session_id: UUID
+
+
+class AgentKeyAsked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    agent_profile_id: UUID
 
 
 class TotpCheckAsked(BaseModel):
@@ -201,6 +207,10 @@ def create_vault_app(
     @app.post("/internal/openings/model-key")
     async def model_key(request: Request, caller: str = Depends(caller_of)) -> KeyOpened:
         return KeyOpened(key=(await _open(request, caller, "model-key")).decode())
+
+    @app.post("/internal/openings/agent-key")
+    async def agent_key(body: AgentKeyAsked, request: Request, caller: str = Depends(caller_of)) -> KeyOpened:
+        return KeyOpened(key=(await _open(request, caller, "agent-key", body.agent_profile_id)).decode())
 
     @app.post("/internal/openings/totp-check")
     async def totp_check(body: TotpCheckAsked, request: Request, caller: str = Depends(caller_of)) -> TotpChecked:

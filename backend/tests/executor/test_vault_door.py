@@ -18,12 +18,13 @@ from alerts_helpers import make_channel
 from auth_helpers import make_group, make_server, make_user
 from conftest import owner_session
 from security.test_secret_leak import assert_no_form
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 from starlette.requests import Request
 from vault_door_helpers import (
+    AGENT_TOKEN,
     BACKEND_TOKEN,
     COLLECTOR_TOKEN,
     GATEWAY_TOKEN,
@@ -33,6 +34,7 @@ from vault_door_helpers import (
     vault_settings,
 )
 
+from app.agents.models import AgentProfile
 from app.desktop.models import DesktopAccount
 from app.executor import openings
 from app.executor.openings import OpeningFailed, Openings
@@ -274,12 +276,14 @@ def test_the_allow_list():
         "email-password",
         "recording-key",
         "model-key",
+        "agent-key",
     }
     assert openings.ALLOWED == {
         "backend": openings.KINDS | {"totp-check", "command-account-check"},
         "collector": {"ssh-key"},
         "logs": {"ssh-key"},
         "gateway": {"model-key"},
+        "agent": {"agent-key"},
     }
 
 
@@ -290,6 +294,7 @@ OPENINGS = {
     "email-password": ("/internal/openings/email-password", None, "password"),
     "recording-key": ("/internal/openings/recording-key", "session_id", "key"),
     "model-key": ("/internal/openings/model-key", None, "key"),
+    "agent-key": ("/internal/openings/agent-key", "agent_profile_id", "key"),
 }
 TOTP_CHECK = "/internal/openings/totp-check"
 
@@ -310,8 +315,9 @@ async def vault_rows(executor, clean_alerts, clean_decision_model) -> dict[str, 
     email = b"smtp-canary-" + os.urandom(8).hex().encode()
     recording_key = os.urandom(32)
     model_key = b"model-canary-" + os.urandom(8).hex().encode()
+    agent_key = b"agent-canary-" + os.urandom(8).hex().encode()
 
-    account_id, session_id = uuid.uuid4(), uuid.uuid4()
+    account_id, session_id, profile_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     channel = await make_channel("webhook_json", {"url": "https://placeholder.example.com"})
     async with owner_session() as session:
         session.add(
@@ -345,6 +351,16 @@ async def vault_rows(executor, clean_alerts, clean_decision_model) -> dict[str, 
             text("UPDATE decision_model SET api_key = :blob"),
             {"blob": await sealing.seal_value(session, "model-key", sealing.DECISION_MODEL_ROW, model_key)},
         )
+        session.add(
+            AgentProfile(
+                id=profile_id,
+                name="vault door",
+                backend="litellm",
+                model="openrouter/anthropic/claude-sonnet-4.5",
+                api_key=await sealing.seal_value(session, "agent-key", profile_id, agent_key),
+                key_changed_at=func.now(),
+            )
+        )
         await session.commit()
     return {
         "desktop-password": (account_id, desktop),
@@ -352,6 +368,7 @@ async def vault_rows(executor, clean_alerts, clean_decision_model) -> dict[str, 
         "email-password": (None, email),
         "recording-key": (session_id, recording_key),
         "model-key": (None, model_key),
+        "agent-key": (profile_id, agent_key),
     }
 
 
@@ -384,6 +401,8 @@ async def _assert_refused(door, vault_rows, clock, caller: str, token: str, kind
         secret = pyotp.random_base32()
         await _set_totp(user.id, "totp_secret", secret)
         path, body, value = TOTP_CHECK, _totp_body(user.id, pyotp.TOTP(secret).at(clock.now)), secret.encode()
+    elif kind == "command-account-check":
+        path, body, value = COMMAND_ACCOUNT_CHECK, {"server_id": str(uuid.uuid4())}, None
     else:
         target_id, value = vault_rows[kind]
         path, body = OPENINGS[kind][0], _body(kind, target_id)
@@ -421,10 +440,39 @@ async def test_the_gateway_opens_the_model_key(door, vault_rows):
 
 @pytest.mark.parametrize(
     "kind",
-    ["ssh-key", "email-password", "channel-secret", "desktop-password", "recording-key", "totp-check"],
+    ["ssh-key", "email-password", "channel-secret", "desktop-password", "recording-key", "agent-key", "totp-check"],
 )
 async def test_the_gateway_is_refused_every_other_kind(door, vault_rows, clock, kind):
     await _assert_refused(door, vault_rows, clock, "gateway", GATEWAY_TOKEN, kind)
+
+
+async def test_the_agent_opens_its_profiles_key(door, vault_rows):
+    path, _, answer_field = OPENINGS["agent-key"]
+    profile_id, value = vault_rows["agent-key"]
+
+    response = await door.post(path, json=_body("agent-key", profile_id), headers=bearer(AGENT_TOKEN))
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {answer_field: value.decode()}
+    assert [tuple(row) for row in await opening_rows()] == [("agent-key", profile_id, "agent")]
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "ssh-key",
+        "model-key",
+        "email-password",
+        "channel-secret",
+        "desktop-password",
+        "recording-key",
+        "totp-check",
+        "command-account-check",
+    ],
+)
+async def test_the_agent_is_refused_every_other_kind(door, vault_rows, clock, kind):
+    await _assert_refused(door, vault_rows, clock, "agent", AGENT_TOKEN, kind)
 
 
 async def _set_totp(user_id: uuid.UUID, column: str, secret: str) -> None:
@@ -580,6 +628,8 @@ async def test_only_the_backend_may_ask_the_command_account_check(door, fake_ser
         (TOTP_CHECK, _totp_body(uuid.uuid4(), "1" * 17)),
         (COMMAND_ACCOUNT_CHECK, {"server_id": "not-a-uuid"}),
         (COMMAND_ACCOUNT_CHECK, {"server_id": str(uuid.uuid4()), "extra": 1}),
+        (OPENINGS["agent-key"][0], {"agent_profile_id": "not-a-uuid"}),
+        (OPENINGS["agent-key"][0], {"agent_profile_id": str(uuid.uuid4()), "extra": 1}),
     ],
     ids=[
         "extra-field",
@@ -591,6 +641,8 @@ async def test_only_the_backend_may_ask_the_command_account_check(door, fake_ser
         "long-code",
         "account-check-bad-uuid",
         "account-check-extra",
+        "agent-key-bad-uuid",
+        "agent-key-extra",
     ],
 )
 async def test_a_body_that_does_not_fit_gives_422(door, executor, path, body):
@@ -609,8 +661,19 @@ async def test_a_body_that_does_not_fit_gives_422(door, executor, path, body):
         ("email-password", "UPDATE notification_email SET password = NULL"),
         ("recording-key", "UPDATE remote_sessions SET recording_key = NULL"),
         ("model-key", "UPDATE decision_model SET api_key = NULL"),
+        ("agent-key", None),
+        ("agent-key", "UPDATE agent_profiles SET api_key = NULL, key_changed_at = NULL"),
     ],
-    ids=["no-account", "no-channel", "no-session", "null-email-password", "null-recording-key", "null-model-key"],
+    ids=[
+        "no-account",
+        "no-channel",
+        "no-session",
+        "null-email-password",
+        "null-recording-key",
+        "null-model-key",
+        "no-profile",
+        "null-agent-key",
+    ],
 )
 async def test_not_found_for_a_missing_row_or_null_value(door, vault_rows, kind, clear):
     target_id = vault_rows[kind][0]

@@ -59,7 +59,7 @@ def test_the_gateway_app_has_exactly_its_two_routes():
     assert routes == {"POST /mcp", "GET /health"}
 
 
-def test_the_vault_door_has_exactly_its_nine_routes():
+def test_the_vault_door_has_exactly_its_ten_routes():
     # The vault door writes its own events and openings in its own transactions: this pins its routes.
     app = create_vault_app(vault_settings(), private_half=generate_master_key())
     routes = {f"{method} {route.path}" for route in api_routes(app) for method in route.methods}
@@ -71,6 +71,7 @@ def test_the_vault_door_has_exactly_its_nine_routes():
         "POST /internal/openings/recording-key",
         "POST /internal/openings/totp-check",
         "POST /internal/openings/model-key",
+        "POST /internal/openings/agent-key",
         "POST /internal/command-account-check",
         "GET /internal/health",
     }

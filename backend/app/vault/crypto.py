@@ -40,6 +40,7 @@ PURPOSES = frozenset(
         "recording-key",
         "totp-secret",
         "model-key",
+        "agent-key",
     }
 )
 _BLOB_INFO = b"megooitadmin vault "

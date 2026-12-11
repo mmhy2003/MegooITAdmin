@@ -1,4 +1,4 @@
-"""The vault door's tokens: one per caller, each at least 32 characters and all four different. A bad one stops the
+"""The vault door's tokens: one per caller, each at least 32 characters and all five different. A bad one stops the
 executor's start with a message that names the variable, never a value."""
 
 import pytest
@@ -16,8 +16,8 @@ def _settings(**tokens: str | None) -> Settings:
     return Settings(database_url=URL, **values)
 
 
-def test_four_good_tokens_pass():
-    assert CALLERS == ("backend", "collector", "logs", "gateway")
+def test_five_good_tokens_pass():
+    assert CALLERS == ("backend", "collector", "logs", "gateway", "agent")
     check_vault_tokens(_settings())
 
 
@@ -29,7 +29,7 @@ def test_a_missing_token_stops_the_start(caller, token):
         check_vault_tokens(_settings(**{caller: token}))
 
 
-@pytest.mark.parametrize("caller", ["collector", "gateway"])
+@pytest.mark.parametrize("caller", ["collector", "gateway", "agent"])
 def test_a_short_token_stops_the_start(caller):
     short = "s" * 31
     name = f"VAULT_TOKEN_{caller.upper()}"
@@ -38,7 +38,9 @@ def test_a_short_token_stops_the_start(caller):
     assert short not in str(caught.value)
 
 
-@pytest.mark.parametrize(("first", "second"), [("backend", "logs"), ("backend", "gateway"), ("logs", "gateway")])
+@pytest.mark.parametrize(
+    ("first", "second"), [("backend", "logs"), ("backend", "gateway"), ("logs", "gateway"), ("gateway", "agent")]
+)
 def test_two_equal_tokens_stop_the_start(first, second):
     same = "same-" + "x" * 32
     with pytest.raises(RuntimeError) as caught:

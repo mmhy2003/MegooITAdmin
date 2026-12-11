@@ -143,6 +143,7 @@ VAULT_TOKENS = (
     "VAULT_TOKEN_COLLECTOR",
     "VAULT_TOKEN_LOGS",
     "VAULT_TOKEN_GATEWAY",
+    "VAULT_TOKEN_AGENT",
     "VAULT_TOKEN",
 )
 
@@ -168,6 +169,7 @@ def test_the_vault_settings_have_their_defaults(monkeypatch):
     assert settings.vault_token_collector is None
     assert settings.vault_token_logs is None
     assert settings.vault_token_gateway is None
+    assert settings.vault_token_agent is None
     assert settings.vault_token is None
 
 
