@@ -2,6 +2,8 @@
 
 import { FlaskConical, Pencil, Plus, Trash2, TriangleAlertIcon } from "lucide-react";
 import { Fragment, useCallback, useEffect, useState } from "react";
+import { AgentProfileDialog } from "@/components/settings/agent-profile-dialog";
+import { DeleteAgentProfileDialog } from "@/components/settings/delete-agent-profile-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -35,8 +37,8 @@ export function AgentProfilesPage() {
   const [profiles, setProfiles] = useState<AgentProfile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   // The profile being edited (null for a new one) and the one being deleted: their dialogs read them.
-  const [, setEditing] = useState<AgentProfile | null | undefined>(undefined);
-  const [, setDeleting] = useState<AgentProfile | null>(null);
+  const [editing, setEditing] = useState<AgentProfile | null | undefined>(undefined);
+  const [deleting, setDeleting] = useState<AgentProfile | null>(null);
   const [tests, setTests] = useState<Record<string, TestLine>>({});
 
   const reload = useCallback(
@@ -54,6 +56,16 @@ export function AgentProfilesPage() {
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  function saved() {
+    setEditing(undefined);
+    void reload();
+  }
+
+  function deleted() {
+    setDeleting(null);
+    void reload();
+  }
 
   async function sendTest(profile: AgentProfile) {
     setTests((t) => ({ ...t, [profile.id]: "testing" }));
@@ -174,6 +186,18 @@ export function AgentProfilesPage() {
           )}
         </CardContent>
       </Card>
+      <AgentProfileDialog
+        profile={editing ?? null}
+        open={editing !== undefined}
+        onOpenChange={(open) => !open && setEditing(undefined)}
+        onSaved={saved}
+      />
+      <DeleteAgentProfileDialog
+        profile={deleting}
+        open={deleting !== null}
+        onOpenChange={(open) => !open && setDeleting(null)}
+        onDeleted={deleted}
+      />
     </div>
   );
 }

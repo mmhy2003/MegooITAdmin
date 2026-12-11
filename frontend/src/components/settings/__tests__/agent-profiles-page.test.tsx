@@ -159,6 +159,64 @@ describe("AgentProfilesPage", () => {
     );
   });
 
+  it("opens an empty profile dialog from New profile, and reloads after the save", async () => {
+    mockApi([TRIAGE]);
+    render(<AgentProfilesPage />);
+    const user = userEvent.setup();
+
+    await user.click((await card()).getByRole("button", { name: "New profile" }));
+
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByRole("heading", { name: "New agent profile" })).toBeInTheDocument();
+    expect(dialog.getByRole("textbox", { name: "Name" })).toHaveValue("");
+
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (path === "/agent-profiles" && init?.method === "POST") return LOCAL;
+      if (path === "/agent-profiles" && !init) return [TRIAGE, LOCAL];
+      throw new Error(`unexpected ${path}`);
+    });
+    await user.type(dialog.getByRole("textbox", { name: "Name" }), "Local");
+    await user.type(dialog.getByRole("textbox", { name: "Model" }), "openai/qwen");
+    await user.click(dialog.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Local")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("opens the profile's dialog from Edit", async () => {
+    mockApi([TRIAGE]);
+    render(<AgentProfilesPage />);
+    const user = userEvent.setup();
+
+    await user.click((await rowOf("Triage")).getByRole("button", { name: "Edit Triage" }));
+
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByRole("heading", { name: "Edit Triage" })).toBeInTheDocument();
+    expect(dialog.getByRole("textbox", { name: "Name" })).toHaveValue("Triage");
+  });
+
+  it("opens the delete dialog from Delete, and reloads after the delete", async () => {
+    mockApi([TRIAGE, LOCAL]);
+    render(<AgentProfilesPage />);
+    const user = userEvent.setup();
+
+    await user.click((await rowOf("Local")).getByRole("button", { name: "Delete Local" }));
+
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByRole("heading", { name: "Delete Local?" })).toBeInTheDocument();
+
+    vi.mocked(apiFetch).mockImplementation(async (path: string, init?: { method?: string }) => {
+      if (path === "/agent-profiles/p2" && init?.method === "DELETE") return undefined;
+      if (path === "/agent-profiles" && !init) return [TRIAGE];
+      throw new Error(`unexpected ${path}`);
+    });
+    await user.click(dialog.getByRole("button", { name: "Delete profile" }));
+
+    expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/agent-profiles/p2", { method: "DELETE" });
+    await vi.waitFor(() => expect(screen.queryByText("Local")).not.toBeInTheDocument());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("shows the error when the list cannot be read", async () => {
     vi.mocked(apiFetch).mockRejectedValue(new ApiError(403, "forbidden"));
     render(<AgentProfilesPage />);
