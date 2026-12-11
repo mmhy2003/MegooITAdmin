@@ -9,10 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.permissions import Access
 from app.audit import RiskClass
 from app.gateway.dispatch import ToolRefused, ToolResult, ToolSpec
-from app.gateway.identity import Identity
+from app.gateway.identity import Identity, blocked_in, open_groups
 from app.inventory.models import Server, ServerGroup, ServerStatus, ServerTag
 from app.inventory.servers import host_key_state, tags_of
 from app.metrics.overview import iso
@@ -50,17 +49,28 @@ def _time(value: datetime | None) -> str | None:
     return None if value is None else iso(value)
 
 
-async def resolve_server(db: AsyncSession, access: Access, ref: str) -> Server:
-    """The server named by `ref`, an ID or a name in any case. One the person does not see is refused as blocked, with
-    the same reason as one that does not exist."""
+async def resolve_server(db: AsyncSession, identity: Identity, ref: str) -> Server:
+    """The server named by `ref`, an ID or a name in any case. One the person does not see, or of a group closed to
+    the session's profile, is refused as blocked, with the same reason as one that does not exist."""
     server_id = _uuid(ref)
     condition = Server.id == server_id if server_id is not None else func.lower(Server.name) == ref.lower()
     server = await db.scalar(select(Server).where(condition))
     if server is None:
         raise ToolRefused(SERVER_NOT_FOUND)
-    if not access.sees(server.server_group_id):
-        raise ToolRefused(SERVER_NOT_FOUND, blocked=True, server=server)
+    blocked = blocked_in(identity, server.server_group_id)
+    if blocked is not None:
+        raise ToolRefused(SERVER_NOT_FOUND, blocked=True, server=server, detail=blocked)
     return server
+
+
+def in_open_groups(query, identity: Identity):
+    """The query of servers, narrowed to the groups the session may work in."""
+    groups = open_groups(identity)
+    if groups is not None:
+        return query.where(Server.server_group_id.in_(groups))
+    if identity.closed_groups:
+        return query.where(Server.server_group_id.not_in(identity.closed_groups))
+    return query
 
 
 def server_view(server: Server, group_name: str, tags: list[str], status: ServerStatus | None) -> dict[str, Any]:
@@ -88,10 +98,7 @@ def _servers_query():
 
 
 async def list_servers(db: AsyncSession, identity: Identity, args: ListServersArgs, now: datetime) -> ToolResult:
-    query = _servers_query()
-    visible = identity.access.visible_group_ids()
-    if visible is not None:
-        query = query.where(Server.server_group_id.in_(visible))
+    query = in_open_groups(_servers_query(), identity)
     if args.group is not None:
         group_id = _uuid(args.group)
         by_name = func.lower(ServerGroup.name) == args.group.lower()
@@ -113,7 +120,7 @@ async def list_servers(db: AsyncSession, identity: Identity, args: ListServersAr
 
 
 async def get_server(db: AsyncSession, identity: Identity, args: GetServerArgs, now: datetime) -> ToolResult:
-    server = await resolve_server(db, identity.access, args.server)
+    server = await resolve_server(db, identity, args.server)
     _, group, status = (await db.execute(_servers_query().where(Server.id == server.id))).one()
     tags = await tags_of(db, [server.id])
     overview = (await read_overview(db, [server.id], now=now))[server.id].overview

@@ -106,7 +106,7 @@ async def query_metrics(db: AsyncSession, identity: Identity, args: QueryMetrics
         start, end = args.start, args.end
     if end > now:
         raise ToolRefused(INVALID_ARGUMENTS)
-    server = await resolve_server(db, identity.access, args.server)
+    server = await resolve_server(db, identity, args.server)
     source, step, origin = choose_window(start, end, now, args.max_points)
     lines = await read_window(
         db, server.id, sorted(set(args.metrics)), start, end, source, step, origin=origin, instance=args.instance

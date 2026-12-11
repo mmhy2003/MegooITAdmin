@@ -208,6 +208,32 @@ async def test_a_hidden_server_answers_as_a_missing_one(world, name, arguments):
     ]
 
 
+@pytest.mark.parametrize(
+    ("name", "arguments"),
+    [
+        ("get_server", {}),
+        ("query_metrics", {"metrics": ["cpu.used_percent"], "last": "1h"}),
+        ("list_secrets", {}),
+    ],
+)
+async def test_a_server_hidden_by_the_group_rule_answers_as_a_missing_one(world, name, arguments):
+    url, inventory = world
+    staging = inventory.staging.server_group_id
+    await as_role("UPDATE server_groups SET agent_profile_rule = 'listed' WHERE id = :id", {"id": staging})
+
+    async with mcp_client(url, inventory.operator_token) as session:
+        hidden = await call(session, name, {"server": "web-1", **arguments})
+        missing = await call(session, name, {"server": "no-such-server", **arguments})
+
+    assert hidden == missing == (True, {"error": "server_not_found"})
+    async with owner_session() as session:
+        rows = (await session.scalars(select(ToolCall).where(ToolCall.tool == name))).all()
+    assert sorted((row.arguments["server"], row.state, row.detail) for row in rows) == [
+        ("no-such-server", "failed", "server_not_found"),
+        ("web-1", "blocked", "profile_not_allowed"),
+    ]
+
+
 async def test_a_person_disabled_between_two_calls_is_refused_the_second(world):
     url, inventory = world
 
