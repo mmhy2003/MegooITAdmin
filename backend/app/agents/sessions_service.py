@@ -1,0 +1,207 @@
+"""Agent sessions between the routes and the tables: a person starts one, writes to it and stops its turn; its person,
+the Owner and an Auditor read it. Each write is committed before the session's ID is pushed to the worker, so the worker
+never pops a turn it cannot see. No event holds a message's text."""
+
+from typing import Any
+from uuid import UUID, uuid4
+
+from fastapi import HTTPException, Request
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.access.deps import FORBIDDEN, NOT_FOUND, deny
+from app.access.permissions import Access
+from app.agents import actions, queue
+from app.agents.models import AgentMessage, AgentProfile, AgentSession
+from app.agents.schemas import AgentSessionOut, MessageIn, PickableProfile, StartIn, TranscriptRowOut
+from app.agents.transcript import totals, turn_state
+from app.audit import Target, record
+from app.auth.models import User
+from app.auth.service import actor_of, auth_event
+
+TITLE_LENGTH = 80
+# The first key of the transaction lock that serializes a session's sends and stops; the worker's turn lock is 4801.
+WRITE_LOCK = 4802
+
+
+def may_start(access: Access) -> bool:
+    """The Owner, and a person with a grant on at least one server group."""
+    return access.is_owner or bool(access.groups)
+
+
+async def _check_may_start(request: Request, user: User, access: Access) -> None:
+    if not may_start(access):
+        await deny(request, user, required="agent_sessions", status=403, detail=FORBIDDEN)
+
+
+def _title(message: str) -> str:
+    return " ".join(message.split())[:TITLE_LENGTH]
+
+
+def _target(session: AgentSession) -> Target:
+    return Target(type="agent_session", id=str(session.id), name=session.title)
+
+
+async def _rows(db: AsyncSession, session_id: UUID) -> list[AgentMessage]:
+    query = select(AgentMessage).where(AgentMessage.session_id == session_id).order_by(AgentMessage.seq)
+    return list((await db.scalars(query)).all())
+
+
+def _state(rows: list[AgentMessage]):
+    return turn_state([(row.seq, row.role, row.content) for row in rows])
+
+
+def _content(row: AgentMessage) -> Any:
+    if row.role == "tool" and isinstance(row.content, dict):
+        return {key: value for key, value in row.content.items() if key != "nonce"}
+    return row.content
+
+
+def _out(session: AgentSession, rows: list[AgentMessage], after: int = 0) -> AgentSessionOut:
+    input_tokens, output_tokens, cost = totals(rows)
+    return AgentSessionOut(
+        id=session.id,
+        user_id=session.user_id,
+        agent_profile_id=session.agent_profile_id,
+        profile_name=session.profile_name,
+        backend=session.backend,
+        model=session.model,
+        title=session.title,
+        started_at=session.started_at,
+        ended_at=session.ended_at,
+        turn_in_progress=_state(rows).owed,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cost_microusd=cost,
+        messages=[
+            TranscriptRowOut(
+                seq=row.seq,
+                role=row.role,
+                content=_content(row),
+                author_id=row.author_id,
+                tool_call_id=row.tool_call_id,
+                input_tokens=row.input_tokens,
+                output_tokens=row.output_tokens,
+                cost_microusd=row.cost_microusd,
+                created_at=row.created_at,
+            )
+            for row in rows
+            if row.seq > after
+        ],
+    )
+
+
+async def _locked_session(db: AsyncSession, session_id: UUID) -> AgentSession | None:
+    """Takes the session's write lock until the commit, so two sends or stops of it are serialized, then reads it."""
+    lock = text("SELECT pg_advisory_xact_lock(:key, hashtext(:id))")
+    await db.execute(lock, {"key": WRITE_LOCK, "id": str(session_id)})
+    return await db.get(AgentSession, session_id)
+
+
+async def _added(db: AsyncSession, row: AgentMessage) -> AgentMessage:
+    db.add(row)
+    await db.flush()
+    await db.refresh(row)
+    return row
+
+
+async def pickable_profiles(db: AsyncSession, request: Request, user: User, access: Access) -> list[PickableProfile]:
+    await _check_may_start(request, user, access)
+    query = select(AgentProfile).order_by(func.lower(AgentProfile.name), AgentProfile.id)
+    return [PickableProfile(id=p.id, name=p.name, model=p.model) for p in await db.scalars(query)]
+
+
+async def start(db: AsyncSession, request: Request, user: User, access: Access, body: StartIn) -> AgentSessionOut:
+    await _check_may_start(request, user, access)
+    profile = await db.get(AgentProfile, body.agent_profile_id)
+    if profile is None:
+        raise HTTPException(404, NOT_FOUND)
+    session = AgentSession(
+        id=uuid4(),
+        user_id=user.id,
+        agent_profile_id=profile.id,
+        profile_name=profile.name,
+        backend=profile.backend,
+        model=profile.model,
+        title=_title(body.message),
+    )
+    db.add(session)
+    await db.flush()
+    asked = AgentMessage(session_id=session.id, role="user", content={"text": body.message}, author_id=user.id)
+    await _added(db, asked)
+    await db.refresh(session)
+    out = _out(session, await _rows(db, session.id))
+    # record() last: it holds the audit chain lock until the commit.
+    await record(
+        db,
+        auth_event(
+            request,
+            actions.AGENT_SESSION_STARTED,
+            actor_of(user),
+            mfa=True,
+            target=_target(session),
+            detail={"agent_profile_id": str(profile.id), "profile": profile.name, "model": profile.model},
+        ),
+    )
+    await db.commit()
+    await queue.push(session.id)
+    return out
+
+
+async def read(db: AsyncSession, access: Access, session_id: UUID, after: int) -> AgentSessionOut:
+    """Its person, the Owner or an Auditor; anyone else is answered as for a session that does not exist."""
+    session = await db.get(AgentSession, session_id)
+    if session is None or (session.user_id != access.user_id and access.platform_role is None):
+        raise HTTPException(404, NOT_FOUND)
+    return _out(session, await _rows(db, session.id), after)
+
+
+async def send(db: AsyncSession, request: Request, user: User, session_id: UUID, body: MessageIn) -> AgentSessionOut:
+    """Its person only. 409 session_ended, or turn_in_progress while the last message is still owed its turn."""
+    session = await _locked_session(db, session_id)
+    if session is None or session.user_id != user.id:
+        raise HTTPException(404, NOT_FOUND)
+    if session.ended_at is not None:
+        raise HTTPException(409, "session_ended")
+    if _state(await _rows(db, session.id)).owed:
+        raise HTTPException(409, "turn_in_progress")
+    row = await _added(
+        db, AgentMessage(session_id=session.id, role="user", content={"text": body.message}, author_id=user.id)
+    )
+    out = _out(session, await _rows(db, session.id))
+    await record(
+        db,
+        auth_event(
+            request,
+            actions.AGENT_SESSION_MESSAGE_SENT,
+            actor_of(user),
+            mfa=True,
+            target=_target(session),
+            detail={"seq": row.seq},
+        ),
+    )
+    await db.commit()
+    await queue.push(session.id)
+    return out
+
+
+async def stop(db: AsyncSession, request: Request, user: User, access: Access, session_id: UUID) -> AgentSessionOut:
+    """Its person or the Owner asks the worker to stop the owed turn. 409 no_turn, or stop_requested when one already
+    follows the person's last message."""
+    session = await _locked_session(db, session_id)
+    if session is None or (session.user_id != user.id and not access.is_owner):
+        raise HTTPException(404, NOT_FOUND)
+    state = _state(await _rows(db, session.id))
+    if not state.owed:
+        raise HTTPException(409, "no_turn")
+    if state.stop_requested:
+        raise HTTPException(409, "stop_requested")
+    note = {"event": "stop_requested", "by": str(user.id)}
+    await _added(db, AgentMessage(session_id=session.id, role="system", content=note))
+    out = _out(session, await _rows(db, session.id))
+    await record(
+        db, auth_event(request, actions.AGENT_SESSION_STOP_REQUESTED, actor_of(user), mfa=True, target=_target(session))
+    )
+    await db.commit()
+    await queue.push(session.id)
+    return out

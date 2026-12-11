@@ -8,6 +8,7 @@ from fastapi import APIRouter, FastAPI
 
 from app.agents.group_rule import router as group_rule_router
 from app.agents.router import router as agent_profiles_router
+from app.agents.sessions_router import router as agent_sessions_router
 from app.alerts.router import alerts_router, server_alerts_router
 from app.alerts.router import rules_router as alert_rules_router
 from app.approvals.allowlist_router import router as command_allowlist_router
@@ -143,6 +144,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(decision_model_router)
     api.include_router(agent_profiles_router)
     api.include_router(group_rule_router)
+    api.include_router(agent_sessions_router)
     api.include_router(approvals_router)
     api.include_router(command_allowlist_router)
     api.include_router(remote_router)

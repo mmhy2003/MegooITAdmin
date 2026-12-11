@@ -1,0 +1,294 @@
+"""/api/agent-sessions: a person starts an agent session, writes to it, reads it and stops a turn; the Owner and an
+Auditor read it too. Each write wakes the worker through the Valkey list."""
+
+import json
+from contextlib import asynccontextmanager
+from uuid import UUID, uuid4
+
+import pytest
+from agents_helpers import make_profile
+from auth_helpers import add_grant, events, make_group, signed_in
+from conftest import owner_session
+from sqlalchemy import select
+
+from app.agents import queue
+from app.agents.models import AgentMessage, AgentSession
+from app.core.config import get_settings
+from app.core.valkey import valkey_client
+
+SESSIONS = "/api/agent-sessions"
+
+
+@pytest.fixture(autouse=True)
+async def turns():
+    """The Valkey list of owed turns, emptied before and after each test; `ids()` reads it, oldest push first."""
+    client = valkey_client()
+    await client.delete(queue.QUEUE)
+
+    async def ids() -> list[str]:
+        return [item.decode() for item in reversed(await client.lrange(queue.QUEUE, 0, -1))]
+
+    yield ids
+    await client.delete(queue.QUEUE)
+    await client.aclose()
+
+
+@asynccontextmanager
+async def operator_of_a_group(api, clock, email: str):
+    """signed_in for a person with an Operator grant on a new group of their own."""
+    async with signed_in(api, clock, email) as (user, client):
+        group = await make_group(f"group of {email}")
+        await add_grant(user.id, group.id, role="operator")
+        yield user, client
+
+
+async def rows_of(session_id) -> list[AgentMessage]:
+    async with owner_session() as session:
+        query = select(AgentMessage).where(AgentMessage.session_id == UUID(str(session_id))).order_by(AgentMessage.seq)
+        return list((await session.scalars(query)).all())
+
+
+async def add_row(session_id, role: str, content, **usage) -> None:
+    """Inserts a transcript row as the owner, as the worker would write it."""
+    async with owner_session() as session:
+        session.add(AgentMessage(session_id=UUID(str(session_id)), role=role, content=content, **usage))
+        await session.commit()
+
+
+async def end_session(session_id) -> None:
+    async with owner_session() as session:
+        found = await session.get(AgentSession, UUID(str(session_id)))
+        found.ended_at = found.started_at
+        await session.commit()
+
+
+def start_body(profile_id, message: str = "Check the disk of web-1") -> dict:
+    return {"agent_profile_id": str(profile_id), "message": message}
+
+
+REPLY = {"text": "The disk is fine.", "tool_calls": []}
+ASKED = {"text": None, "tool_calls": [{"id": "call_1", "name": "list_servers", "arguments": {}}]}
+ANSWERED = {"call_id": "call_1", "tool": "list_servers", "is_error": False, "answer": [], "nonce": "0123456789abcdef"}
+
+
+# Who may start
+
+
+async def test_the_owner_and_an_operator_of_a_group_may_start(api, clock, turns):
+    beta = await make_profile("beta", model="openai/gpt-4o-mini")
+    alpha = await make_profile("Alpha")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, owner):
+        owner_profiles = await owner.get(f"{SESSIONS}/profiles")
+        owner_start = await owner.post(SESSIONS, json=start_body(alpha))
+    async with operator_of_a_group(api, clock, "op@example.com") as (_, operator):
+        operator_profiles = await operator.get(f"{SESSIONS}/profiles")
+        operator_start = await operator.post(SESSIONS, json=start_body(beta))
+
+    expected = [
+        {"id": str(alpha), "name": "Alpha", "model": "openai/megoo-stub"},
+        {"id": str(beta), "name": "beta", "model": "openai/gpt-4o-mini"},
+    ]
+    assert (owner_profiles.status_code, owner_profiles.json()) == (200, expected)
+    assert (operator_profiles.status_code, operator_profiles.json()) == (200, expected)
+    assert owner_start.status_code == 200, owner_start.text
+    assert operator_start.status_code == 200, operator_start.text
+
+
+@pytest.mark.parametrize("platform_role", ["auditor", None])
+async def test_a_person_without_a_grant_may_not_start(api, clock, platform_role):
+    profile = await make_profile()
+    async with signed_in(api, clock, "nobody@example.com", platform_role) as (_, client):
+        profiles = await client.get(f"{SESSIONS}/profiles")
+        started = await client.post(SESSIONS, json=start_body(profile))
+
+    assert (profiles.status_code, profiles.json()) == (403, {"detail": "forbidden"})
+    assert (started.status_code, started.json()) == (403, {"detail": "forbidden"})
+    async with owner_session() as session:
+        assert (await session.scalars(select(AgentSession))).all() == []
+
+
+async def test_a_missing_profile_is_not_found(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(uuid4()))
+    assert (started.status_code, started.json()) == (404, {"detail": "not_found"})
+
+
+# Start
+
+
+async def test_start_writes_the_session_the_message_and_the_event_and_wakes_the_worker(api, clock, turns):
+    profile = await make_profile("probe", model="openai/megoo-stub")
+    message = "  Check   the disk\nof " + "web-1 " * 30
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        started = await client.post(SESSIONS, json=start_body(profile, message))
+
+    assert started.status_code == 200, started.text
+    body = started.json()
+    title = " ".join(message.split())[:80]
+    assert len(title) == 80
+    assert body["user_id"] == str(owner.id)
+    assert (body["agent_profile_id"], body["profile_name"], body["backend"], body["model"]) == (
+        str(profile),
+        "probe",
+        "litellm",
+        "openai/megoo-stub",
+    )
+    assert (body["title"], body["ended_at"], body["turn_in_progress"]) == (title, None, True)
+    assert (body["input_tokens"], body["output_tokens"], body["cost_microusd"]) == (0, 0, None)
+    (row,) = body["messages"]
+    assert (row["role"], row["content"], row["author_id"]) == ("user", {"text": message.strip()}, str(owner.id))
+
+    (stored,) = await rows_of(body["id"])
+    assert (stored.role, stored.author_id) == ("user", owner.id)
+    (event,) = await events("agent_session.started")
+    assert (event.actor_id, event.target_type, event.target_id, event.target_name) == (
+        str(owner.id),
+        "agent_session",
+        body["id"],
+        title,
+    )
+    assert event.result_detail == {"agent_profile_id": str(profile), "profile": "probe", "model": "openai/megoo-stub"}
+    assert "disk" not in json.dumps(event.result_detail) and "disk" not in json.dumps(event.change)
+    assert await turns() == [body["id"]]
+
+
+async def test_start_answers_when_valkey_is_down(api, clock, monkeypatch, turns):
+    profile = await make_profile()
+    down = get_settings().model_copy(update={"valkey_url": "valkey://127.0.0.1:1/0"})
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        monkeypatch.setattr("app.core.valkey.get_settings", lambda: down)
+        started = await client.post(SESSIONS, json=start_body(profile))
+
+    assert started.status_code == 200, started.text
+    assert len(await rows_of(started.json()["id"])) == 1
+
+
+# Send
+
+
+async def test_a_message_waits_for_the_turn_and_an_ended_session_takes_none(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        early = await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": "And the memory?"})
+        await add_row(session_id, "assistant", REPLY, input_tokens=11, output_tokens=7)
+        sent = await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": "  And the memory?  "})
+        await add_row(session_id, "assistant", REPLY, input_tokens=11, output_tokens=7)
+        await end_session(session_id)
+        late = await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": "Still there?"})
+
+    assert (early.status_code, early.json()) == (409, {"detail": "turn_in_progress"})
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["turn_in_progress"] is True
+    assert (late.status_code, late.json()) == (409, {"detail": "session_ended"})
+    rows = await rows_of(session_id)
+    assert [(r.role, r.content.get("text"), r.author_id) for r in rows if r.role == "user"] == [
+        ("user", "Check the disk of web-1", owner.id),
+        ("user", "And the memory?", owner.id),
+    ]
+    (event,) = await events("agent_session.message_sent")
+    assert (event.target_type, event.target_id) == ("agent_session", session_id)
+    assert event.result_detail == {"seq": rows[2].seq}
+    assert await turns() == [session_id, session_id]
+
+
+async def test_only_its_person_writes_to_a_session(api, clock):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, owner):
+        session_id = (await owner.post(SESSIONS, json=start_body(profile))).json()["id"]
+    await add_row(session_id, "assistant", REPLY)
+    async with operator_of_a_group(api, clock, "op@example.com") as (_, operator):
+        sent = await operator.post(f"{SESSIONS}/{session_id}/messages", json={"message": "Hello"})
+        unknown = await operator.post(f"{SESSIONS}/{uuid4()}/messages", json={"message": "Hello"})
+
+    assert (sent.status_code, sent.json()) == (404, {"detail": "not_found"})
+    assert (unknown.status_code, unknown.json()) == (404, {"detail": "not_found"})
+
+
+# Read
+
+
+async def test_its_person_the_owner_and_an_auditor_read_a_session_and_no_one_else(api, clock):
+    profile = await make_profile()
+    async with operator_of_a_group(api, clock, "op@example.com") as (_, operator):
+        session_id = (await operator.post(SESSIONS, json=start_body(profile))).json()["id"]
+        mine = await operator.get(f"{SESSIONS}/{session_id}")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, owner):
+        by_owner = await owner.get(f"{SESSIONS}/{session_id}")
+    async with signed_in(api, clock, "auditor@example.com", "auditor") as (_, auditor):
+        by_auditor = await auditor.get(f"{SESSIONS}/{session_id}")
+    async with operator_of_a_group(api, clock, "other@example.com") as (_, other):
+        by_other = await other.get(f"{SESSIONS}/{session_id}")
+        unknown = await other.get(f"{SESSIONS}/{uuid4()}")
+
+    assert mine.status_code == by_owner.status_code == by_auditor.status_code == 200
+    assert mine.json() == by_owner.json() == by_auditor.json()
+    assert (by_other.status_code, by_other.json()) == (404, {"detail": "not_found"})
+    assert (unknown.status_code, unknown.json()) == (404, {"detail": "not_found"})
+
+
+async def test_a_read_filters_by_after_and_counts_every_row(api, clock):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        await add_row(session_id, "assistant", ASKED, input_tokens=100, output_tokens=20, cost_microusd=300)
+        await add_row(session_id, "tool", ANSWERED)
+        working = await client.get(f"{SESSIONS}/{session_id}")
+        await add_row(session_id, "assistant", REPLY, input_tokens=150, output_tokens=30)
+        replied = await client.get(f"{SESSIONS}/{session_id}")
+        seqs = [row["seq"] for row in replied.json()["messages"]]
+        after = await client.get(f"{SESSIONS}/{session_id}", params={"after": seqs[1]})
+
+    assert working.json()["turn_in_progress"] is True
+    assert [row["role"] for row in replied.json()["messages"]] == ["user", "assistant", "tool", "assistant"]
+    assert replied.json()["turn_in_progress"] is False
+    assert [row["seq"] for row in after.json()["messages"]] == seqs[2:]
+    assert (after.json()["input_tokens"], after.json()["output_tokens"], after.json()["cost_microusd"]) == (
+        250,
+        50,
+        300,
+    )
+    tool_row = after.json()["messages"][0]
+    assert tool_row["content"] == {k: v for k, v in ANSWERED.items() if k != "nonce"}
+    assert (tool_row["input_tokens"], tool_row["author_id"]) == (None, None)
+    for answer in (working, replied, after):
+        assert "nonce" not in answer.text and ANSWERED["nonce"] not in answer.text
+
+
+# Stop
+
+
+async def test_a_stop_needs_a_turn_and_is_asked_once(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        stopped = await client.post(f"{SESSIONS}/{session_id}/stop")
+        again = await client.post(f"{SESSIONS}/{session_id}/stop")
+        await add_row(session_id, "system", {"event": "turn_stopped"})
+        idle = await client.post(f"{SESSIONS}/{session_id}/stop")
+
+    assert stopped.status_code == 200, stopped.text
+    assert stopped.json()["messages"][-1]["content"] == {"event": "stop_requested", "by": str(owner.id)}
+    assert (again.status_code, again.json()) == (409, {"detail": "stop_requested"})
+    assert (idle.status_code, idle.json()) == (409, {"detail": "no_turn"})
+    notes = [r for r in await rows_of(session_id) if r.role == "system"]
+    assert [n.content for n in notes] == [{"event": "stop_requested", "by": str(owner.id)}, {"event": "turn_stopped"}]
+    (event,) = await events("agent_session.stop_requested")
+    assert (event.actor_id, event.target_id) == (str(owner.id), session_id)
+    assert await turns() == [session_id, session_id]
+
+
+async def test_the_owner_stops_a_turn_of_another_person_and_an_admin_may_not(api, clock):
+    profile = await make_profile()
+    async with operator_of_a_group(api, clock, "op@example.com") as (_, operator):
+        session_id = (await operator.post(SESSIONS, json=start_body(profile))).json()["id"]
+    async with signed_in(api, clock, "admin@example.com") as (admin, admin_client):
+        group = await make_group("admin's group")
+        await add_grant(admin.id, group.id, role="admin")
+        by_admin = await admin_client.post(f"{SESSIONS}/{session_id}/stop")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, owner_client):
+        by_owner = await owner_client.post(f"{SESSIONS}/{session_id}/stop")
+
+    assert (by_admin.status_code, by_admin.json()) == (404, {"detail": "not_found"})
+    assert by_owner.status_code == 200, by_owner.text
+    assert by_owner.json()["messages"][-1]["content"] == {"event": "stop_requested", "by": str(owner.id)}

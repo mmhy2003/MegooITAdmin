@@ -1,7 +1,8 @@
-"""The request and response bodies of /api/agent-profiles and of a server group's rule for them."""
+"""The request and response bodies of /api/agent-profiles, of a server group's rule for them, and of
+/api/agent-sessions."""
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, model_validator
@@ -79,3 +80,56 @@ class GroupRuleOut(BaseModel):
 
     rule: Literal["all", "listed"]
     profiles: list[GroupRuleProfile]
+
+
+Message = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16384)]
+
+
+class StartIn(BaseModel):
+    agent_profile_id: UUID
+    message: Message
+
+
+class MessageIn(BaseModel):
+    message: Message
+
+
+class PickableProfile(BaseModel):
+    """A profile a person may start a session with: no key, no limits."""
+
+    id: UUID
+    name: str
+    model: str | None
+
+
+class TranscriptRowOut(BaseModel):
+    """One transcript row. A tool row's content leaves out its nonce."""
+
+    seq: int
+    role: str
+    content: Any
+    author_id: UUID | None
+    tool_call_id: UUID | None
+    input_tokens: int | None
+    output_tokens: int | None
+    cost_microusd: int | None
+    created_at: datetime
+
+
+class AgentSessionOut(BaseModel):
+    """A session, whether a turn is owed or running, its totals over every row, and its rows after the seq asked for."""
+
+    id: UUID
+    user_id: UUID
+    agent_profile_id: UUID | None
+    profile_name: str
+    backend: str
+    model: str | None
+    title: str | None
+    started_at: datetime
+    ended_at: datetime | None
+    turn_in_progress: bool
+    input_tokens: int
+    output_tokens: int
+    cost_microusd: int | None
+    messages: list[TranscriptRowOut]
