@@ -84,7 +84,7 @@ describe("GroupDialog", () => {
     await user.type(screen.getByRole("textbox", { name: "Name" }), "Staging");
     await user.click(screen.getByRole("button", { name: "Create group" }));
 
-    expect(await screen.findByText("A server group with this name exists already.")).toBeInTheDocument();
+    expect(await screen.findByText("Something with this name exists already. Choose another name.")).toBeInTheDocument();
     expect(onSaved).not.toHaveBeenCalled();
   });
 

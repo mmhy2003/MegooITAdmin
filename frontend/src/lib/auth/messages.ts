@@ -14,7 +14,7 @@ const MESSAGES: Record<string, string> = {
   invalid: "Check the fields and try again.",
   forbidden: "You do not have the rights to do this.",
   email_taken: "An account with this email exists already.",
-  name_taken: "A server group with this name exists already.",
+  name_taken: "Something with this name exists already. Choose another name.",
   own_account: "You cannot change your own account here.",
   last_owner: "At least one enabled Owner must remain.",
   invalid_invite: "This invite link does not work. Ask the Owner for a new one.",
@@ -58,6 +58,10 @@ const MESSAGES: Record<string, string> = {
   server_not_in_group: "A group secret can be allowed only on servers of its group.",
   vault_not_ready: "The vault is not ready: the executor has not started yet. Nothing was saved.",
   group_has_secrets: "This group still holds secrets. Delete them first.",
+  unknown_profile: "An agent profile was deleted meanwhile. The list has been reloaded.",
+  turn_in_progress: "The agent is still answering. Wait for its reply, or stop it.",
+  session_ended: "This agent session has ended. Start a new one.",
+  no_turn: "The agent is not answering anything right now.",
   vault_unavailable:
     "Your code cannot be checked right now: the vault is not answering. Try again in a moment, or use a recovery code.",
 };
