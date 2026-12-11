@@ -1,3 +1,5 @@
+import { apiFetch } from "@/lib/api";
+
 /** An agent profile, as GET /api/agent-profiles answers it (never the provider key), and the answer of its Test. */
 export type AgentProfile = {
   id: string;
@@ -18,6 +20,24 @@ export type AgentProfile = {
 };
 
 export type AgentProfileTest = { ok: boolean; ms: number; reason: string | null };
+
+/** A server group's rule for agent profiles: every profile by name, each saying whether it may work there. */
+export type GroupRule = {
+  rule: "all" | "listed";
+  profiles: { id: string; name: string; model: string | null; allowed: boolean }[];
+};
+
+export function readGroupRule(groupId: string): Promise<GroupRule> {
+  return apiFetch<GroupRule>(`/server-groups/${groupId}/agent-profiles`);
+}
+
+/** Replaces the group's rule; `profile_ids` is empty under `all`. One that changes nothing is refused with 409. */
+export function saveGroupRule(groupId: string, rule: GroupRule["rule"], profileIds: string[]): Promise<GroupRule> {
+  return apiFetch<GroupRule>(`/server-groups/${groupId}/agent-profiles`, {
+    method: "PUT",
+    body: { rule, profile_ids: rule === "all" ? [] : profileIds },
+  });
+}
 
 /** The limits a new profile starts with. */
 export const DEFAULT_LIMITS = { timeout_seconds: 600, max_commands: 20, token_budget: 2000000 };
