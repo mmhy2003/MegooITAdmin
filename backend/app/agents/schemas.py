@@ -42,3 +42,12 @@ class AgentProfileOut(BaseModel):
     groups_total: int
     created_at: datetime
     updated_at: datetime
+
+
+class AgentProfileTestOut(BaseModel):
+    """Whether the profile's model called the test tool, in how many milliseconds, and if not why: a model client
+    reason, vault_unavailable or no_tool_call."""
+
+    ok: bool
+    ms: int
+    reason: str | None

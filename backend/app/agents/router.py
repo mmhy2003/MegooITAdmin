@@ -1,5 +1,5 @@
-"""The routes under /api/agent-profiles: the Owner lists, creates, changes and deletes the profiles agents are run
-with."""
+"""The routes under /api/agent-profiles: the Owner lists, creates, changes, deletes and tests the profiles agents are
+run with."""
 
 from uuid import UUID
 
@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from app.access.deps import require_owner
 from app.agents import actions, service
-from app.agents.schemas import AgentProfileIn, AgentProfileOut
+from app.agents.schemas import AgentProfileIn, AgentProfileOut, AgentProfileTestOut
 from app.audit import audited
 from app.auth.deps import CurrentUser
 from app.core.db import DbSession
@@ -39,3 +39,8 @@ async def update_profile(
 async def delete_profile(profile_id: UUID, request: Request, db: DbSession, user: CurrentUser) -> Response:
     await service.delete_profile(db, request, user, profile_id)
     return Response(status_code=204)
+
+
+@router.post("/{profile_id}/test", dependencies=[Depends(require_owner), audited(actions.AGENT_PROFILE_TESTED)])
+async def test_profile(profile_id: UUID, request: Request, db: DbSession, user: CurrentUser) -> AgentProfileTestOut:
+    return await service.test_profile(db, request, user, profile_id)

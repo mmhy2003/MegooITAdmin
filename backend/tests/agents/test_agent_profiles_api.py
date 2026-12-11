@@ -3,11 +3,13 @@ from uuid import UUID, uuid4
 from agents_helpers import make_profile, profile_body
 from auth_helpers import add_grant, events, make_group, signed_in
 from conftest import owner_session
+from model_stub import ModelStub
 from sqlalchemy import select, text
-from vault_door_helpers import forget_master_key, open_column
+from vault_door_helpers import forget_master_key, open_column, refusing_door
 
 from app.agents.models import AgentProfile, AgentSession, ServerGroupAgentProfile
 from app.vault.crypto import is_sealed_blob
+from app.vault.door import use_door
 
 URL = "/api/agent-profiles"
 KEY = "sk-or-agent-key-0123456789"
@@ -240,3 +242,99 @@ async def test_a_key_without_a_master_key_is_503_vault_not_ready(api, clock):
     async with owner_session() as session:
         assert await session.scalar(select(AgentProfile.id).where(AgentProfile.name != "keyless")) is None
     assert [e for action in ("created", "changed") for e in await events(f"agent_profile.{action}")] == []
+
+
+async def test_the_test_asks_the_model_to_call_report_ready(api, clock):
+    async with ModelStub() as stub:
+        stub.script = [{"tool_calls": [{"name": "report_ready", "arguments": {}}]}]
+        profile_id = await make_profile("tested", api_base=stub.url, key=KEY)
+        async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+            response = await client.post(f"{URL}/{profile_id}/test")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["ok"], body["reason"]) == (True, None)
+    assert isinstance(body["ms"], int) and body["ms"] >= 0
+    (asked,) = stub.requests
+    assert asked["authorization"] == "Bearer " + KEY
+    assert [tool["function"]["name"] for tool in asked["body"]["tools"]] == ["report_ready"]
+    assert asked["body"]["messages"] == [{"role": "user", "content": "Call the report_ready tool once."}]
+    (tested,) = await events("agent_profile.tested")
+    assert tested.result == "success"
+    assert (tested.target_type, tested.target_id, tested.target_name) == ("agent_profile", str(profile_id), "tested")
+    assert tested.result_detail == {"ok": True, "reason": None, "ms": body["ms"]}
+    assert KEY not in response.text + str(tested.result_detail)
+
+
+async def test_a_text_reply_is_no_tool_call(api, clock):
+    async with ModelStub() as stub:
+        stub.script = [{"text": "I am ready."}]
+        profile_id = await make_profile("talker", api_base=stub.url, key=KEY)
+        async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+            response = await client.post(f"{URL}/{profile_id}/test")
+
+    assert (response.json()["ok"], response.json()["reason"]) == (False, "no_tool_call")
+    (tested,) = await events("agent_profile.tested")
+    assert tested.result == "failure"
+    assert tested.result_detail == {"ok": False, "reason": "no_tool_call", "ms": response.json()["ms"]}
+
+
+async def test_a_refused_key_is_key_refused(api, clock):
+    async with ModelStub() as stub:
+        stub.status = 401
+        profile_id = await make_profile("refused", api_base=stub.url, key=KEY)
+        async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+            response = await client.post(f"{URL}/{profile_id}/test")
+
+    assert (response.json()["ok"], response.json()["reason"]) == (False, "key_refused")
+    assert len(stub.requests) == 1  # no retries
+    (tested,) = await events("agent_profile.tested")
+    assert tested.result == "failure"
+
+
+async def test_a_vault_door_that_is_down_is_vault_unavailable(api, clock):
+    async with ModelStub() as stub:
+        profile_id = await make_profile("doorless", api_base=stub.url, key=KEY)
+        async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+            use_door(refusing_door())
+            response = await client.post(f"{URL}/{profile_id}/test")
+
+    assert (response.json()["ok"], response.json()["reason"]) == (False, "vault_unavailable")
+    assert stub.requests == []
+    (tested,) = await events("agent_profile.tested")
+    assert tested.result_detail["reason"] == "vault_unavailable"
+
+
+async def test_without_a_saved_key_the_door_is_not_asked(api, clock):
+    # LiteLLM's openai provider sends no request without a key; hosted_vllm does, with its own stand-in for one.
+    async with ModelStub() as stub:
+        stub.script = [{"tool_calls": [{"name": "report_ready", "arguments": {}}]}]
+        profile_id = await make_profile("keyless", model="hosted_vllm/megoo-stub", api_base=stub.url)
+        async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+            use_door(refusing_door())
+            response = await client.post(f"{URL}/{profile_id}/test")
+
+    assert (response.json()["ok"], response.json()["reason"]) == (True, None)
+    (asked,) = stub.requests
+    assert asked["authorization"] in (None, "Bearer fake-api-key")
+
+
+async def test_the_test_of_an_unknown_profile_is_404(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        response = await client.post(f"{URL}/{uuid4()}/test")
+
+    assert (response.status_code, response.json()) == (404, {"detail": "not_found"})
+    assert await events("agent_profile.tested") == []
+
+
+async def test_an_admin_may_not_test_a_profile(api, clock):
+    async with ModelStub() as stub:
+        profile_id = await make_profile("guarded", api_base=stub.url)
+        group = await make_group("staging")
+        async with signed_in(api, clock, "ada@example.com") as (ada, client):
+            await add_grant(ada.id, group.id, "admin")
+            response = await client.post(f"{URL}/{profile_id}/test")
+
+    assert (response.status_code, response.json()) == (403, {"detail": "forbidden"})
+    assert stub.requests == []
+    assert await events("agent_profile.tested") == []

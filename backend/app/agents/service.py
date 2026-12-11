@@ -1,7 +1,8 @@
-"""The agent profiles the Owner lists, creates, changes and deletes, between the routes and the table. The provider key
-is vault-held and never leaves: answers say only whether a key is saved, and events say only whether it was set,
-kept, replaced or removed."""
+"""The agent profiles the Owner lists, creates, changes, deletes and tests, between the routes and the table. The
+provider key is vault-held and never leaves: only the vault door opens it, for a Test; answers say only whether a key is
+saved, and events say only whether it was set, kept, replaced or removed."""
 
+import time
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -9,15 +10,17 @@ from fastapi import HTTPException, Request
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents import actions
+from app.agents import actions, model_client
 from app.agents.models import AgentProfile, ServerGroupAgentProfile
-from app.agents.schemas import AgentProfileIn, AgentProfileOut
-from app.audit import Target, changes, record
+from app.agents.schemas import AgentProfileIn, AgentProfileOut, AgentProfileTestOut
+from app.audit import Result, Target, changes, record
 from app.auth.models import User
 from app.auth.service import actor_of, auth_event
 from app.core.db import flush_unique
 from app.inventory.models import ServerGroup
 from app.vault import keys
+from app.vault.crypto import VaultError
+from app.vault.door import door
 from app.vault.sealing import seal_value
 
 # The fields of a profile its events compare: every field but the key.
@@ -32,6 +35,17 @@ FIELDS = (
     "token_budget",
 )
 NAME_KEY = "agent_profiles_name_key"
+# The Test: the model is asked to call this harmless tool once.
+TEST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "report_ready",
+        "description": "Reports that you can call tools.",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+TEST_MESSAGES = [{"role": "user", "content": "Call the report_ready tool once."}]
+TEST_TIMEOUT_SECONDS = 20.0
 
 
 async def _seal(db: AsyncSession, profile_id: UUID, plain: str) -> bytes:
@@ -168,3 +182,45 @@ async def delete_profile(db: AsyncSession, request: Request, owner: User, profil
     await db.delete(profile)
     await db.flush()
     await record(db, deleted)
+
+
+async def test_profile(db: AsyncSession, request: Request, owner: User, profile_id: UUID) -> AgentProfileTestOut:
+    """Asks the profile's model, with its key, to call the test tool once. A model that does not is an answer too, and
+    is recorded."""
+    profile = await db.scalar(select(AgentProfile).where(AgentProfile.id == profile_id))
+    if profile is None:
+        raise HTTPException(404, "not_found")
+    started = time.monotonic()
+    try:
+        key = None if profile.api_key is None else (await door().agent_key(profile.id)).reveal().decode()
+        answer = await model_client.complete(
+            profile.model,
+            profile.api_base,
+            key,
+            TEST_MESSAGES,
+            [TEST_TOOL],
+            TEST_TIMEOUT_SECONDS,
+            retries=0,
+            tool_choice="auto",
+        )
+    except VaultError:
+        reason = "vault_unavailable"
+    except model_client.ModelFailed as failed:
+        reason = failed.reason
+    else:
+        called = any(call.name == TEST_TOOL["function"]["name"] for call in answer.tool_calls)
+        reason = None if called else "no_tool_call"
+    out = AgentProfileTestOut(ok=reason is None, ms=int((time.monotonic() - started) * 1000), reason=reason)
+    await record(
+        db,
+        auth_event(
+            request,
+            actions.AGENT_PROFILE_TESTED,
+            actor_of(owner),
+            mfa=True,
+            target=_target(profile),
+            result=Result.SUCCESS if out.ok else Result.FAILURE,
+            detail={"ok": out.ok, "reason": out.reason, "ms": out.ms},
+        ),
+    )
+    return out

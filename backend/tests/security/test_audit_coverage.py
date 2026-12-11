@@ -135,6 +135,7 @@ def test_the_agent_profile_routes_declare_their_events():
     assert declared[("POST", "/api/agent-profiles")] == {"agent_profile.created"}
     assert declared[("PUT", "/api/agent-profiles/{profile_id}")] == {"agent_profile.changed"}
     assert declared[("DELETE", "/api/agent-profiles/{profile_id}")] == {"agent_profile.deleted"}
+    assert declared[("POST", "/api/agent-profiles/{profile_id}/test")] == {"agent_profile.tested"}
 
 
 def test_the_approval_policy_routes_declare_their_events():
