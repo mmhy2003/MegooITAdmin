@@ -1,0 +1,44 @@
+"""The request and response bodies of /api/agent-profiles."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
+
+from app.decision.schemas import ApiBase, _blank_is_none
+
+
+class AgentProfileIn(BaseModel):
+    """The whole profile, for POST and PUT. api_key omitted or None keeps the saved key, "" removes it, and any other
+    text replaces it. An empty limit means none."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    backend: Literal["litellm"] = "litellm"
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    api_base: ApiBase = None
+    api_key: Annotated[str | None, Field(max_length=4096)] = None
+    system_instructions: Annotated[str | None, Field(max_length=20000), BeforeValidator(_blank_is_none)] = None
+    timeout_seconds: Annotated[int, Field(ge=1, le=86400)] | None = 600
+    max_commands: Annotated[int, Field(ge=1, le=1000)] | None = 20
+    token_budget: Annotated[int, Field(ge=1, le=10_000_000_000)] | None = 2_000_000
+
+
+class AgentProfileOut(BaseModel):
+    """A profile, with whether a key is saved but never the key, and how many server groups allow it of how many."""
+
+    id: UUID
+    name: str
+    backend: str
+    model: str | None
+    api_base: str | None
+    key_set: bool
+    key_changed_at: datetime | None
+    system_instructions: str | None
+    timeout_seconds: int | None
+    max_commands: int | None
+    token_budget: int | None
+    groups_allowed: int
+    groups_total: int
+    created_at: datetime
+    updated_at: datetime

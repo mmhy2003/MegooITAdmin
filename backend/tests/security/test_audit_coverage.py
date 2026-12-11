@@ -125,6 +125,18 @@ def test_the_decision_model_routes_declare_their_events():
     assert declared[("POST", "/api/decision-model/test")] == {"decision_model.tested"}
 
 
+def test_the_agent_profile_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("GET", "/api/agent-profiles")] == set()
+    assert declared[("POST", "/api/agent-profiles")] == {"agent_profile.created"}
+    assert declared[("PUT", "/api/agent-profiles/{profile_id}")] == {"agent_profile.changed"}
+    assert declared[("DELETE", "/api/agent-profiles/{profile_id}")] == {"agent_profile.deleted"}
+
+
 def test_the_approval_policy_routes_declare_their_events():
     declared = {
         (method, route.path): declared_actions(route)
