@@ -64,8 +64,22 @@ def test_health_needs_both_doors(monkeypatch: pytest.MonkeyPatch, down):
             {"vault_token_gateway": "collector-" + "t" * 32},
             "VAULT_TOKEN_COLLECTOR and VAULT_TOKEN_GATEWAY must be different",
         ),
+        ({"vault_token_agent": None}, "VAULT_TOKEN_AGENT must be set, at least 32 characters"),
+        ({"vault_token_agent": "s" * 31}, "VAULT_TOKEN_AGENT must be set, at least 32 characters"),
+        (
+            {"vault_token_agent": "backend-" + "t" * 32},
+            "VAULT_TOKEN_BACKEND and VAULT_TOKEN_AGENT must be different",
+        ),
     ],
-    ids=["short-logs", "no-gateway", "short-gateway", "gateway-equal-to-collector"],
+    ids=[
+        "short-logs",
+        "no-gateway",
+        "short-gateway",
+        "gateway-equal-to-collector",
+        "no-agent",
+        "short-agent",
+        "agent-equal-to-backend",
+    ],
 )
 def test_main_exits_1_on_a_bad_vault_token(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], bad: dict[str, str | None], message: str

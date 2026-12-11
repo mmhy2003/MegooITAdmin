@@ -11,6 +11,7 @@ TEST_DATABASE_COLLECTOR_URL = "postgresql+asyncpg://megooitadmin_collector:megoo
 TEST_DATABASE_LOGS_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_EXECUTOR_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin_test"
+TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
 
 [services.test-1]
@@ -26,6 +27,7 @@ TEST_DATABASE_COLLECTOR_URL = "postgresql+asyncpg://megooitadmin_collector:megoo
 TEST_DATABASE_LOGS_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_EXECUTOR_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin_test"
+TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
 
 [services.test-2]
@@ -41,6 +43,7 @@ TEST_DATABASE_COLLECTOR_URL = "postgresql+asyncpg://megooitadmin_collector:megoo
 TEST_DATABASE_LOGS_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_EXECUTOR_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin_test"
+TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
 
 [services.test-3]
@@ -56,6 +59,7 @@ TEST_DATABASE_COLLECTOR_URL = "postgresql+asyncpg://megooitadmin_collector:megoo
 TEST_DATABASE_LOGS_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_EXECUTOR_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin_test"
+TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
 
 [services.test-4]
@@ -71,6 +75,7 @@ TEST_DATABASE_COLLECTOR_URL = "postgresql+asyncpg://megooitadmin_collector:megoo
 TEST_DATABASE_LOGS_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_EXECUTOR_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin_test"
+TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
 
 [services.test-5]
@@ -86,6 +91,7 @@ TEST_DATABASE_COLLECTOR_URL = "postgresql+asyncpg://megooitadmin_collector:megoo
 TEST_DATABASE_LOGS_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_EXECUTOR_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin_test"
+TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
 
 [services.test-6]
@@ -101,6 +107,7 @@ TEST_DATABASE_COLLECTOR_URL = "postgresql+asyncpg://megooitadmin_collector:megoo
 TEST_DATABASE_LOGS_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_EXECUTOR_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin_test"
+TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
 
 [services.test-7]
@@ -116,6 +123,7 @@ TEST_DATABASE_COLLECTOR_URL = "postgresql+asyncpg://megooitadmin_collector:megoo
 TEST_DATABASE_LOGS_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_EXECUTOR_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin_test"
+TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
 
 [services.migrate]
@@ -144,6 +152,7 @@ IMAGE_COLLECTOR_DATABASE_URL = "postgresql+asyncpg://megooitadmin_collector:mego
 IMAGE_LOGS_DATABASE_URL = "postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@localhost:${DB_PORT}/megooitadmin"
 IMAGE_EXECUTOR_DATABASE_URL = "postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@localhost:${DB_PORT}/megooitadmin"
 IMAGE_GATEWAY_DATABASE_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@localhost:${DB_PORT}/megooitadmin"
+IMAGE_AGENT_DATABASE_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin"
 
 [services.web]
 description = "The frontend image built from this checkout, for npm run test:image"
@@ -173,6 +182,8 @@ VAULT_TOKEN_BACKEND = "stack-vault-backend-token-not-a-secret"
 VAULT_TOKEN_COLLECTOR = "stack-vault-collector-token-not-a-secret"
 VAULT_TOKEN_LOGS = "stack-vault-logs-token-not-a-secret"
 VAULT_TOKEN_GATEWAY = "stack-vault-gateway-token-not-a-secret"
+POSTGRES_AGENT_PASSWORD = "megooitadminagent"
+VAULT_TOKEN_AGENT = "stack-vault-agent-token-not-a-secret"
 STACK_URL = "http://localhost:${STACK_PORT}"
 # The sink of the staged disk-fill check takes webhooks over http.
 WEBHOOK_ALLOW_HTTP = "true"

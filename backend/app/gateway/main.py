@@ -39,6 +39,8 @@ logger = logging.getLogger("app.gateway")
 
 MAX_BODY = 256 * 1024
 BEARER = "Bearer "
+# The result's _meta key that names the call's tool_calls row, so the transcript can link it.
+META_KEY = "megooitadmin/tool_call_id"
 
 
 class TooLarge(Exception):
@@ -142,7 +144,7 @@ def list_tools(tools: Mapping[str, ToolSpec]):
 
 def call_tool(sessions: async_sessionmaker[AsyncSession], tools: Mapping[str, ToolSpec]):
     """The tools/call handler: one dispatch per call, as the caller the door found. The answer is one JSON text, an
-    MCP tool error when the tool refused."""
+    MCP tool error when the tool refused, and its _meta names the call's tool_calls row when it has one."""
 
     async def handle(ctx: ServerRequestContext[Any], params: CallToolRequestParams) -> CallToolResult:
         request = ctx.request
@@ -161,7 +163,11 @@ def call_tool(sessions: async_sessionmaker[AsyncSession], tools: Mapping[str, To
             tools,
             context=context,
         )
-        return CallToolResult(content=[TextContent(type="text", text=json.dumps(answer.body))], is_error=not answer.ok)
+        return CallToolResult(
+            content=[TextContent(type="text", text=json.dumps(answer.body))],
+            is_error=not answer.ok,
+            _meta={META_KEY: str(answer.tool_call_id)} if answer.tool_call_id else None,
+        )
 
     return handle
 

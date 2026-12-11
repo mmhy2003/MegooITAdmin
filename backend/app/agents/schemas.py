@@ -1,0 +1,135 @@
+"""The request and response bodies of /api/agent-profiles, of a server group's rule for them, and of
+/api/agent-sessions."""
+
+from datetime import datetime
+from typing import Annotated, Any, Literal
+from uuid import UUID
+
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, model_validator
+
+from app.decision.schemas import ApiBase, _blank_is_none
+
+
+class AgentProfileIn(BaseModel):
+    """The whole profile, for POST and PUT. api_key omitted or None keeps the saved key, "" removes it, and any other
+    text replaces it. An empty limit means none."""
+
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    backend: Literal["litellm"] = "litellm"
+    model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    api_base: ApiBase = None
+    api_key: Annotated[str | None, Field(max_length=4096)] = None
+    system_instructions: Annotated[str | None, Field(max_length=20000), BeforeValidator(_blank_is_none)] = None
+    timeout_seconds: Annotated[int, Field(ge=1, le=86400)] | None = 600
+    max_commands: Annotated[int, Field(ge=1, le=1000)] | None = 20
+    token_budget: Annotated[int, Field(ge=1, le=10_000_000_000)] | None = 2_000_000
+
+
+class AgentProfileOut(BaseModel):
+    """A profile, with whether a key is saved but never the key, and how many server groups allow it of how many."""
+
+    id: UUID
+    name: str
+    backend: str
+    model: str | None
+    api_base: str | None
+    key_set: bool
+    key_changed_at: datetime | None
+    system_instructions: str | None
+    timeout_seconds: int | None
+    max_commands: int | None
+    token_budget: int | None
+    groups_allowed: int
+    groups_total: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class AgentProfileTestOut(BaseModel):
+    """Whether the profile's model called the test tool, in how many milliseconds, and if not why: a model client
+    reason, vault_unavailable or no_tool_call."""
+
+    ok: bool
+    ms: int
+    reason: str | None
+
+
+class GroupRuleIn(BaseModel):
+    """A server group's rule: every profile may work on its servers, or only the listed ones. Under "all" the list must
+    be empty."""
+
+    rule: Literal["all", "listed"]
+    profile_ids: Annotated[list[UUID], Field(max_length=500)] = []
+
+    @model_validator(mode="after")
+    def _no_list_under_all(self) -> "GroupRuleIn":
+        if self.rule == "all" and self.profile_ids:
+            raise ValueError("the rule all takes no profile_ids")
+        return self
+
+
+class GroupRuleProfile(BaseModel):
+    id: UUID
+    name: str
+    model: str | None
+    allowed: bool
+
+
+class GroupRuleOut(BaseModel):
+    """The group's rule, and every profile by name without regard to case, with whether it may work there."""
+
+    rule: Literal["all", "listed"]
+    profiles: list[GroupRuleProfile]
+
+
+Message = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16384)]
+
+
+class StartIn(BaseModel):
+    agent_profile_id: UUID
+    message: Message
+
+
+class MessageIn(BaseModel):
+    message: Message
+
+
+class PickableProfile(BaseModel):
+    """A profile a person may start a session with: no key, no limits."""
+
+    id: UUID
+    name: str
+    model: str | None
+
+
+class TranscriptRowOut(BaseModel):
+    """One transcript row. A tool row's content leaves out its nonce."""
+
+    seq: int
+    role: str
+    content: Any
+    author_id: UUID | None
+    tool_call_id: UUID | None
+    input_tokens: int | None
+    output_tokens: int | None
+    cost_microusd: int | None
+    created_at: datetime
+
+
+class AgentSessionOut(BaseModel):
+    """A session, whether a turn is owed or running, its totals over every row, and its rows after the seq asked for."""
+
+    id: UUID
+    user_id: UUID
+    agent_profile_id: UUID | None
+    profile_name: str
+    backend: str
+    model: str | None
+    title: str | None
+    started_at: datetime
+    ended_at: datetime | None
+    turn_in_progress: bool
+    input_tokens: int
+    output_tokens: int
+    cost_microusd: int | None
+    messages: list[TranscriptRowOut]

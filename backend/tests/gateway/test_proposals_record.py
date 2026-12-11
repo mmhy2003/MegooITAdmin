@@ -72,7 +72,7 @@ async def approvals() -> list[Approval]:
 async def resolve(world, refs):
     sessions, _, identity, _ = world
     async with sessions() as db:
-        return await resolve_servers(db, identity.access, refs)
+        return await resolve_servers(db, identity, refs)
 
 
 # resolve_servers
@@ -95,7 +95,7 @@ async def test_servers_of_two_groups_are_refused(world):
     with pytest.raises(ToolRefused) as refused:
         async with sessions() as db:
             identity = await identify(db, inventory.admin_session)  # the access now holds qa
-            await resolve_servers(db, identity.access, ["web-1", "qa-1"])
+            await resolve_servers(db, identity, ["web-1", "qa-1"])
 
     assert (refused.value.reason, refused.value.blocked) == ("servers_in_several_groups", False)
 

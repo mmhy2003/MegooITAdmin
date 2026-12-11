@@ -1,6 +1,7 @@
 """The callers' client of the vault door (MITA-44): each opening comes back wrapped in a SecretValue, and every way the
 door can fail is one of four errors. No log record holds a value or a token."""
 
+import json
 import logging
 import uuid
 
@@ -14,7 +15,7 @@ from executor.test_vault_door import (  # noqa: F401 (fixtures)
     stored_key,
     vault_rows,
 )
-from vault_door_helpers import COLLECTOR_TOKEN, GATEWAY_TOKEN, caller_door, vault_app
+from vault_door_helpers import AGENT_TOKEN, COLLECTOR_TOKEN, GATEWAY_TOKEN, caller_door, vault_app
 
 from app.vault import door as vault_door_client
 from app.vault.door import (
@@ -58,6 +59,7 @@ async def test_each_method_returns_the_value_wrapped(vault_door, stored_key, vau
         ("desktop-password", door().desktop_password),
         ("channel-secret", door().channel_secret),
         ("recording-key", door().recording_key),
+        ("agent-key", door().agent_key),
     ):
         target_id, value = vault_rows[kind]
         assert _wrapped(await method(target_id)).reveal() == value, kind
@@ -101,6 +103,31 @@ async def test_the_gateway_opens_the_model_key_and_nothing_else(vault_door, exec
     assert _wrapped(await gateway.model_key()).reveal() == vault_rows["model-key"][1]
     with pytest.raises(VaultUnavailable):
         await gateway.email_password()
+
+
+async def test_the_agent_opens_a_profiles_key_and_nothing_else(vault_door, executor_sessions, vault_rows):
+    agent = caller_door(vault_app(executor_sessions), AGENT_TOKEN)
+    profile_id, value = vault_rows["agent-key"]
+
+    assert _wrapped(await agent.agent_key(profile_id)).reveal() == value
+    with pytest.raises(VaultUnavailable):
+        await agent.model_key()
+    with pytest.raises(OpeningNotFound):
+        await agent.agent_key(uuid.uuid4())
+
+
+async def test_agent_key_sends_the_profiles_id():
+    asked = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"key": "provider-key"})
+
+    agent = VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(answer))
+    profile_id = uuid.uuid4()
+
+    assert (await agent.agent_key(profile_id)).reveal() == b"provider-key"
+    assert asked == [("/internal/openings/agent-key", {"agent_profile_id": str(profile_id)})]
 
 
 @pytest.mark.parametrize("failure", [httpx.ConnectTimeout, httpx.ConnectError])
@@ -162,6 +189,8 @@ async def test_404_and_409_map_to_their_errors(status, detail, error):
         ("totp-check", {"step": "12"}),
         ("model-key", {}),
         ("model-key", {"key": 1}),
+        ("agent-key", {}),
+        ("agent-key", {"key": 1}),
     ],
 )
 async def test_an_answer_that_does_not_fit_is_vault_unavailable(kind, answer):
@@ -176,6 +205,7 @@ async def test_an_answer_that_does_not_fit_is_vault_unavailable(kind, answer):
         "recording-key": lambda: wrong.recording_key(uuid.uuid4()),
         "totp-check": lambda: wrong.totp_check(uuid.uuid4(), "123456", pending=False, last_step=None),
         "model-key": wrong.model_key,
+        "agent-key": lambda: wrong.agent_key(uuid.uuid4()),
     }
 
     with pytest.raises(VaultUnavailable):

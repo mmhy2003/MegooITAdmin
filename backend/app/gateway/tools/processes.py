@@ -75,7 +75,7 @@ def _processes(sort: Sort, limit: int) -> Callable[[dict[str, Any]], dict[str, A
 async def plan_list_processes(
     db: AsyncSession, identity: Identity, args: ListProcessesArgs, model: DecisionModel | None
 ) -> Plan:
-    [server] = await resolve_servers(db, identity.access, [args.server])
+    [server] = await resolve_servers(db, identity, [args.server])
     if not identity.access.allows(Permission.VIEW_PROCESSES, server.server_group_id):
         raise Blocked(NOT_ALLOWED, server=server)
     return Plan(

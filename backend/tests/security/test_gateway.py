@@ -2,7 +2,8 @@
 person sees is in no tool answer, tool call row, audit event or log record after every read tool ran; no session
 token is in an event or a log record; the gateway's role cannot read a value, a transcript or a person's credentials,
 cannot insert an execution and cannot run a forbidden tool call; a hidden server answers exactly as a missing one; and
-a person disabled between two calls is refused the second. Each server tool, run once with a canary named as a secret,
+a server hidden by the group rule of agent profiles answers exactly as a missing one for every tool that names a
+server, and its event holds no canary; and a person disabled between two calls is refused the second. Each server tool, run once with a canary named as a secret,
 in a file and in a log line, leaves none in a tool call row, an approvals row, an event or a log record, and the
 execution keeps its output redacted for the named secret; the gateway's role cannot decide an approval."""
 
@@ -17,6 +18,8 @@ from auth_helpers import audit_rows
 from canary import fresh
 from conftest import owner_session
 from executor_helpers import stored_secret
+from gateway.test_gateway_group_rule import CALLS as SERVER_CALLS
+from gateway.test_gateway_group_rule import set_rule
 from gateway_helpers import (
     call,
     fake_server_in,
@@ -206,6 +209,36 @@ async def test_a_hidden_server_answers_as_a_missing_one(world, name, arguments):
         ("db-1", "blocked"),
         ("no-such-server", "failed"),
     ]
+
+
+@pytest.mark.parametrize(("name", "arguments"), SERVER_CALLS, ids=[name for name, _ in SERVER_CALLS])
+async def test_a_server_hidden_by_the_group_rule_answers_as_a_missing_one(vault_door, world, name, arguments):
+    url, inventory = world
+    canary = fresh("agent-secret").value
+    await stored_secret("CANARY", canary, server_id=inventory.staging.id)
+    # The Operator's session has no profile, so a group on the rule "listed" is closed to it.
+    await set_rule(inventory.staging.server_group_id, "listed")
+    extra = {"secrets": ["CANARY"]} if name == "run_command" else {}
+
+    def naming(server: str) -> dict:
+        return {"servers": [server]} if name == "run_command" else {"server": server}
+
+    async with mcp_client(url, inventory.operator_token) as session:
+        hidden = await call(session, name, {**naming("web-1"), **arguments, **extra})
+        missing = await call(session, name, {**naming("no-such-server"), **arguments, **extra})
+
+    assert hidden == missing == (True, {"error": "server_not_found"})
+    async with owner_session() as session:
+        rows = (await session.scalars(select(ToolCall).where(ToolCall.tool == name))).all()
+    named = [row.arguments["servers"][0] if name == "run_command" else row.arguments["server"] for row in rows]
+    assert sorted(zip(named, [(row.state, row.detail) for row in rows], strict=True)) == [
+        ("no-such-server", ("failed", "server_not_found")),
+        ("web-1", ("blocked", "profile_not_allowed")),
+    ]
+    events = await audit_rows()
+    assert any("profile_not_allowed" in event for event in events)
+    for event in events:
+        assert_no_form(canary, event, "the canary in an event of a server hidden by the group rule")
 
 
 async def test_a_person_disabled_between_two_calls_is_refused_the_second(world):

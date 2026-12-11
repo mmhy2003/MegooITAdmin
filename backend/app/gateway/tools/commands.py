@@ -83,7 +83,7 @@ def shape_run(ran: Ran) -> dict[str, Any]:
 async def plan_run_command(
     db: AsyncSession, identity: Identity, args: RunCommandArgs, model: DecisionModel | None
 ) -> Plan:
-    servers = await resolve_servers(db, identity.access, args.servers)
+    servers = await resolve_servers(db, identity, args.servers)
     steps = tuple(
         [
             await classified_step(number, command, args.secrets, model, editable=True)

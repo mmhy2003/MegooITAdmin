@@ -8,7 +8,7 @@ You need Docker with Compose v2 and GNU Make. On Windows, run `make` from Git Ba
 
 This creates `.env`, pulls the images of the latest release (`ghcr.io/mmhy2003/megooitadmin-backend` and
 `-frontend`, for amd64 and arm64) and starts Caddy, the frontend, the backend, the collector, the database and
-Valkey, the logs worker, the executor, the gateway and `guacd`, and returns once the app answers. It pulls only
+Valkey, the logs worker, the executor, the gateway, the agent worker and `guacd`, and returns once the app answers. It pulls only
 images that are missing. The app is then at `http://<this host>/`, and `curl http://localhost/api/health` gives
 `{"status":"ok"}`.
 `make down` stops it and keeps the data; `make` lists every target.
@@ -23,20 +23,23 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
 - Every sign-in then asks for the password and a code. A session ends after 1 hour without use and 12 hours after
   sign-in (`SESSION_IDLE_MINUTES`, `SESSION_ABSOLUTE_MINUTES`).
 
-- **`.env`.** The first `make up` creates `.env` with six random database passwords. `POSTGRES_PASSWORD` is the
+- **`.env`.** The first `make up` creates `.env` with seven random database passwords. `POSTGRES_PASSWORD` is the
   owner's, used only at start-up to migrate. `POSTGRES_API_PASSWORD` belongs to `megooitadmin_api`, the
   restricted role the backend serves as, `POSTGRES_COLLECTOR_PASSWORD` to `megooitadmin_collector`, the
   restricted role the collector writes samples as, `POSTGRES_LOGS_PASSWORD` to `megooitadmin_logs`, the logs
   worker's role, `POSTGRES_EXECUTOR_PASSWORD` to `megooitadmin_executor`, the role the executor opens secrets
-  as, and `POSTGRES_GATEWAY_PASSWORD` to `megooitadmin_gateway`, the gateway's role. Keep this file: the database
-  keeps the owner's password it was first started with, so a new one would lock the backend out. `make up` and
-  `make upgrade` add the five role passwords to an older `.env` when they are missing and change nothing else.
+  as, `POSTGRES_GATEWAY_PASSWORD` to `megooitadmin_gateway`, the gateway's role, and `POSTGRES_AGENT_PASSWORD` to
+  `megooitadmin_agent`, the agent worker's role. Keep this file: the database keeps the owner's password it was
+  first started with, so a new one would lock the backend out. `make up` and `make upgrade` add the six role
+  passwords to an older `.env` when they are missing and change nothing else.
   `.env.example` explains every variable.
-  `make up` also writes the four vault door tokens, `VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
-  `VAULT_TOKEN_LOGS` and `VAULT_TOKEN_GATEWAY`: the backend, the collector, the logs worker and the gateway each ask
-  the executor's vault door with their own one. `make up` and `make upgrade` add a missing one to an older `.env`.
-  `make up` also writes `GATEWAY_SESSION_KEY`, which only the gateway holds: it checks agent sessions' tokens with
-  it. A new key ends every agent session's token when the gateway restarts. `make upgrade` adds it when missing.
+  `make up` also writes the five vault door tokens, `VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
+  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY` and `VAULT_TOKEN_AGENT`: the backend, the collector, the logs worker, the
+  gateway and the agent worker each ask the executor's vault door with their own one. `make up` and `make upgrade`
+  add a missing one to an older `.env`.
+  `make up` also writes `GATEWAY_SESSION_KEY`, which only the gateway and the agent worker hold: the worker signs
+  agent sessions' tokens with it and the gateway checks them. A new key ends every agent session's token when they
+  restart. `make upgrade` adds it when missing.
   `make up` also writes `EXECUTOR_TOKEN`, which only the executor and the gateway hold: the gateway asks the
   executor's door to run approved commands with it. Compose starts nothing without it. `make up` and `make upgrade`
   add it to an older `.env` when it is missing.
@@ -44,9 +47,18 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   on its addresses on the internal `core` and `sandbox` networks only, publishes no port and never listens on
   `exec`, `vault` or `model_egress`. Without `GATEWAY_SESSION_KEY`, or with one shorter than 32 characters, only the
   gateway fails to start. On `vault` it asks the vault door for the decision model's key, the only thing the door
-  gives it. `model_egress` is its own way out, which no other service joins: there it reaches the decision model.
+  gives it. `model_egress` is its way out, which only the agent worker joins too: there it reaches the decision model.
   `docker compose exec gateway python -m app.gateway.decision_check` asks the model once from the gateway and prints
   the answer, or why the model was silent.
+- **The agent worker.** The `agent` service (`python -m app.agents.worker`, the backend's image, role
+  `megooitadmin_agent`) answers agent sessions: it takes each owed turn from Valkey, or finds it with a scan, asks the
+  agent profile's model on `model_egress` and calls the gateway's tools at `GATEWAY_URL` (`http://gateway-core:8200`)
+  on `core`. On `vault` it asks the vault door for the profile's provider key, the only thing the door gives it. It
+  publishes no port, mounts no volume and never holds `EXECUTOR_TOKEN`. Without `GATEWAY_SESSION_KEY`, or with one
+  shorter than 32 characters, only the worker and the gateway fail to start. Optional settings: `AGENT_MAX_TURNS`
+  (turns it runs at once, 8), `AGENT_MODEL_TIMEOUT_SECONDS` (one model call, 120), `AGENT_SESSION_IDLE_HOURS` (a
+  session with no new row ends, 24) and `AGENT_HEARTBEAT_FILE` (its healthcheck's file). The backend gives the
+  worker's role its password from `DATABASE_AGENT_URL` at start-up, then unsets it.
 - **The vault's master key.** The executor makes the vault's master key at its first start and keeps it in the
   `vault_key` Docker volume, which only the executor mounts. Every credential the platform keeps is sealed to it:
   the stored secrets, the platform's SSH key, the desktop passwords, the notification secrets, the recordings' keys
@@ -83,6 +95,8 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   the `gateway` service, so nobody has to act.
 - It also adds `VAULT_TOKEN_GATEWAY` to `.env` when it is missing: the gateway asks the executor's vault door for
   the decision model's key with it. Without it the executor does not start.
+- It also adds `POSTGRES_AGENT_PASSWORD` and `VAULT_TOKEN_AGENT` to `.env` when they are missing and starts the
+  `agent` service, so nobody has to act. Without them Compose starts nothing.
 - It also adds the three older `VAULT_TOKEN_*` lines to `.env` when they are missing. At the first start after the
   upgrade the executor takes over the platform's SSH key: it seals the key file in the `ssh_key` volume to the
   vault, opens the sealed copy again to prove it, then deletes the file. The backend then re-seals, once, every

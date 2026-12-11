@@ -44,6 +44,13 @@ ANY_SIGNED_IN: dict[str, str] = {
     "POST /api/proposals/{proposal_id}/reject": (
         "the service checks that the person manages the proposal's group or that their own agent session made it"
     ),
+    "GET /api/agent-sessions/profiles": "the service checks that the person may start agent sessions",
+    "POST /api/agent-sessions": "the service checks that the person may start agent sessions",
+    "GET /api/agent-sessions/{session_id}": "the service lets only its own person, the Owner or an Auditor in",
+    "POST /api/agent-sessions/{session_id}/messages": (
+        "the service lets only its own person, the Owner or an Auditor in"
+    ),
+    "POST /api/agent-sessions/{session_id}/stop": "the service lets only its own person, the Owner or an Auditor in",
 }
 
 
@@ -140,6 +147,17 @@ def test_the_approval_policy_routes_need_a_visible_group_or_the_owner():
     policy = "/api/server-groups/{group_id}/approval-policy"
     assert requirements.get(("GET", policy)) == "group"
     assert requirements.get(("PUT", policy)) == "owner"
+
+
+def test_the_group_rule_routes_need_the_owner():
+    requirements = {
+        (method, context.path): access_requirement(context)
+        for context in api_routes(create_app())
+        for method in context.original_route.methods
+    }
+    rule = "/api/server-groups/{group_id}/agent-profiles"
+    assert requirements.get(("GET", rule)) == "owner"
+    assert requirements.get(("PUT", rule)) == "owner"
 
 
 def test_the_allowlist_routes_need_an_admin_of_the_servers_group():

@@ -1,33 +1,18 @@
 """The one place that asks a decision model, through LiteLLM: one request, no retry.
 
-Only this module imports litellm, so the collector, the logs worker and the executor never load it. Nothing here logs
-the command, the key or an exception's text.
+It takes litellm from app.core.litellm_quiet, so the collector, the logs worker and the executor never load it. Nothing
+here logs the command, the key or an exception's text.
 """
 
 import asyncio
-import logging
-import os
-import warnings
 from collections.abc import Mapping
 from typing import Any
 
-os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")  # no download of the price list at import
-# LiteLLM's types load lazily, at the first call, and pydantic warns about each of its ReadOnly items.
-warnings.filterwarnings("ignore", message=r".*using the `ReadOnly` qualifier", category=UserWarning)
-import litellm  # noqa: E402
-
-from app.decision.question import questions, read  # noqa: E402
-from app.gateway.classifier.model import Answer, Silent  # noqa: E402
+from app.core.litellm_quiet import litellm
+from app.decision.question import questions, read
+from app.gateway.classifier.model import Answer, Silent
 
 TEST_TIMEOUT_SECONDS = 10.0  # the Owner's Test waits longer than the gateway
-
-litellm.telemetry = False
-litellm.suppress_debug_info = True
-litellm.turn_off_message_logging = True
-for _name in ("LiteLLM", "LiteLLM Router", "LiteLLM Proxy"):
-    logging.getLogger(_name).disabled = True
-    # A logging config such as uvicorn's enables every existing logger again; it keeps a logger's filters.
-    logging.getLogger(_name).addFilter(lambda record: False)
 
 
 async def ask(model: str, api_base: str | None, key: str | None, command: str, timeout: float) -> Answer:

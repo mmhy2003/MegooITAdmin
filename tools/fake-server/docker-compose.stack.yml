@@ -46,3 +46,18 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+  # Stands in for the agents' model provider, on model_egress like the agent worker: an OpenAI-compatible
+  # /chat/completions that tours the gateway's tools (it lists the servers, runs uptime on the first one, then
+  # replies), and GET /received tells what it has received.
+  model-stub:
+    image: python:3.13-slim
+    command: ["python", "/model_stub.py"]
+    volumes:
+      - ./backend/tests/model_stub.py:/model_stub.py:ro
+    restart: unless-stopped
+    networks: [model_egress]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/received', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 5

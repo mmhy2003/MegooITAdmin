@@ -94,7 +94,7 @@ def _written(path: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
 
 
 async def plan_read_file(db: AsyncSession, identity: Identity, args: ReadFileArgs, model: DecisionModel | None) -> Plan:
-    [server] = await resolve_servers(db, identity.access, [args.server])
+    [server] = await resolve_servers(db, identity, [args.server])
     limit = args.max_kb * 1024
     # One byte past the limit, so a longer file is cut to the limit and answered truncated.
     command = f"{'sudo -n ' if args.as_root else ''}head -c {limit + 1} -- {shlex.quote(args.path)}"
@@ -114,7 +114,7 @@ async def plan_read_file(db: AsyncSession, identity: Identity, args: ReadFileArg
 async def plan_write_file(
     db: AsyncSession, identity: Identity, args: WriteFileArgs, model: DecisionModel | None
 ) -> Plan:
-    [server] = await resolve_servers(db, identity.access, [args.server])
+    [server] = await resolve_servers(db, identity, [args.server])
     return Plan(
         group_id=server.server_group_id,
         servers=(server,),

@@ -92,6 +92,12 @@ async def test_the_gateway_role_logs_in_and_is_not_a_superuser():
     assert [tuple(row) for row in rows] == [("megooitadmin_gateway", False)]
 
 
+async def test_the_agent_role_logs_in_and_is_not_a_superuser():
+    sql = "SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user"
+    rows = await _fetch(sql, variable="IMAGE_AGENT_DATABASE_URL")
+    assert [tuple(row) for row in rows] == [("megooitadmin_agent", False)]
+
+
 def _url(credentials: str) -> str:
     return f"postgresql+asyncpg://{credentials}@db:5432/{_env('DB_NAME')}"
 
@@ -156,6 +162,7 @@ VAULT_TOKENS = {
     "VAULT_TOKEN_COLLECTOR": "image-vault-collector-token-not-a-secret",
     "VAULT_TOKEN_LOGS": "image-vault-logs-token-not-a-secret-0001",
     "VAULT_TOKEN_GATEWAY": "image-vault-gateway-token-not-a-secret",
+    "VAULT_TOKEN_AGENT": "image-vault-agent-token-not-a-secret-0001",
 }
 
 
@@ -340,10 +347,17 @@ def _exec(*command: str) -> str:
     ).stdout.strip()
 
 
-def test_the_server_holds_none_of_the_owners_the_collectors_or_the_logs_url():
+def test_the_server_holds_none_of_the_other_roles_urls():
     names = {entry.split("=", 1)[0] for entry in _exec("cat", "/proc/1/environ").split("\0") if entry}
     assert "DATABASE_URL" in names
-    assert not names & {"DATABASE_OWNER_URL", "DATABASE_COLLECTOR_URL", "DATABASE_LOGS_URL", "DATABASE_EXECUTOR_URL"}
+    assert not names & {
+        "DATABASE_OWNER_URL",
+        "DATABASE_COLLECTOR_URL",
+        "DATABASE_LOGS_URL",
+        "DATABASE_EXECUTOR_URL",
+        "DATABASE_GATEWAY_URL",
+        "DATABASE_AGENT_URL",
+    }
 
 
 async def test_it_serves_without_the_auth_secret_key():

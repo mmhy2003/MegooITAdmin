@@ -5,11 +5,11 @@ from typing import Any, Literal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.access.permissions import Access
 from app.audit import RiskClass
 from app.gateway.classifier import Classification, DecisionModel, classify
 from app.gateway.classifier.paths import is_secret_path, mentions_secret_path
 from app.gateway.dispatch import ToolRefused
+from app.gateway.identity import Identity
 from app.gateway.proposals import SECRET_PATH, Ran, Step
 from app.gateway.tools.servers import resolve_server
 from app.inventory.models import Server
@@ -19,12 +19,12 @@ SERVERS_IN_SEVERAL_GROUPS = "servers_in_several_groups"
 FILE_WRITE_RULE = "file_write"
 
 
-async def resolve_servers(db: AsyncSession, access: Access, refs: Sequence[str]) -> tuple[Server, ...]:
+async def resolve_servers(db: AsyncSession, identity: Identity, refs: Sequence[str]) -> tuple[Server, ...]:
     """The servers named by `refs`, each once, in run order: lower(name), then ID. A hidden or missing server is
     refused as resolve_server refuses it; then a server that is not Linux, then servers of more than one group."""
     servers: dict = {}
     for ref in refs:
-        server = await resolve_server(db, access, ref)
+        server = await resolve_server(db, identity, ref)
         servers.setdefault(server.id, server)
     for server in servers.values():
         if server.os != "linux":

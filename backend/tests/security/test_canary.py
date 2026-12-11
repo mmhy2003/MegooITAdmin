@@ -3,7 +3,10 @@ keeps one holds a sealed blob, and each place to look of canary.py finds a canar
 feature that opens a credential runs once, every opening a caller may not ask is refused, and no form of any canary is
 in any place to look; no value is left outside the vault, and nothing but the re-seal reads the old key. A command
 sent to the decision model is in no log record, whether the model answers or not. A proposal that names the agent's
-secret, approved through the API and run end to end, leaves its canary nowhere."""
+secret, approved through the API and run end to end, leaves its canary nowhere. An agent session started through the
+API and answered by the worker, which lists the secrets and runs an approved command naming the agent's secret, leaves
+neither that canary nor its profile's provider key in a prompt, a transcript or any other place; the key reaches the
+model only in the Authorization header."""
 
 import ast
 import asyncio
@@ -17,10 +20,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from agents_helpers import ASKED, make_session, pending, profile_body, roles_of
 from alerts_helpers import make_alert, make_rule
 from auth_helpers import (
     PASSWORD,
     code_for,
+    events,
     make_group,
     make_server,
     make_user,
@@ -35,13 +40,24 @@ from decision_stub import DecisionStub
 from desktop_helpers import desktop_server, open_desktop
 from executor_helpers import approved_body, bearer, stored_secret
 from executor_helpers import server as executor_server
-from gateway_helpers import call, fake_server_in, gateway_with_executor, make_inventory, mcp_client
+from gateway_helpers import (
+    TEST_KEY,
+    call,
+    fake_server_in,
+    gateway_with_executor,
+    make_inventory,
+    make_person,
+    mcp_client,
+)
+from httpx import AsyncClient
 from logs_helpers import log_file
+from model_stub import ModelStub
 from remote_helpers import next_text, open_terminal, terminal_server
 from sinks import HttpSink, SmtpSink
 from socket_helpers import connect, serving
 from sqlalchemy import text
 from vault_door_helpers import (
+    AGENT_TOKEN,
     BACKEND_TOKEN,
     COLLECTOR_TOKEN,
     GATEWAY_TOKEN,
@@ -52,6 +68,8 @@ from vault_door_helpers import (
     vault_client,
 )
 
+from app.agents import actions as agent_actions
+from app.agents.worker.runner import Runner
 from app.audit import Actor, Event
 from app.audit.writer import record_alone
 from app.audit import RiskClass
@@ -78,6 +96,8 @@ pytestmark = pytest.mark.usefixtures("clean_alerts", "clean_decision_model")
 
 PLACE = {place.__name__: place for place in PLACES}
 DECISION_MODEL = "typesafe/jev-1.13"
+AGENT_MODEL = "openai/megoo-stub"
+REPORT_READY = {"tool_calls": [{"name": "report_ready", "arguments": {}}]}
 
 
 @dataclass(frozen=True)
@@ -109,11 +129,12 @@ async def plant_all(
     hook_base: str = "https://hooks.example.com",
     mail: tuple[str, int, str] = ("mail.example.com", 587, "starttls"),
     decision_base: str = "https://models.example.com",
+    agent_base: str = "https://models.example.com",
 ) -> tuple[list[Canary], dict[str, Stored]]:
     """Plants through the API a canary desktop password, webhook URL path (at hook_base), Telegram bot token, email
-    password (for the mail server at mail: host, port, security) and model key (for the decision model at
-    decision_base, switched on), enrols a second person's authenticator and opens a terminal for a recording key.
-    Returns the canaries and where each kind is kept."""
+    password (for the mail server at mail: host, port, security), model key (for the decision model at
+    decision_base, switched on) and provider key (of an agent profile at agent_base), enrols a second person's
+    authenticator and opens a terminal for a recording key. Returns the canaries and where each kind is kept."""
     desktop = fresh("desktop")
     webhook = fresh("webhook")
     telegram = Canary("telegram", b"987654:" + fresh("telegram").value)
@@ -151,6 +172,8 @@ async def plant_all(
         assert saved.status_code == 200, saved.text
         stored["model-key"] = Stored("decision_model", "api_key", 1)
 
+        provider_key, stored["agent-key"] = await plant_provider_key(browser, agent_base)
+
         shell = await terminal_server(browser, fake_server, group.id)
         async with serving(create_app()) as base:
             async with connect(base, "/api/ws/terminal", browser.cookies.get(COOKIE)) as ws:
@@ -175,13 +198,23 @@ async def plant_all(
         assert confirmed.status_code == 200, confirmed.text
     stored["totp"] = Stored("users", "totp_secret", ada.id)
 
-    return [desktop, webhook, telegram, email, model_key, Canary("totp", secret.encode())], stored
+    return [desktop, webhook, telegram, email, model_key, provider_key, Canary("totp", secret.encode())], stored
+
+
+async def plant_provider_key(browser, api_base: str) -> tuple[Canary, Stored]:
+    """Creates through the API, as the Owner's browser, an agent profile of the model at api_base whose provider key
+    is a canary. Returns the canary and where it is kept."""
+    provider_key = fresh("agent-key")
+    body = profile_body(name="Canary agent", model=AGENT_MODEL, api_base=api_base, api_key=provider_key.value.decode())
+    created = await browser.post("/api/agent-profiles", json=body)
+    assert created.status_code == 201, created.text
+    return provider_key, Stored("agent_profiles", "api_key", uuid.UUID(created.json()["id"]))
 
 
 async def test_every_kind_is_stored_as_a_sealed_blob(api, clock, seen, fake_server, fake_desktop):
     _, stored = await plant_all(api, clock, seen, fake_server, fake_desktop)
 
-    assert set(stored) == {"desktop", "webhook", "telegram", "email", "model-key", "recording", "totp"}
+    assert set(stored) == {"desktop", "webhook", "telegram", "email", "model-key", "agent-key", "recording", "totp"}
     async with owner_session() as session:
         for kind, where in stored.items():
             blob = await session.scalar(
@@ -252,6 +285,18 @@ def _in_a_valkey_key(kind: str):
     return put
 
 
+async def _in_a_prompt(canary: Canary, bench: Bench) -> None:
+    async with ModelStub() as stub, AsyncClient() as http:
+        bench.seen.hear(stub)
+        messages = [{"role": "user", "content": canary.value.decode()}]
+        await http.post(f"{stub.url}/v1/chat/completions", json={"model": AGENT_MODEL, "messages": messages})
+
+
+async def _in_a_transcript(canary: Canary, bench: Bench) -> None:
+    person = await make_person(f"{uuid.uuid4().hex[:8]}@example.com")
+    await make_session(person, None, ("user", {"text": canary.value.decode()}))
+
+
 async def _in_the_old_key_folder(canary: Canary, bench: Bench) -> None:
     leftover = Path(get_settings().ssh_key_file).parent / "id_ed25519.leftover"
     leftover.parent.mkdir(parents=True, exist_ok=True)
@@ -266,6 +311,8 @@ LEAKS = [
     (_in_an_answer, "api_answers"),
     (_in_a_valkey_message, "valkey"),
     *[(_in_a_valkey_key(kind), "valkey") for kind in ("string", "list", "hash", "set", "zset", "stream")],
+    (_in_a_prompt, "prompts"),
+    (_in_a_transcript, "transcripts"),
     (_in_the_old_key_folder, "old_key_folder"),
 ]
 
@@ -470,7 +517,7 @@ async def test_no_canary_leaks_through_any_feature(
     assert output == "[REDACTED:CANARY_SECRET]\n"
     assert any(table == "executions" for table, _ in await PLACE["tables"](seen))
 
-    # 10. Every opening the collector, the logs worker and the gateway may not ask, each refused.
+    # 10. Every opening the collector, the logs worker, the gateway and the agent worker may not ask, each refused.
     asks = {
         "ssh-key": None,
         "desktop-password": {"account_id": str(account_id)},
@@ -479,11 +526,13 @@ async def test_no_canary_leaks_through_any_feature(
         "recording-key": {"session_id": str(session_id)},
         "totp-check": {"user_id": str(stored["totp"].row_id), "code": "123456", "pending": False, "last_step": None},
         "model-key": None,
+        "agent-key": {"agent_profile_id": str(stored["agent-key"].row_id)},
     }
     callers_allowed = (
         ("collector", COLLECTOR_TOKEN, "ssh-key"),
         ("logs", LOGS_TOKEN, "ssh-key"),
         ("gateway", GATEWAY_TOKEN, "model-key"),
+        ("agent", AGENT_TOKEN, "agent-key"),
     )
     for caller, token, allowed in callers_allowed:
         async with vault_client(app, token) as client:
@@ -530,6 +579,7 @@ SEALED_COLUMNS = (
     ("notification_channels", "secret"),
     ("notification_email", "password"),
     ("decision_model", "api_key"),
+    ("agent_profiles", "api_key"),
     ("remote_sessions", "recording_key"),
     ("users", "totp_secret"),
     ("users", "totp_pending_secret"),
@@ -622,3 +672,77 @@ async def test_no_canary_leaks_through_a_proposal_run_end_to_end(
     assert not is_error, answer
     assert answer["steps"][0]["results"][0]["output"] == "[REDACTED:CANARY_SECRET]\n"
     await assert_nowhere([agent], seen)
+
+
+async def test_no_provider_key_or_agent_secret_leaks_through_an_agent_session(
+    api, clock, seen, worker_sessions, gateway_sessions, executor_sessions, executor, fake_server
+):
+    app = vault_app(executor_sessions)
+    use_door(caller_door(app, BACKEND_TOKEN))
+    inventory = await make_inventory()
+    group = inventory.staging.server_group_id
+    target = await fake_server_in(fake_server, group, "app-1")
+    agent = fresh("agent")
+    await stored_secret("CANARY_SECRET", agent.value, server_id=target.id, group_id=group)
+    proposal = {"servers": ["app-1"], "command": 'echo "$CANARY_SECRET"', "secrets": ["CANARY_SECRET"], **ASKED}
+
+    async with (
+        ModelStub() as stub,
+        gateway_with_executor(gateway_sessions, executor_sessions) as url,
+        signed_in(api, clock, "starter@example.com", "owner") as (_, starter),
+        signed_in(api, clock, "decider@example.com", "owner") as (_, decider),
+    ):
+        seen.hear(stub)
+        seen.watch(starter)
+        seen.watch(decider)
+
+        # 1. The provider key planted through the API, and the profile tested with it.
+        provider_key, stored = await plant_provider_key(starter, stub.url)
+        profile_id = stored.row_id
+        stub.script = [REPORT_READY]
+        tested = await starter.post(f"/api/agent-profiles/{profile_id}/test")
+        assert tested.status_code == 200 and tested.json()["ok"], tested.text
+
+        # 2. A session started through the API, answered by the worker's runner as the worker's role, with the
+        # vault door seen with the worker's token: it lists the secrets, proposes a command naming the agent's secret,
+        # which another Owner approves through the API, and replies.
+        started = await starter.post(
+            "/api/agent-sessions",
+            json={"agent_profile_id": str(profile_id), "message": "Check that CANARY_SECRET works on app-1"},
+        )
+        assert started.status_code == 200, started.text
+        session_id = uuid.UUID(started.json()["id"])
+        stub.script = [
+            {"tool_calls": [{"name": "list_secrets", "arguments": {}}]},
+            {"tool_calls": [{"name": "run_command", "arguments": proposal}]},
+            {"text": "The secret works."},
+        ]
+        settings = get_settings().model_copy(update={"gateway_url": url, "gateway_session_key": TEST_KEY})
+        use_door(caller_door(app, AGENT_TOKEN))
+        try:
+            turn = asyncio.create_task(Runner(worker_sessions, settings).run_turn(session_id))
+            waiting = await pending()
+            approved = await decider.post(f"/api/proposals/{waiting.tool_call_id}/approve", json={})
+            assert approved.status_code == 200, approved.text
+            await asyncio.wait_for(turn, 60)
+        finally:
+            use_door(caller_door(app, BACKEND_TOKEN))
+
+        # 3. Every route that answers about the session and the profile.
+        for path in ("/api/agent-sessions/profiles", f"/api/agent-sessions/{session_id}", "/api/agent-profiles"):
+            read = await starter.get(path)
+            assert read.status_code == 200, read.text
+
+    roles = await roles_of(session_id)
+    assert [role for role, _ in roles] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
+    assert [secret["name"] for secret in roles[2][1]["answer"]["secrets"]] == ["CANARY_SECRET"]
+    assert "[REDACTED:CANARY_SECRET]" in json.dumps(roles[4][1]["answer"])
+    assert roles[-1][1]["text"] == "The secret works."
+    assert [request["authorization"] for request in stub.requests] == [f"Bearer {provider_key.value.decode()}"] * 4
+    [tested_event] = await events(agent_actions.AGENT_PROFILE_TESTED)
+    assert tested_event.result == "success"
+    async with owner_session() as session:
+        openings = (await session.execute(text("SELECT caller FROM vault_openings WHERE kind = 'agent-key'"))).all()
+    assert sorted(caller for caller, in openings) == ["agent", "backend"]
+
+    await assert_nowhere([provider_key, agent], seen)

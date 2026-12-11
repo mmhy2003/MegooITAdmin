@@ -75,7 +75,7 @@ def _lines(source: dict[str, Any]) -> Callable[[dict[str, Any]], dict[str, Any]]
 
 
 async def plan_read_logs(db: AsyncSession, identity: Identity, args: ReadLogsArgs, model: DecisionModel | None) -> Plan:
-    [server] = await resolve_servers(db, identity.access, [args.server])
+    [server] = await resolve_servers(db, identity, [args.server])
     group_id = server.server_group_id
     if not identity.access.allows(Permission.VIEW_LOGS, group_id):
         raise Blocked(NOT_ALLOWED, server=server)

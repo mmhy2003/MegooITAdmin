@@ -1,7 +1,7 @@
-"""The callers' client of the executor's vault door (MITA-44): the backend, the collector, the logs worker and the
-gateway ask it, each with its own token (VAULT_TOKEN), to open one sealed blob or check one code. Every value comes back
-as a SecretValue, and every way the door can fail is one of four VaultErrors. Its logs name the kind and the outcome,
-never a value or the token.
+"""The callers' client of the executor's vault door (MITA-44): the backend, the collector, the logs worker, the gateway
+and the agent worker ask it, each with its own token (VAULT_TOKEN), to open one sealed blob or check one code. Every
+value comes back as a SecretValue, and every way the door can fail is one of four VaultErrors. Its logs name the kind
+and the outcome, never a value or the token.
 
 It also holds the re-seal flag: until the backend's re-seal has run, a blob that is not sealed yet means the vault is
 not ready, not that the value is lost."""
@@ -125,6 +125,11 @@ class VaultDoor:
         """The decision model's key."""
         answer = await self._ask("model-key")
         return SecretValue(_text(answer, "model-key", "key").encode())
+
+    async def agent_key(self, profile_id: UUID) -> SecretValue:
+        """An agent profile's provider key."""
+        answer = await self._ask("agent-key", {"agent_profile_id": str(profile_id)})
+        return SecretValue(_text(answer, "agent-key", "key").encode())
 
     async def recording_key(self, session_id: UUID) -> SecretValue:
         """The recording's raw 32-byte key."""

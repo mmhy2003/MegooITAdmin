@@ -11,6 +11,7 @@ path: the database's rule admits it, and no approval is asked. dispatch.py stays
 module writes through its helpers."""
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -357,7 +358,7 @@ async def propose(
         return await asyncio.shield(run)
     outcome = _undecided_outcome(spec.name, plan, decision)
     await _finish(sessions, identity, spec, plan, tool_call_id, outcome, source)
-    return outcome.answer, outcome.detail or outcome.state
+    return dataclasses.replace(outcome.answer, tool_call_id=tool_call_id), outcome.detail or outcome.state
 
 
 async def _ended(
@@ -371,8 +372,8 @@ async def _ended(
     source: Source,
 ) -> tuple[Answer, str]:
     async with sessions() as db:
-        await record_outcome(db, identity, spec.name, sent, risk_class, outcome, group_id, source)
-    return outcome.answer, outcome.detail or outcome.state
+        tool_call_id = await record_outcome(db, identity, spec.name, sent, risk_class, outcome, group_id, source)
+    return dataclasses.replace(outcome.answer, tool_call_id=tool_call_id), outcome.detail or outcome.state
 
 
 def _one_server(plan: Plan) -> Server | None:
@@ -515,7 +516,7 @@ async def _run(
         action=audit.TOOL_CALL_RUN,
         event_detail={"tool": spec.name, "executions": executions, "failed_at": failed_at},
         server=_one_server(plan),
-        answer=Answer(True, plan.shape(ran)),
+        answer=Answer(True, plan.shape(ran), tool_call_id),
     )
     await _finish(sessions, identity, spec, plan, tool_call_id, outcome, source)
     return outcome.answer, "run"

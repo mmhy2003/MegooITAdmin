@@ -51,8 +51,9 @@ Run these before any merge:
   start-up tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts
   PostgreSQL with TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
   `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role,
-  `TEST_DATABASE_EXECUTOR_URL` for the executor's role and `TEST_DATABASE_GATEWAY_URL` for the gateway's role. The
-  `image` set sets `IMAGE_EXECUTOR_DATABASE_URL` and `IMAGE_GATEWAY_DATABASE_URL` too.
+  `TEST_DATABASE_EXECUTOR_URL` for the executor's role, `TEST_DATABASE_GATEWAY_URL` for the gateway's role and
+  `TEST_DATABASE_AGENT_URL` for the worker's role. The `image` set sets `IMAGE_EXECUTOR_DATABASE_URL`,
+  `IMAGE_GATEWAY_DATABASE_URL` and `IMAGE_AGENT_DATABASE_URL` too.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start, and `APPROVAL_SWEEPER=false`, so the sweeper that marks undecided approvals past their time expired
   does not start either; the tests of each call `sweep()` themselves.
@@ -64,14 +65,20 @@ Run these before any merge:
   check: `megoocolab-runner services run web -- npm run test:image`.
 - **Stack** (`backend/`): `megoocolab-runner services run stack -- uv run pytest -m stack`. It starts the whole
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
-  The `stack` set passes four throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
-  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY`, in `megoocolab.toml`): only the executor holds all four, and each caller
-  only its own as `VAULT_TOKEN`. The checks prove that the internal `vault` network holds exactly the executor and
-  its four callers (the backend, the collector, the logs worker and the gateway), that `vault-door:8101` answers
+  The `stack` set passes five throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
+  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY`, `VAULT_TOKEN_AGENT`, in `megoocolab.toml`): only the executor holds all
+  five, and each caller only its own as `VAULT_TOKEN`. The checks prove that the internal `vault` network holds exactly
+  the executor and its five callers (the backend, the collector, the logs worker, the gateway and the agent worker,
+  service `agent`), that `vault-door:8101` answers
   there and not on the executor's `servers` or `exec` address, that no caller holds `AUTH_SECRET_KEY`, and that no
   container's log holds a canary after a code sign-in and a terminal. The `model_egress` network, which has a route
-  out, holds only the gateway: the stack set's `decision-stub` (`backend/tests/decision_stub.py`) stands in for the
-  decision model there, and a container on `sandbox` reaches neither it nor the internet.
+  out, holds only the gateway and the agent worker: the stack set's `decision-stub` (`backend/tests/decision_stub.py`)
+  stands in for the decision model there, and a container on `sandbox` reaches neither it nor the internet. Its
+  `model-stub` (`backend/tests/model_stub.py`, port 8091) stands in for an agent profile's model: the done-when check
+  starts an agent session whose model lists the servers and proposes `uptime` on the fake server, approves it, and
+  waits for the transcript's output and reply. The worker holds `GATEWAY_SESSION_KEY`, `GATEWAY_URL` and its own
+  role (`POSTGRES_AGENT_PASSWORD`), and its other settings (`AGENT_MAX_TURNS`, `AGENT_MODEL_TIMEOUT_SECONDS`,
+  `AGENT_SESSION_IDLE_HOURS`, `AGENT_HEARTBEAT_FILE`) keep their defaults.
   The backend tests set `VAULT_RESEAL=false` and point the callers' vault door client at the vault door app
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
@@ -87,14 +94,17 @@ Run these before any merge:
   door, which answers 409 and inserts nothing. The canary suite
   (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of every vault-held kind (the platform's SSH
   key, a desktop password, a webhook URL, a Telegram bot token, the email
-  password, a recording key, authenticator secrets) and an agent secret. It runs every feature that opens one once:
-  a code sign-in and an enrolment, a desktop, a channel test and a delivery, a terminal and its replay, a connection
-  test, a collector stream, a log source, an execution, and a proposal naming the agent secret, run end to end. It
-  also asks every opening the collector and the logs worker may not ask. It then finds no form of any canary in any
-  table, audit event, log record, API answer, vault door refusal, Valkey key or message, and no file in the old SSH
-  key folder. Every credential column holds only
-  sealed blobs, only `app/vault/legacy.py` calls `auth_key()`, and only the re-seal imports it. Phase 4 adds prompts
-  and transcripts to its places to look, and Phase 6 the search index. The secret-API suite sends a canary value
+  password, a model key, an agent profile's provider key, a recording key, authenticator secrets) and an agent
+  secret. It runs every feature that opens one once: a code sign-in and an enrolment, a desktop, a channel test and a
+  delivery, a terminal and its replay, a connection test, a collector stream, a log source, an execution, a proposal
+  naming the agent secret, run end to end, and an agent session started through the API and answered by the
+  worker's runner (a profile Test, `list_secrets`, an approved `run_command` naming the agent secret, a reply). It
+  also asks every opening the collector, the logs worker, the gateway and the agent worker may not ask. It then finds
+  no form of any canary in any table, audit event, log record, API answer, vault door refusal, prompt sent to an
+  agent's model, transcript row, Valkey key or message, and no file in the old SSH key folder; the provider key
+  reaches the model only in the Authorization header. Every credential column holds only
+  sealed blobs, only `app/vault/legacy.py` calls `auth_key()`, and only the re-seal imports it. Phase 6 adds the
+  search index to its places to look. The secret-API suite sends a canary value
   through every secrets route and refusal and finds it in no answer, event, log or table; no response model has a
   value field; and a secret created through the API is injected by the executor and its use shows in the usage log.
   The secret-leak suite runs commands through the executor's door and checks that an injected value stays out of
@@ -117,7 +127,10 @@ Run these before any merge:
   suite (`tests/security/test_gateway.py`) finds no canary value or session token in any tool answer, tool call
   row, event or log, the five server tools' answers, approvals and events included; the gateway's role cannot read
   `secret_values`, `agent_messages` or people's credentials, and cannot insert an execution or decide an approval;
-  and a hidden server answers as a missing one.
+  and a hidden server answers as a missing one, and so does a server of a group whose rule closes it to the
+  session's agent profile, for every tool that names a server, with no canary in its event. The database-privilege
+  suite also checks that the agent worker's role cannot read a provider key, a tool call, an approval, a secret value,
+  a vault key or the platform's SSH key, nor change or delete a transcript row.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
   `python tools/release/versions.py check`. `make release-check` runs `check` and `plan` and belongs to a release
   (step 6 below), because `plan` passes only there.
@@ -148,9 +161,9 @@ that file. CI does not replace the checks above: run them before you push.
   `EXECUTOR_GRANTS` (column grants in `EXECUTOR_COLUMN_GRANTS`). The worker's role `megooitadmin_agent` and the
   gateway's role `megooitadmin_gateway` come from migration 0024, created without login. The gateway's role now signs
   in: the entrypoint gives it the password of `DATABASE_GATEWAY_URL`, for the gateway service MITA-46 adds. The
-  worker's role keeps no login until its service arrives. A table either needs is granted in its migration and
-  declared in `AGENT_GRANTS` or `GATEWAY_GRANTS` (column grants in `AGENT_COLUMN_GRANTS` or `GATEWAY_COLUMN_GRANTS`) in
-  `backend/tests/security/test_db_privileges.py`.
+  worker's role signs in too: the entrypoint gives it the password of `DATABASE_AGENT_URL`. A table either needs is
+  granted in its migration and declared in `AGENT_GRANTS` or `GATEWAY_GRANTS` (column grants in `AGENT_COLUMN_GRANTS`
+  or `GATEWAY_COLUMN_GRANTS`) in `backend/tests/security/test_db_privileges.py`.
 
 ## Safety
 

@@ -32,6 +32,23 @@ def test_every_extra_set_equals_test():
             assert copy.get(key) == test.get(key), f"services.{name}: {key} differs from services.test"
 
 
+def test_every_test_set_names_each_roles_url():
+    sets = worker_sets.services()
+    for name in ["test", *worker_sets.extra_sets()]:
+        env = sets[name]["env"]
+        for variable in (
+            "TEST_DATABASE_URL",
+            "TEST_DATABASE_OWNER_URL",
+            "TEST_DATABASE_COLLECTOR_URL",
+            "TEST_DATABASE_LOGS_URL",
+            "TEST_DATABASE_EXECUTOR_URL",
+            "TEST_DATABASE_GATEWAY_URL",
+            "TEST_DATABASE_AGENT_URL",
+        ):
+            assert variable in env, f"services.{name}.env: {variable} is missing"
+    assert sets["test"]["env"]["TEST_DATABASE_AGENT_URL"].startswith("postgresql+asyncpg://megooitadmin_agent:")
+
+
 def test_the_extra_sets_are_numbered_from_one_without_a_gap():
     assert worker_sets.extra_sets() == [f"test-{k}" for k in range(1, 8)]
     assert worker_sets.max_workers() == 8

@@ -140,8 +140,16 @@ SSH_KEY_ORIGINS = ("created", "taken_over")
 # The platform's key signs in as the login account; the commands key, which only the executor holds, as a command
 # account.
 SSH_KEY_PURPOSES = ("platform", "commands")
-OPENING_KINDS = ("ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key", "model-key")
-OPENING_CALLERS = ("backend", "collector", "logs", "gateway")
+OPENING_KINDS = (
+    "ssh-key",
+    "desktop-password",
+    "channel-secret",
+    "email-password",
+    "recording-key",
+    "model-key",
+    "agent-key",
+)
+OPENING_CALLERS = ("backend", "collector", "logs", "gateway", "agent")
 
 
 def _in(values: tuple[str, ...]) -> str:

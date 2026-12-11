@@ -1090,5 +1090,111 @@ def test_0029_goes_down_and_up_and_takes_the_commands_key_with_it():
     ]
 
 
+def _agent_worker_objects() -> list:
+    return _fetch(
+        "SELECT (SELECT count(*) FROM information_schema.columns WHERE (table_name, column_name) IN ("
+        " ('agent_profiles', 'api_base'), ('agent_profiles', 'api_key'), ('agent_profiles', 'key_changed_at'),"
+        " ('agent_messages', 'input_tokens'), ('agent_messages', 'output_tokens'),"
+        " ('agent_messages', 'cost_microusd'), ('server_groups', 'agent_profile_rule'))),"
+        " to_regclass('server_group_agent_profiles') IS NOT NULL,"
+        " to_regclass('agent_sessions_open_idx') IS NOT NULL,"
+        " (SELECT pg_get_constraintdef(oid) LIKE '%agent-key%' FROM pg_constraint"
+        " WHERE conname = 'vault_openings_kind_check'),"
+        " has_table_privilege('megooitadmin_agent', 'agent_profiles', 'SELECT'),"
+        " has_table_privilege('megooitadmin_agent', 'audit_log', 'INSERT')"
+    )
+
+
+def test_0030_goes_down_and_up_again_and_takes_its_openings_with_it():
+    _execute("INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'agent-key', 'agent')")
+    command.downgrade(_config(), "0029")
+    try:
+        assert _agent_worker_objects() == [(0, False, False, False, True, False)]
+        assert _fetch("SELECT count(*) FROM vault_openings WHERE kind = 'agent-key' OR caller = 'agent'") == [(0,)]
+    finally:
+        upgrade_to_head()
+    assert _agent_worker_objects() == [(7, True, True, True, False, True)]
+
+
+def test_a_provider_key_cannot_be_saved_without_its_time():
+    _execute(
+        "INSERT INTO agent_profiles (id, name, backend, model)"
+        " VALUES (gen_random_uuid(), 'Migration probe profile 0030', 'litellm', 'openai/gpt-4o-mini')"
+    )
+    try:
+        with pytest.raises(IntegrityError, match="agent_profiles_key_check"):
+            _execute("UPDATE agent_profiles SET api_key = '\\x00' WHERE name = 'Migration probe profile 0030'")
+        with pytest.raises(IntegrityError, match="agent_profiles_key_check"):
+            _execute("UPDATE agent_profiles SET key_changed_at = now() WHERE name = 'Migration probe profile 0030'")
+    finally:
+        _execute("DELETE FROM agent_profiles WHERE name = 'Migration probe profile 0030'")
+
+
+@pytest.mark.parametrize(
+    ("role", "column", "value"),
+    [("user", "input_tokens", 3), ("assistant", "output_tokens", -1)],
+    ids=["usage-of-a-person", "below-0"],
+)
+def test_only_the_agents_messages_carry_usage_and_never_below_0(role: str, column: str, value: int):
+    _execute(
+        "INSERT INTO users (id, email, name, password_changed_at)"
+        " VALUES (gen_random_uuid(), 'probe-0030@example.com', 'Probe 0030', now())"
+    )
+    try:
+        _execute(
+            "INSERT INTO agent_sessions (id, user_id, profile_name, backend, model)"
+            " SELECT gen_random_uuid(), id, 'Probe', 'litellm', 'openai/gpt-4o-mini' FROM users"
+            " WHERE email = 'probe-0030@example.com'"
+        )
+        with pytest.raises(IntegrityError, match="agent_messages_usage_check"):
+            _execute(
+                f"INSERT INTO agent_messages (id, session_id, role, content, {column})"
+                f" SELECT gen_random_uuid(), s.id, '{role}', '\"hi\"', {value} FROM agent_sessions s"
+                " JOIN users u ON u.id = s.user_id WHERE u.email = 'probe-0030@example.com'"
+            )
+    finally:
+        # Its messages cascade.
+        _execute(
+            "DELETE FROM agent_sessions WHERE user_id IN (SELECT id FROM users WHERE email = 'probe-0030@example.com')"
+        )
+        _execute("DELETE FROM users WHERE email = 'probe-0030@example.com'")
+
+
+def test_a_groups_agent_profile_rule_is_all_or_listed_and_a_deleted_profile_leaves_it():
+    _execute("INSERT INTO server_groups (id, name) VALUES (gen_random_uuid(), 'Migration probe group 0030')")
+    _execute(
+        "INSERT INTO agent_profiles (id, name, backend, model)"
+        " VALUES (gen_random_uuid(), 'Migration probe profile 0030', 'litellm', 'openai/gpt-4o-mini')"
+    )
+    try:
+        assert _fetch("SELECT agent_profile_rule FROM server_groups WHERE name = 'Migration probe group 0030'") == [
+            ("all",)
+        ]
+        with pytest.raises(IntegrityError, match="server_groups_agent_profile_rule_check"):
+            _execute("UPDATE server_groups SET agent_profile_rule = 'some' WHERE name = 'Migration probe group 0030'")
+        _execute(
+            "INSERT INTO server_group_agent_profiles (server_group_id, agent_profile_id)"
+            " SELECT g.id, p.id FROM server_groups g, agent_profiles p"
+            " WHERE g.name = 'Migration probe group 0030' AND p.name = 'Migration probe profile 0030'"
+        )
+        _execute("DELETE FROM agent_profiles WHERE name = 'Migration probe profile 0030'")
+        assert _fetch(
+            "SELECT count(*) FROM server_group_agent_profiles r JOIN server_groups g ON g.id = r.server_group_id"
+            " WHERE g.name = 'Migration probe group 0030'"
+        ) == [(0,)]
+    finally:
+        _execute("DELETE FROM agent_profiles WHERE name = 'Migration probe profile 0030'")
+        _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0030'")
+
+
+def test_the_worker_opening_a_provider_key_is_recorded():
+    probe = "'00000000-0000-0000-0000-000000000030'"
+    _execute(f"INSERT INTO vault_openings (id, kind, caller) VALUES ({probe}, 'agent-key', 'agent')")
+    try:
+        assert _fetch(f"SELECT kind, caller FROM vault_openings WHERE id = {probe}") == [("agent-key", "agent")]
+    finally:
+        _execute(f"DELETE FROM vault_openings WHERE id = {probe}")
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

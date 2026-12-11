@@ -11,6 +11,7 @@ without its record. The log holds the agent session, the tool, the outcome and t
 argument's value or an answer."""
 
 import asyncio
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -29,7 +30,7 @@ from app.audit import AuditChainBusy, Result, RiskClass, Source, record
 from app.gateway import audit
 from app.gateway.classifier import DecisionModel
 from app.gateway.executor_door import ExecutorDoor
-from app.gateway.identity import Identity
+from app.gateway.identity import NOT_VISIBLE, Identity
 from app.inventory.models import Server
 
 if TYPE_CHECKING:
@@ -39,7 +40,6 @@ logger = logging.getLogger("app.gateway")
 
 UNKNOWN_TOOL = "unknown_tool"
 INVALID_ARGUMENTS = "invalid_arguments"
-NOT_VISIBLE = "not_visible"
 RECORD_FAILED = "record_failed"
 RECORD_ERRORS = (AuditChainBusy, SQLAlchemyError, OSError)
 
@@ -66,14 +66,17 @@ class ToolSpec:
 
 
 class ToolRefused(Exception):
-    """The tool cannot answer. `blocked` when the call named a server the person does not see: the agent gets the
-    reason, as for a server that does not exist, and the record says it was blocked."""
+    """The tool cannot answer. `blocked` when the call named a server the session may not work on: the agent gets the
+    reason, as for a server that does not exist, and the record says it was blocked, with `detail` saying why."""
 
-    def __init__(self, reason: str, *, blocked: bool = False, server: Server | None = None):
+    def __init__(
+        self, reason: str, *, blocked: bool = False, server: Server | None = None, detail: str = NOT_VISIBLE
+    ):
         super().__init__(reason)
         self.reason = reason
         self.blocked = blocked
         self.server = server
+        self.detail = detail
 
 
 @dataclass(frozen=True)
@@ -90,6 +93,7 @@ class CallContext:
 class Answer:
     ok: bool
     body: dict[str, Any] = field(default_factory=dict)  # the tool's answer, or {"error": reason}
+    tool_call_id: UUID | None = None  # the call's tool_calls row; None when it wrote none (an unknown tool)
 
 
 @dataclass(frozen=True)
@@ -178,12 +182,12 @@ async def _run(
     async with sessions() as db:
         try:
             outcome = await _outcome(db, identity, spec, sent, now)
-            await _write(db, identity, spec.name, sent, spec.risk_class, outcome, None, source, now=now)
+            row_id = await _write(db, identity, spec.name, sent, spec.risk_class, outcome, None, source, now=now)
             await db.commit()
         except RECORD_ERRORS:
             await db.rollback()
             raise
-    return outcome.answer, outcome.detail or outcome.state
+    return dataclasses.replace(outcome.answer, tool_call_id=row_id), outcome.detail or outcome.state
 
 
 async def _tool_call(
@@ -293,14 +297,14 @@ def invalid_outcome(spec: ToolSpec, sent: dict[str, Any], error: ValidationError
 
 
 def refused_outcome(spec_name: str, refused: ToolRefused) -> _Outcome:
-    """A tool that cannot answer: failed with its reason, or blocked for a server the person does not see."""
+    """A tool that cannot answer: failed with its reason, or blocked for a server the session may not work on."""
     if refused.blocked:
         server_id = str(refused.server.id) if refused.server is not None else None
         return _Outcome(
             state="blocked",
-            detail=NOT_VISIBLE,
+            detail=refused.detail,
             action=audit.TOOL_CALL_BLOCKED,
-            event_detail={"tool": spec_name, "reason": NOT_VISIBLE, "server_id": server_id},
+            event_detail={"tool": spec_name, "reason": refused.detail, "server_id": server_id},
             server=refused.server,
             answer=Answer(False, {"error": refused.reason}),
         )

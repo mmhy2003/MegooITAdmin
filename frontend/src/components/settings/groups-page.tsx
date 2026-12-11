@@ -1,7 +1,8 @@
 "use client";
 
-import { FileText, Gavel, Lock, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { Bot, FileText, Gavel, Lock, Pencil, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { AgentRuleDialog } from "@/components/settings/agent-rule-dialog";
 import { AllowlistDialog } from "@/components/settings/allowlist-dialog";
 import { ApprovalPolicyDialog } from "@/components/settings/approval-policy-dialog";
 import { DeleteGroupDialog } from "@/components/settings/delete-group-dialog";
@@ -55,6 +56,7 @@ export function GroupsPage() {
   const [protectedNames, setProtectedNames] = useState<ServerGroup | null>(null);
   const [policy, setPolicy] = useState<ServerGroup | null>(null);
   const [approvals, setApprovals] = useState<ServerGroup | null>(null);
+  const [agentRule, setAgentRule] = useState<ServerGroup | null>(null);
 
   const reload = useCallback(
     () =>
@@ -142,14 +144,24 @@ export function GroupsPage() {
                         </Button>
                         {/* Only the Owner is told who holds a role in a group, and only the Owner sets this. */}
                         {group.member_count !== null && (
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            aria-label={`Approvals of ${group.name}`}
-                            onClick={() => setApprovals(group)}
-                          >
-                            <Gavel aria-hidden />
-                          </Button>
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`Approvals of ${group.name}`}
+                              onClick={() => setApprovals(group)}
+                            >
+                              <Gavel aria-hidden />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              aria-label={`Agent profiles of ${group.name}`}
+                              onClick={() => setAgentRule(group)}
+                            >
+                              <Bot aria-hidden />
+                            </Button>
+                          </>
                         )}
                         <Button
                           variant="ghost"
@@ -219,6 +231,11 @@ export function GroupsPage() {
         approvers={approvals && approverCount(users, approvals.id)}
         open={approvals !== null}
         onOpenChange={(open) => !open && setApprovals(null)}
+      />
+      <AgentRuleDialog
+        group={agentRule}
+        open={agentRule !== null}
+        onOpenChange={(open) => !open && setAgentRule(null)}
       />
       <DeleteGroupDialog
         group={deleting}

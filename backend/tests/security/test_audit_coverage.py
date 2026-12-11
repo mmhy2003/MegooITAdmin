@@ -59,7 +59,7 @@ def test_the_gateway_app_has_exactly_its_two_routes():
     assert routes == {"POST /mcp", "GET /health"}
 
 
-def test_the_vault_door_has_exactly_its_nine_routes():
+def test_the_vault_door_has_exactly_its_ten_routes():
     # The vault door writes its own events and openings in its own transactions: this pins its routes.
     app = create_vault_app(vault_settings(), private_half=generate_master_key())
     routes = {f"{method} {route.path}" for route in api_routes(app) for method in route.methods}
@@ -71,6 +71,7 @@ def test_the_vault_door_has_exactly_its_nine_routes():
         "POST /internal/openings/recording-key",
         "POST /internal/openings/totp-check",
         "POST /internal/openings/model-key",
+        "POST /internal/openings/agent-key",
         "POST /internal/command-account-check",
         "GET /internal/health",
     }
@@ -122,6 +123,30 @@ def test_the_decision_model_routes_declare_their_events():
     assert declared[("GET", "/api/decision-model")] == set()
     assert declared[("PUT", "/api/decision-model")] == {"decision_model.changed"}
     assert declared[("POST", "/api/decision-model/test")] == {"decision_model.tested"}
+
+
+def test_the_agent_profile_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("GET", "/api/agent-profiles")] == set()
+    assert declared[("POST", "/api/agent-profiles")] == {"agent_profile.created"}
+    assert declared[("PUT", "/api/agent-profiles/{profile_id}")] == {"agent_profile.changed"}
+    assert declared[("DELETE", "/api/agent-profiles/{profile_id}")] == {"agent_profile.deleted"}
+    assert declared[("POST", "/api/agent-profiles/{profile_id}/test")] == {"agent_profile.tested"}
+
+
+def test_the_group_rule_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    rule = "/api/server-groups/{group_id}/agent-profiles"
+    assert declared[("GET", rule)] == set()
+    assert declared[("PUT", rule)] == {"server_group.agent_profiles_changed"}
 
 
 def test_the_approval_policy_routes_declare_their_events():

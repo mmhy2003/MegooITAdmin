@@ -10,6 +10,7 @@ services:
       DATABASE_LOGS_URL: postgresql+asyncpg://megooitadmin_logs:megooitadminlogs@db:5432/${DB_NAME}
       DATABASE_EXECUTOR_URL: postgresql+asyncpg://megooitadmin_executor:megooitadminexecutor@db:5432/${DB_NAME}
       DATABASE_GATEWAY_URL: postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@db:5432/${DB_NAME}
+      DATABASE_AGENT_URL: postgresql+asyncpg://megooitadmin_agent:megooitadminagent@db:5432/${DB_NAME}
     depends_on:
       db:
         condition: service_healthy

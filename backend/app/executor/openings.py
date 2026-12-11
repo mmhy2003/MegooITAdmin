@@ -10,6 +10,7 @@ from sqlalchemy import insert, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agents.models import AgentProfile
 from app.audit import record, source_of
 from app.auth import clock, totp
 from app.auth.models import User
@@ -25,13 +26,16 @@ from app.vault.sealing import DECISION_MODEL_ROW, EMAIL_ROW
 
 logger = logging.getLogger("app.executor.vault")
 
-KINDS = frozenset({"ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key", "model-key"})
+KINDS = frozenset(
+    {"ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key", "model-key", "agent-key"}
+)
 ALLOWED: dict[str, frozenset[str]] = {
     # totp-check and command-account-check open no value: they are checks only the backend may ask for.
     "backend": frozenset(KINDS | {"totp-check", "command-account-check"}),
     "collector": frozenset({"ssh-key"}),
     "logs": frozenset({"ssh-key"}),
     "gateway": frozenset({"model-key"}),
+    "agent": frozenset({"agent-key"}),
 }
 # Where each kind's blob is kept, besides the single rows of the SSH key, the email password and the model key. Each
 # is read with select(Model.id, column) only: the executor's role has column grants.
@@ -39,6 +43,7 @@ COLUMNS = {
     "desktop-password": DesktopAccount.password,
     "channel-secret": NotificationChannel.secret,
     "recording-key": RemoteSession.recording_key,
+    "agent-key": AgentProfile.api_key,
 }
 
 

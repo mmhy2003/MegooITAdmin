@@ -1,0 +1,172 @@
+"""What the worker reads and writes, as its own role: the session with its person, the profile, the transcript, and the
+transcript's new rows, each committed with its audit event. The profile and the person are read by the columns the
+role may select, never as whole rows: it may not read a provider key."""
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql import func
+
+from app.agents import audit
+from app.agents.driver import AgentSaid, ProfileNow, ToolAnswered
+from app.agents.models import TURN_END_EVENTS, AgentMessage, AgentProfile, AgentSession
+from app.agents.transcript import totals
+from app.audit import record
+from app.auth.models import User
+
+
+@dataclass(frozen=True)
+class SessionNow:
+    id: UUID
+    user_id: UUID
+    person_name: str
+    person_disabled: bool
+    profile_id: UUID | None
+    profile_name: str
+    model: str | None
+    title: str | None
+    ended_at: datetime | None
+
+
+async def read_session(db: AsyncSession, session_id: UUID) -> SessionNow | None:
+    query = (
+        select(AgentSession, User.name, User.disabled_at)
+        .join(User, User.id == AgentSession.user_id)
+        .where(AgentSession.id == session_id)
+    )
+    row = (await db.execute(query)).one_or_none()
+    if row is None:
+        return None
+    session, person_name, disabled_at = row
+    return SessionNow(
+        id=session.id,
+        user_id=session.user_id,
+        person_name=person_name,
+        person_disabled=disabled_at is not None,
+        profile_id=session.agent_profile_id,
+        profile_name=session.profile_name,
+        model=session.model,
+        title=session.title,
+        ended_at=session.ended_at,
+    )
+
+
+async def read_profile(db: AsyncSession, profile_id: UUID) -> ProfileNow | None:
+    query = select(
+        AgentProfile.id,
+        AgentProfile.name,
+        AgentProfile.backend,
+        AgentProfile.model,
+        AgentProfile.api_base,
+        AgentProfile.key_changed_at,
+        AgentProfile.system_instructions,
+        AgentProfile.timeout_seconds,
+        AgentProfile.max_commands,
+        AgentProfile.token_budget,
+    ).where(AgentProfile.id == profile_id)
+    row = (await db.execute(query)).one_or_none()
+    if row is None:
+        return None
+    return ProfileNow(
+        id=row.id,
+        name=row.name,
+        backend=row.backend,
+        model=row.model,
+        api_base=row.api_base,
+        key_set=row.key_changed_at is not None,
+        system_instructions=row.system_instructions,
+        timeout_seconds=row.timeout_seconds,
+        max_commands=row.max_commands,
+        token_budget=row.token_budget,
+    )
+
+
+async def read_transcript(db: AsyncSession, session_id: UUID) -> tuple[tuple[int, str, Any], ...]:
+    query = (
+        select(AgentMessage.seq, AgentMessage.role, AgentMessage.content)
+        .where(AgentMessage.session_id == session_id)
+        .order_by(AgentMessage.seq)
+    )
+    return tuple((row.seq, row.role, row.content) for row in await db.execute(query))
+
+
+async def read_totals(db: AsyncSession, session_id: UUID) -> tuple[int, int, int | None]:
+    """The session's input and output tokens so far, and their cost: None when no row has one."""
+    query = select(AgentMessage.input_tokens, AgentMessage.output_tokens, AgentMessage.cost_microusd).where(
+        AgentMessage.session_id == session_id
+    )
+    return totals((await db.execute(query)).all())
+
+
+async def _added(db: AsyncSession, row: AgentMessage) -> int:
+    db.add(row)
+    await db.flush()
+    return row.seq
+
+
+async def write_said(db: AsyncSession, s: SessionNow, said: AgentSaid) -> int:
+    """The agent's answer, as an assistant row with its usage, and agent_message.sent, in one commit. Returns its
+    seq."""
+    content = {
+        "text": said.text,
+        "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in said.tool_calls],
+    }
+    seq = await _added(
+        db,
+        AgentMessage(
+            session_id=s.id,
+            role="assistant",
+            content=content,
+            input_tokens=said.input_tokens,
+            output_tokens=said.output_tokens,
+            cost_microusd=said.cost_microusd,
+        ),
+    )
+    # record() last: it holds the audit chain lock until the commit.
+    await record(db, audit.message_sent(s, seq, said))
+    await db.commit()
+    return seq
+
+
+async def write_answered(db: AsyncSession, s: SessionNow, answered: ToolAnswered) -> int:
+    """A tool's answer, as a tool row linked to its tool call. The gateway's tool_call event covers it."""
+    content = {
+        "call_id": answered.call_id,
+        "tool": answered.tool,
+        "is_error": answered.is_error,
+        "answer": answered.answer,
+        "nonce": answered.nonce,
+    }
+    seq = await _added(
+        db, AgentMessage(session_id=s.id, role="tool", content=content, tool_call_id=answered.tool_call_id)
+    )
+    await db.commit()
+    return seq
+
+
+async def write_note(
+    db: AsyncSession, s: SessionNow, event: str, reason: str | None = None, *, end_session: bool = False
+) -> int:
+    """A note, with agent_session.turn_ended when it ends a turn; with `end_session`, the session ends too, with a
+    session_ended note of the same reason and agent_session.ended. One commit. Returns the note's seq."""
+    seq = await _added(db, AgentMessage(session_id=s.id, role="system", content={"event": event, "reason": reason}))
+    if end_session and event != "session_ended":
+        content = {"event": "session_ended", "reason": reason}
+        await _added(db, AgentMessage(session_id=s.id, role="system", content=content))
+    if end_session:
+        await db.execute(
+            update(AgentSession)
+            .where(AgentSession.id == s.id)
+            .values(ended_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
+    if event in TURN_END_EVENTS and event != "session_ended":
+        await record(db, audit.turn_ended(s, event, reason))
+    if end_session:
+        await record(db, audit.session_ended(s, reason, await read_totals(db, s.id)))
+    await db.commit()
+    return seq

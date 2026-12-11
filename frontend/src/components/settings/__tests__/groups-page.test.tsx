@@ -307,6 +307,29 @@ describe("GroupsPage", () => {
     const staging = within(await screen.findByRole("row", { name: /staging/ }));
     expect(staging.getByRole("button", { name: "Remote access of staging" })).toBeInTheDocument();
     expect(staging.queryByRole("button", { name: "Approvals of staging" })).not.toBeInTheDocument();
+    expect(staging.queryByRole("button", { name: "Agent profiles of staging" })).not.toBeInTheDocument();
+  });
+
+  it("opens a group's agent profiles from its button, after Approvals", async () => {
+    vi.mocked(apiFetch).mockImplementation(async (path: string) => {
+      if (path === "/server-groups/g-production/agent-profiles") {
+        return { rule: "listed", profiles: [{ id: "p-local", name: "Local", model: "ollama/qwen3", allowed: true }] };
+      }
+      if (path === "/server-groups") return [PRODUCTION, STAGING];
+      if (path === "/users") return USERS;
+      throw new Error(`unexpected ${path}`);
+    });
+    render(<GroupsPage />);
+    const user = userEvent.setup();
+
+    const production = within(await screen.findByRole("row", { name: /production/ }));
+    const buttons = production.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+    expect(buttons.indexOf("Agent profiles of production")).toBe(buttons.indexOf("Approvals of production") + 1);
+    await user.click(production.getByRole("button", { name: "Agent profiles of production" }));
+
+    expect(screen.getByRole("heading", { name: "Agent profiles of production" })).toBeInTheDocument();
+    expect(await screen.findByRole("radio", { name: "Only these" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Local/ })).toBeChecked();
   });
 
   it("names the people who hold a role in a group before deleting it", async () => {
