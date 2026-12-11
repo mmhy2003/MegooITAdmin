@@ -11,6 +11,7 @@ without its record. The log holds the agent session, the tool, the outcome and t
 argument's value or an answer."""
 
 import asyncio
+import dataclasses
 import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -92,6 +93,7 @@ class CallContext:
 class Answer:
     ok: bool
     body: dict[str, Any] = field(default_factory=dict)  # the tool's answer, or {"error": reason}
+    tool_call_id: UUID | None = None  # the call's tool_calls row; None when it wrote none (an unknown tool)
 
 
 @dataclass(frozen=True)
@@ -180,12 +182,12 @@ async def _run(
     async with sessions() as db:
         try:
             outcome = await _outcome(db, identity, spec, sent, now)
-            await _write(db, identity, spec.name, sent, spec.risk_class, outcome, None, source, now=now)
+            row_id = await _write(db, identity, spec.name, sent, spec.risk_class, outcome, None, source, now=now)
             await db.commit()
         except RECORD_ERRORS:
             await db.rollback()
             raise
-    return outcome.answer, outcome.detail or outcome.state
+    return dataclasses.replace(outcome.answer, tool_call_id=row_id), outcome.detail or outcome.state
 
 
 async def _tool_call(
