@@ -1,7 +1,7 @@
 """The password step: `python -m app.core.db_roles` gives the API role LOGIN and the password of DATABASE_URL, the
 collector role LOGIN and the password of DATABASE_COLLECTOR_URL, the logs role LOGIN and the password of
-DATABASE_LOGS_URL, the executor role LOGIN and the password of DATABASE_EXECUTOR_URL, and the gateway role LOGIN and the
-password of DATABASE_GATEWAY_URL."""
+DATABASE_LOGS_URL, the executor role LOGIN and the password of DATABASE_EXECUTOR_URL, the gateway role LOGIN and the
+password of DATABASE_GATEWAY_URL, and the worker's role LOGIN and the password of DATABASE_AGENT_URL."""
 
 import asyncio
 import os
@@ -19,12 +19,14 @@ from sqlalchemy.engine import make_url
 
 from app.core.config import Settings
 from app.core.db_roles import (
+    AGENT_ROLE,
     API_ROLE,
     COLLECTOR_ROLE,
     EXECUTOR_ROLE,
     GATEWAY_ROLE,
     LOGS_ROLE,
     ApiRoleError,
+    sync_agent_role_password,
     sync_api_role_password,
     sync_collector_role_password,
     sync_executor_role_password,
@@ -43,6 +45,8 @@ LOGS_PASSWORD = "megooitadminlogs"
 EXECUTOR_PASSWORD = "megooitadminexecutor"
 # The gateway role's password in the same set.
 GATEWAY_PASSWORD = "megooitadmingateway"
+# The worker's role's password in the same set.
+AGENT_PASSWORD = "megooitadminagent"
 
 
 def _url(user: str, password: str) -> str:
@@ -57,6 +61,7 @@ def _settings(
     database_logs_url: str | None = None,
     database_executor_url: str | None = None,
     database_gateway_url: str | None = None,
+    database_agent_url: str | None = None,
 ) -> Settings:
     return Settings(
         database_url=database_url,
@@ -65,6 +70,7 @@ def _settings(
         database_logs_url=database_logs_url,
         database_executor_url=database_executor_url,
         database_gateway_url=database_gateway_url,
+        database_agent_url=database_agent_url,
     )
 
 
@@ -77,12 +83,14 @@ def restored_password(database_at_head):
         _url(LOGS_ROLE, LOGS_PASSWORD),
         _url(EXECUTOR_ROLE, EXECUTOR_PASSWORD),
         _url(GATEWAY_ROLE, GATEWAY_PASSWORD),
+        _url(AGENT_ROLE, AGENT_PASSWORD),
     )
     sync_api_role_password(settings)
     sync_collector_role_password(settings)
     sync_logs_role_password(settings)
     sync_executor_role_password(settings)
     sync_gateway_role_password(settings)
+    sync_agent_role_password(settings)
 
 
 def _login(password: str, role: str = API_ROLE) -> str:
@@ -250,5 +258,43 @@ def test_without_the_gateway_url_the_step_says_so_and_exits_0():
     assert result.returncode == 0, result.stderr
     assert (
         "DATABASE_GATEWAY_URL is not set: megooitadmin_gateway keeps no login, so the gateway cannot sign in."
+        in result.stdout
+    )
+
+
+def test_the_agent_role_gets_login_and_its_password():
+    settings = _settings(_url(API_ROLE, PASSWORD), database_agent_url=_url(AGENT_ROLE, "changedagentpassword"))
+    assert sync_agent_role_password(settings) is True
+    assert _login("changedagentpassword", role=AGENT_ROLE) == AGENT_ROLE
+
+
+def test_an_agent_url_with_another_user_is_refused():
+    settings = _settings(_url(API_ROLE, PASSWORD), database_agent_url=os.environ["DATABASE_OWNER_URL"])
+    with pytest.raises(ApiRoleError, match="DATABASE_AGENT_URL must connect as megooitadmin_agent"):
+        sync_agent_role_password(settings)
+
+
+def test_without_the_agent_url_the_role_is_left_as_it_is():
+    settings = _settings(_url(API_ROLE, PASSWORD))
+    assert sync_agent_role_password(settings) is False
+    assert _login(AGENT_PASSWORD, role=AGENT_ROLE) == AGENT_ROLE
+
+
+def test_the_step_sets_the_agent_roles_password():
+    result = subprocess.run(
+        [sys.executable, "-m", "app.core.db_roles"], cwd=BACKEND, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Set the password of megooitadmin_agent." in result.stdout
+
+
+def test_without_the_agent_url_the_step_says_so_and_exits_0():
+    env = {name: value for name, value in os.environ.items() if name != "DATABASE_AGENT_URL"}
+    result = subprocess.run(
+        [sys.executable, "-m", "app.core.db_roles"], cwd=BACKEND, env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        "DATABASE_AGENT_URL is not set: megooitadmin_agent keeps no login, so the agent worker cannot sign in."
         in result.stdout
     )

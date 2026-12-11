@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     gateway_port: int = Field(default=8200, ge=1, le=65535)
     # The gateway role's URL, for the entrypoint's password step only (DATABASE_GATEWAY_URL). The API never gets it.
     database_gateway_url: str | None = None
+    # The worker's role's URL, for the entrypoint's password step only (DATABASE_AGENT_URL). The API never gets it.
+    database_agent_url: str | None = None
     # Touched by the collector after each read of servers; its healthcheck reads its age.
     collector_heartbeat_file: str = "/tmp/megooitadmin-collector.heartbeat"
     # Touched by the logs worker's hub every second; its healthcheck reads its age.
