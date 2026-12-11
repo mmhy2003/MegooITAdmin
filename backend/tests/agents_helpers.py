@@ -1,14 +1,21 @@
-"""Shared helpers of the agents' tests: a profile's body as the Settings page sends it, and a profile inserted as the
-owner, with its provider key sealed as the API seals it."""
+"""Shared helpers of the agents' tests: a profile's body as the Settings page sends it, a profile inserted as the
+owner, with its provider key sealed as the API seals it, and a driver's turn with a session token signed with the
+gateway tests' key."""
 
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 from uuid import UUID, uuid4
 
 from conftest import owner_session
+from gateway_helpers import TEST_KEY
 from sqlalchemy import func
 
+from app.agents.driver import ProfileNow, Turn
 from app.agents.models import AgentProfile
+from app.gateway import tokens
 from app.vault.sealing import seal_value
+from app.vault.value import SecretValue
 
 
 def profile_body(**over: Any) -> dict[str, Any]:
@@ -57,3 +64,49 @@ async def make_profile(
         )
         await session.commit()
     return profile_id
+
+
+def profile_now(api_base: str | None, **over: Any) -> ProfileNow:
+    """A LiteLLM profile as a turn sees it, with the model at `api_base`; `over` replaces fields."""
+    return replace(
+        ProfileNow(
+            id=uuid4(),
+            name="probe",
+            backend="litellm",
+            model="openai/megoo-stub",
+            api_base=api_base,
+            key_set=False,
+            system_instructions=None,
+            timeout_seconds=600,
+            max_commands=20,
+            token_budget=2_000_000,
+        ),
+        **over,
+    )
+
+
+def turn_for(
+    session_id: UUID,
+    profile: ProfileNow,
+    transcript: Sequence[tuple[int, str, Any]],
+    url: str,
+    model: str = "openai/megoo-stub",
+    *,
+    key: str | None = "sk-test",
+    tokens_used: int = 0,
+    model_timeout: float = 30,
+    session_token: str | None = None,
+) -> Turn:
+    """The turn of the agent session on the gateway at `url`, with the profile running `model` with the provider key
+    `key` (LiteLLM's openai provider wants one), and the session's token signed with TEST_KEY unless `session_token`
+    replaces it."""
+    return Turn(
+        session_id=session_id,
+        profile=replace(profile, model=model),
+        provider_key=None if key is None else SecretValue(key.encode()),
+        transcript=tuple(transcript),
+        gateway_url=url,
+        session_token=tokens.make(TEST_KEY, session_id) if session_token is None else session_token,
+        tokens_used=tokens_used,
+        model_timeout=model_timeout,
+    )

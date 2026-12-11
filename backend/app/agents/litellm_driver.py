@@ -1,11 +1,146 @@
 """The LiteLLM driver: MegooITAdmin's own agent loop, which asks the model, runs its tool calls on the gateway and feeds
-the answers back."""
+the answers back.
 
+Each answer's tool calls run in order. A proposal waits for a person, and that wait is not active time; a read tool
+gets what is left of it. The turn ends on a reply with no tool call, on a limit or on a failure. Nothing here logs the
+messages, the answers or the key: one info line per turn end names the session, the outcome and the reason."""
+
+import asyncio
+import logging
 from collections.abc import AsyncIterator
+from typing import Any, Literal
 
-from app.agents.driver import Turn, TurnEvent
+from app.agents import gateway_client, model_client, prompt
+from app.agents.driver import AgentSaid, ToolAnswered, Turn, TurnEnded, TurnEvent
+from app.agents.limits import TurnBudget
+from app.agents.model_client import ModelFailed, ToolCallAsked
+from app.agents.models import PROPOSAL_TOOLS
+
+logger = logging.getLogger(__name__)
 
 
 class LiteLlmDriver:
-    def run_turn(self, turn: Turn) -> AsyncIterator[TurnEvent]:
-        raise NotImplementedError
+    async def run_turn(self, turn: Turn) -> AsyncIterator[TurnEvent]:
+        profile = turn.profile
+        budget = TurnBudget(
+            timeout_seconds=profile.timeout_seconds,
+            max_commands=profile.max_commands,
+            token_budget=profile.token_budget,
+            tokens_used=turn.tokens_used,
+        )
+        if budget.tokens_exhausted():
+            yield _ended(turn, "limit_reached", "token_budget", end_session=True)
+            return
+        try:
+            async with gateway_client.connect(turn.gateway_url, turn.session_token) as gateway:
+                async for event in _loop(turn, budget, gateway):
+                    yield event
+        except gateway_client.GatewayUnavailable:
+            yield _ended(turn, "turn_failed", "gateway_unavailable")
+
+
+async def _loop(
+    turn: Turn, budget: TurnBudget, gateway: gateway_client.GatewaySession
+) -> AsyncIterator[TurnEvent]:
+    profile = turn.profile
+    key = turn.provider_key.reveal().decode() if turn.provider_key is not None else None
+    tools = await gateway.tools()
+    history: list[tuple[int, str, Any]] = list(turn.transcript)
+    seq = max((row[0] for row in history), default=0)
+    while True:
+        limit = budget.take_model_call()
+        if limit is not None:
+            yield _ended(turn, "limit_reached", limit)
+            return
+        remaining = budget.remaining_seconds()
+        if remaining == 0:
+            yield _ended(turn, "limit_reached", "timeout")
+            return
+        timeout = turn.model_timeout if remaining is None else min(turn.model_timeout, remaining)
+        try:
+            answer = await model_client.complete(
+                profile.model or "",
+                profile.api_base,
+                key,
+                prompt.build(profile.system_instructions, history),
+                tools,
+                timeout,
+            )
+        except ModelFailed as failed:
+            if failed.reason == "too_slow" and remaining is not None and remaining <= turn.model_timeout:
+                yield _ended(turn, "limit_reached", "timeout")
+            else:
+                yield _ended(turn, "turn_failed", failed.reason)
+            return
+        yield AgentSaid(
+            text=answer.text,
+            tool_calls=answer.tool_calls,
+            input_tokens=answer.input_tokens,
+            output_tokens=answer.output_tokens,
+            cost_microusd=answer.cost_microusd,
+        )
+        seq += 1
+        history.append((seq, "assistant", {"text": answer.text, "tool_calls": [_asked(c) for c in answer.tool_calls]}))
+        budget.add_tokens(answer.input_tokens + answer.output_tokens)
+        if budget.tokens_exhausted():
+            yield _ended(turn, "limit_reached", "token_budget", end_session=True)
+            return
+        if not answer.tool_calls:
+            _log(turn, "replied", None)
+            return
+        for call in answer.tool_calls:
+            if call.arguments is None:
+                is_error, result, tool_call_id = True, {"error": "invalid_arguments"}, None
+            elif call.name in PROPOSAL_TOOLS:
+                limit = budget.take_proposal()
+                if limit is not None:
+                    yield _ended(turn, "limit_reached", limit)
+                    return
+                with budget.waiting():
+                    told = await gateway.call(call.name, call.arguments)
+                is_error, result, tool_call_id = told.is_error, told.answer, told.tool_call_id
+            else:
+                try:
+                    told = await asyncio.wait_for(gateway.call(call.name, call.arguments), budget.remaining_seconds())
+                except TimeoutError:
+                    yield _ended(turn, "limit_reached", "timeout")
+                    return
+                is_error, result, tool_call_id = told.is_error, told.answer, told.tool_call_id
+            answered = ToolAnswered(
+                call_id=call.id,
+                tool=call.name,
+                is_error=is_error,
+                answer=result,
+                tool_call_id=tool_call_id,
+                nonce=prompt.new_nonce(),
+            )
+            yield answered
+            seq += 1
+            history.append(
+                (
+                    seq,
+                    "tool",
+                    {
+                        "call_id": answered.call_id,
+                        "tool": answered.tool,
+                        "is_error": answered.is_error,
+                        "answer": answered.answer,
+                        "nonce": answered.nonce,
+                    },
+                )
+            )
+
+
+def _asked(call: ToolCallAsked) -> dict[str, Any]:
+    return {"id": call.id, "name": call.name, "arguments": call.arguments}
+
+
+def _ended(
+    turn: Turn, event: Literal["turn_failed", "limit_reached"], reason: str, *, end_session: bool = False
+) -> TurnEnded:
+    _log(turn, event, reason)
+    return TurnEnded(event, reason, end_session=end_session)
+
+
+def _log(turn: Turn, outcome: str, reason: str | None) -> None:
+    logger.info("agent turn ended session=%s outcome=%s reason=%s", turn.session_id, outcome, reason)
