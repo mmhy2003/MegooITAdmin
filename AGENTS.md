@@ -88,14 +88,17 @@ Run these before any merge:
   door, which answers 409 and inserts nothing. The canary suite
   (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of every vault-held kind (the platform's SSH
   key, a desktop password, a webhook URL, a Telegram bot token, the email
-  password, a recording key, authenticator secrets) and an agent secret. It runs every feature that opens one once:
-  a code sign-in and an enrolment, a desktop, a channel test and a delivery, a terminal and its replay, a connection
-  test, a collector stream, a log source, an execution, and a proposal naming the agent secret, run end to end. It
-  also asks every opening the collector and the logs worker may not ask. It then finds no form of any canary in any
-  table, audit event, log record, API answer, vault door refusal, Valkey key or message, and no file in the old SSH
-  key folder. Every credential column holds only
-  sealed blobs, only `app/vault/legacy.py` calls `auth_key()`, and only the re-seal imports it. Phase 4 adds prompts
-  and transcripts to its places to look, and Phase 6 the search index. The secret-API suite sends a canary value
+  password, a model key, an agent profile's provider key, a recording key, authenticator secrets) and an agent
+  secret. It runs every feature that opens one once: a code sign-in and an enrolment, a desktop, a channel test and a
+  delivery, a terminal and its replay, a connection test, a collector stream, a log source, an execution, a proposal
+  naming the agent secret, run end to end, and an agent session started through the API and answered by the
+  worker's runner (a profile Test, `list_secrets`, an approved `run_command` naming the agent secret, a reply). It
+  also asks every opening the collector, the logs worker, the gateway and the agent worker may not ask. It then finds
+  no form of any canary in any table, audit event, log record, API answer, vault door refusal, prompt sent to an
+  agent's model, transcript row, Valkey key or message, and no file in the old SSH key folder; the provider key
+  reaches the model only in the Authorization header. Every credential column holds only
+  sealed blobs, only `app/vault/legacy.py` calls `auth_key()`, and only the re-seal imports it. Phase 6 adds the
+  search index to its places to look. The secret-API suite sends a canary value
   through every secrets route and refusal and finds it in no answer, event, log or table; no response model has a
   value field; and a secret created through the API is injected by the executor and its use shows in the usage log.
   The secret-leak suite runs commands through the executor's door and checks that an injected value stays out of
@@ -118,7 +121,10 @@ Run these before any merge:
   suite (`tests/security/test_gateway.py`) finds no canary value or session token in any tool answer, tool call
   row, event or log, the five server tools' answers, approvals and events included; the gateway's role cannot read
   `secret_values`, `agent_messages` or people's credentials, and cannot insert an execution or decide an approval;
-  and a hidden server answers as a missing one.
+  and a hidden server answers as a missing one, and so does a server of a group whose rule closes it to the
+  session's agent profile, for every tool that names a server, with no canary in its event. The database-privilege
+  suite also checks that the agent worker's role cannot read a provider key, a tool call, an approval, a secret value,
+  a vault key or the platform's SSH key, nor change or delete a transcript row.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
   `python tools/release/versions.py check`. `make release-check` runs `check` and `plan` and belongs to a release
   (step 6 below), because `plan` passes only there.

@@ -3,11 +3,13 @@
 A canary is a fresh random value planted as a credential. After the features ran, assert_nowhere searches every place
 to look for every form of every canary (forms() of test_secret_leak.py) and fails on the first one it finds. A canary
 may be only where the design allows it: the executor's memory, the vault door's answer to an allowed caller, the
-handshake to guacd, the outgoing message to the mail server, the webhook or Telegram, and the enrolment answer that
-shows a new authenticator secret once (Seen.allowed). None of those is a place to look."""
+handshake to guacd, the outgoing message to the mail server, the webhook or Telegram, the enrolment answer that
+shows a new authenticator secret once (Seen.allowed), and the Authorization header of a request to an agent's model,
+which carries the provider key. None of those is a place to look; the bodies of those requests, the prompts, are."""
 
 import asyncio
 import base64
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -58,13 +60,15 @@ class Seen:
     answers: (request id, where, text) of every answer of a watched client, its headers and its body.
     door_refusals: (where, text) of every answer of the vault door to a caller it refused.
     messages: (channel, data) of every Valkey message, from a PSUBSCRIBE * listener started before the features.
-    allowed: the request IDs of the answers that may show a canary by design (the enrolment answer)."""
+    allowed: the request IDs of the answers that may show a canary by design (the enrolment answer).
+    models: the model stubs whose received requests are read as prompts (model_stub.ModelStub.requests)."""
 
     caplog: pytest.LogCaptureFixture
     answers: list[tuple[str, str, str]] = field(default_factory=list)
     door_refusals: list[tuple[str, str]] = field(default_factory=list)
     messages: list[tuple[str, str]] = field(default_factory=list)
     allowed: set[str] = field(default_factory=set)
+    models: list = field(default_factory=list)
     _drained: asyncio.Event | None = None
 
     def watch(self, client: AsyncClient) -> None:
@@ -82,6 +86,10 @@ class Seen:
 
         client.event_hooks["request"].append(tag)
         client.event_hooks["response"].append(collect)
+
+    def hear(self, stub) -> None:
+        """Reads the body of every request the model stub receives as a prompt, a place to look."""
+        self.models.append(stub)
 
     def allow(self, response: Response) -> None:
         """Exempts one answer of a watched client: it shows a value by design."""
@@ -167,6 +175,27 @@ async def door_refusals(seen: Seen) -> list[tuple[str, str]]:
     return list(seen.door_refusals)
 
 
+async def prompts(seen: Seen) -> list[tuple[str, str]]:
+    """The body of every request an agent's model received: its messages and tools. Not its Authorization header."""
+    return [
+        (f"model request {request['path']}", json.dumps(request["body"]))
+        for stub in seen.models
+        for request in stub.requests
+    ]
+
+
+async def transcripts(seen: Seen) -> list[tuple[str, str]]:
+    """Every row of every agent session's transcript, its content and its tool call, read as the owner."""
+    async with owner_session() as session:
+        rows = await session.execute(
+            text("SELECT session_id, seq, role, content::text, tool_call_id FROM agent_messages ORDER BY seq")
+        )
+        return [
+            (f"agent_messages {session_id} #{seq} {role}", f"{content} {call}")
+            for session_id, seq, role, content, call in rows
+        ]
+
+
 async def _read_key(client, key: bytes) -> list[bytes]:
     kind = (await client.type(key)).decode()
     if kind == "string":
@@ -206,8 +235,10 @@ async def old_key_folder(seen: Seen) -> list[tuple[str, str]]:
     return []
 
 
-# Phase 4 adds prompts and transcripts here, and Phase 6 the search index.
-PLACES: list[Place] = [tables, audit_events, log_records, api_answers, door_refusals, valkey, old_key_folder]
+# Phase 6 adds the search index here.
+PLACES: list[Place] = [
+    tables, audit_events, log_records, api_answers, door_refusals, prompts, transcripts, valkey, old_key_folder
+]
 
 
 async def assert_nowhere(canaries: list[Canary], seen: Seen, places: list[Place] = PLACES) -> None:
