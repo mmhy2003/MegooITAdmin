@@ -73,6 +73,8 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "vault_openings": frozenset({"SELECT"}),
     # The Owner and the Admins add, change and delete agent profiles.
     "agent_profiles": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
+    # The Owner ticks and unticks the profiles a group on "Only these" allows; a tick is never changed in place.
+    "server_group_agent_profiles": frozenset({"SELECT", "INSERT", "DELETE"}),
     # A person starts a conversation, renames and ends it; it is kept as the record.
     "agent_sessions": frozenset({"SELECT", "INSERT"}),
     # A person's messages are added to the transcript, which is never changed in place.
@@ -196,15 +198,39 @@ EXECUTOR_COLUMN_GRANTS = (
     | {("tool_calls", column, "SELECT") for column in ("id", "session_id")}
     | {("agent_sessions", column, "SELECT") for column in ("id", "user_id", "profile_name", "model")}
     | {("users", "name", "SELECT")}
+    # It opens an agent profile's provider key for the worker.
+    | {("agent_profiles", column, "SELECT") for column in ("id", "api_key")}
 )
-# The agent worker reads its profile, renames and ends its conversation, and writes the transcript. It writes no tool
-# call and no approval.
+# The agent worker reads its profile, renames and ends its conversation, and writes the transcript with its audit
+# events. It writes no tool call and no approval.
 AGENT_GRANTS: dict[str, frozenset[str]] = {
-    "agent_profiles": frozenset({"SELECT"}),
     "agent_sessions": frozenset({"SELECT"}),
     "agent_messages": frozenset({"SELECT", "INSERT"}),
+    "audit_log": frozenset({"INSERT"}),
+    "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
 }
-AGENT_COLUMN_GRANTS = {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at")}
+# Of a profile, the worker reads everything but the sealed provider key, which it opens through the vault door. Of a
+# person, it reads their name and whether they are disabled.
+AGENT_COLUMN_GRANTS = (
+    {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at")}
+    | {
+        ("agent_profiles", column, "SELECT")
+        for column in (
+            "id",
+            "name",
+            "backend",
+            "model",
+            "api_base",
+            "key_changed_at",
+            "system_instructions",
+            "timeout_seconds",
+            "max_commands",
+            "token_budget",
+            "updated_at",
+        )
+    }
+    | {("users", column, "SELECT") for column in ("id", "name", "disabled_at")}
+)
 # The gateway records each tool call with its risk class, and never reads a transcript.
 GATEWAY_GRANTS: dict[str, frozenset[str]] = {
     "agent_sessions": frozenset({"SELECT"}),
@@ -221,6 +247,8 @@ GATEWAY_GRANTS: dict[str, frozenset[str]] = {
     "metrics_1m": frozenset({"SELECT"}),
     "metrics_1h": frozenset({"SELECT"}),
     "role_grants": frozenset({"SELECT"}),
+    # It checks a group's rule for the session's agent profile.
+    "server_group_agent_profiles": frozenset({"SELECT"}),
     # The gateway reads secrets' names for list_secrets and where each is allowed for the secret check; never a value.
     "secrets": frozenset({"SELECT"}),
     "secret_grants": frozenset({"SELECT"}),
@@ -543,3 +571,33 @@ async def test_the_gateway_reads_the_decision_models_settings_and_not_its_key():
         await session.execute(text(f"SET LOCAL ROLE {GATEWAY_ROLE}"))
         assert (await session.execute(text("SELECT enabled, model FROM decision_model"))).all() == [(False, None)]
         await session.rollback()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT api_key FROM agent_profiles",
+        "SELECT * FROM tool_calls",
+        "SELECT * FROM approvals",
+        "SELECT * FROM secret_values",
+        "SELECT password_hash FROM users",
+        "UPDATE agent_messages SET content = '{}'",
+        "DELETE FROM agent_messages",
+    ],
+    ids=[
+        "provider-key",
+        "tool-calls",
+        "approvals",
+        "secret-values",
+        "password-hash",
+        "change-message",
+        "delete-message",
+    ],
+)
+async def test_the_agent_role_cannot_read_a_key_a_tool_call_or_an_approval_nor_change_the_transcript(sql: str):
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {AGENT_ROLE}"))
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(text(sql))
+        await session.rollback()
+    assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE

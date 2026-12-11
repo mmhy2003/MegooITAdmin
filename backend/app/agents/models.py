@@ -13,6 +13,7 @@ from sqlalchemy import (
     Identity,
     Index,
     Integer,
+    LargeBinary,
     PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
@@ -29,6 +30,11 @@ from app.core.db import Base
 BACKENDS = ("litellm", "acp")
 TOOL_CALL_STATES = ("pending", "run", "rejected", "blocked", "failed")
 MESSAGE_ROLES = ("user", "assistant", "tool", "system")
+# The tools that ask to touch a server and wait for a person.
+PROPOSAL_TOOLS = frozenset({"run_command", "read_file", "write_file", "read_logs", "list_processes"})
+# The events of the notes the platform writes into a transcript, and those of them that end a turn.
+NOTE_EVENTS = ("stop_requested", "turn_stopped", "turn_failed", "limit_reached", "session_ended")
+TURN_END_EVENTS = frozenset({"turn_stopped", "turn_failed", "limit_reached", "session_ended"})
 
 
 def _in(values) -> str:
@@ -36,8 +42,9 @@ def _in(values) -> str:
 
 
 class AgentProfile(Base):
-    """How an agent is run: through LiteLLM with a model, or an ACP agent with its launch command, and its limits. An
-    empty limit means none."""
+    """How an agent is run: through LiteLLM with a model, its API base and provider key, or an ACP agent with its
+    launch command, and its limits. An empty limit means none. The provider key is sealed with the purpose agent-key,
+    bound to the profile's ID; the worker cannot read it, and learns from key_changed_at whether one is saved."""
 
     __tablename__ = "agent_profiles"
     __table_args__ = (
@@ -54,6 +61,7 @@ class AgentProfile(Base):
             " AND (token_budget IS NULL OR token_budget > 0)",
             name="agent_profiles_limits_check",
         ),
+        CheckConstraint("(api_key IS NULL) = (key_changed_at IS NULL)", name="agent_profiles_key_check"),
         Index("agent_profiles_name_key", text("lower(name)"), unique=True),
     )
 
@@ -62,6 +70,9 @@ class AgentProfile(Base):
     backend: Mapped[str] = mapped_column(Text)
     model: Mapped[str | None] = mapped_column(Text)
     launch_command: Mapped[str | None] = mapped_column(Text)
+    api_base: Mapped[str | None] = mapped_column(Text)
+    api_key: Mapped[bytes | None] = mapped_column(LargeBinary)
+    key_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     system_instructions: Mapped[str | None] = mapped_column(Text)
     timeout_seconds: Mapped[int | None] = mapped_column(Integer)
     max_commands: Mapped[int | None] = mapped_column(Integer)
@@ -87,6 +98,8 @@ class AgentSession(Base):
         CheckConstraint(f"backend IN ({_in(BACKENDS)})", name="agent_sessions_backend_check"),
         Index("agent_sessions_user_id_idx", "user_id"),
         Index("agent_sessions_started_idx", "started_at"),
+        # The worker's scan looks for owed turns in open sessions only.
+        Index("agent_sessions_open_idx", "started_at", postgresql_where=text("ended_at IS NULL")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
@@ -128,7 +141,7 @@ class ToolCall(Base):
 
 class AgentMessage(Base):
     """One message of a conversation's transcript. `seq` is assigned by the database and orders the transcript; only a
-    person's message has an author."""
+    person's message has an author, and only the agent's carries the tokens and cost of the model call that gave it."""
 
     __tablename__ = "agent_messages"
     __table_args__ = (
@@ -140,6 +153,12 @@ class AgentMessage(Base):
         ForeignKeyConstraint(["tool_call_id"], ["tool_calls.id"], name="agent_messages_tool_call_id_fkey"),
         CheckConstraint(f"role IN ({_in(MESSAGE_ROLES)})", name="agent_messages_role_check"),
         CheckConstraint("author_id IS NULL OR role = 'user'", name="agent_messages_author_check"),
+        CheckConstraint(
+            "(role = 'assistant' OR (input_tokens IS NULL AND output_tokens IS NULL AND cost_microusd IS NULL))"
+            " AND coalesce(input_tokens, 0) >= 0 AND coalesce(output_tokens, 0) >= 0"
+            " AND coalesce(cost_microusd, 0) >= 0",
+            name="agent_messages_usage_check",
+        ),
         UniqueConstraint("session_id", "seq", name="agent_messages_session_id_seq_key"),
     )
 
@@ -150,4 +169,33 @@ class AgentMessage(Base):
     content: Mapped[Any] = mapped_column(JSONB)
     author_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     tool_call_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    input_tokens: Mapped[int | None] = mapped_column(Integer)
+    output_tokens: Mapped[int | None] = mapped_column(Integer)
+    # In millionths of a US dollar; None when LiteLLM has no price for the model.
+    cost_microusd: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ServerGroupAgentProfile(Base):
+    """An agent profile that a server group on the rule "listed" allows on its servers."""
+
+    __tablename__ = "server_group_agent_profiles"
+    __table_args__ = (
+        PrimaryKeyConstraint("server_group_id", "agent_profile_id", name="server_group_agent_profiles_pkey"),
+        ForeignKeyConstraint(
+            ["server_group_id"],
+            ["server_groups.id"],
+            ondelete="CASCADE",
+            name="server_group_agent_profiles_server_group_id_fkey",
+        ),
+        ForeignKeyConstraint(
+            ["agent_profile_id"],
+            ["agent_profiles.id"],
+            ondelete="CASCADE",
+            name="server_group_agent_profiles_agent_profile_id_fkey",
+        ),
+        Index("server_group_agent_profiles_agent_profile_id_idx", "agent_profile_id"),
+    )
+
+    server_group_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    agent_profile_id: Mapped[uuid.UUID] = mapped_column(Uuid)

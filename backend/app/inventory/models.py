@@ -27,6 +27,8 @@ from app.core.db import Base
 
 # What a destructive approval needs in a group: one approver with a code, two approvers, or two each with a code.
 DESTRUCTIVE_APPROVALS = ("one_with_code", "two_approvers", "two_approvers_with_codes")
+# Which agent profiles may work on a group's servers: all of them, or only those in server_group_agent_profiles.
+AGENT_PROFILE_RULES = ("all", "listed")
 
 
 class ServerGroup(Base):
@@ -42,6 +44,10 @@ class ServerGroup(Base):
         CheckConstraint(
             "destructive_approval IN (" + ", ".join(f"'{v}'" for v in DESTRUCTIVE_APPROVALS) + ")",
             name="server_groups_destructive_approval_check",
+        ),
+        CheckConstraint(
+            "agent_profile_rule IN (" + ", ".join(f"'{v}'" for v in AGENT_PROFILE_RULES) + ")",
+            name="server_groups_agent_profile_rule_check",
         ),
     )
 
@@ -66,6 +72,8 @@ class ServerGroup(Base):
     # proposals.
     destructive_approval: Mapped[str] = mapped_column(Text, server_default=text("'two_approvers_with_codes'"))
     own_session_approvals: Mapped[bool] = mapped_column(Boolean, server_default=true())
+    # The group rule: "all" agent profiles may work on its servers, or only the "listed" ones.
+    agent_profile_rule: Mapped[str] = mapped_column(Text, server_default=text("'all'"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
