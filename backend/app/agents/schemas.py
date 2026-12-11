@@ -1,10 +1,10 @@
-"""The request and response bodies of /api/agent-profiles."""
+"""The request and response bodies of /api/agent-profiles and of a server group's rule for them."""
 
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, Field, StringConstraints
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, model_validator
 
 from app.decision.schemas import ApiBase, _blank_is_none
 
@@ -51,3 +51,31 @@ class AgentProfileTestOut(BaseModel):
     ok: bool
     ms: int
     reason: str | None
+
+
+class GroupRuleIn(BaseModel):
+    """A server group's rule: every profile may work on its servers, or only the listed ones. Under "all" the list must
+    be empty."""
+
+    rule: Literal["all", "listed"]
+    profile_ids: Annotated[list[UUID], Field(max_length=500)] = []
+
+    @model_validator(mode="after")
+    def _no_list_under_all(self) -> "GroupRuleIn":
+        if self.rule == "all" and self.profile_ids:
+            raise ValueError("the rule all takes no profile_ids")
+        return self
+
+
+class GroupRuleProfile(BaseModel):
+    id: UUID
+    name: str
+    model: str | None
+    allowed: bool
+
+
+class GroupRuleOut(BaseModel):
+    """The group's rule, and every profile by name without regard to case, with whether it may work there."""
+
+    rule: Literal["all", "listed"]
+    profiles: list[GroupRuleProfile]

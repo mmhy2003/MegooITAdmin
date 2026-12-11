@@ -138,6 +138,17 @@ def test_the_agent_profile_routes_declare_their_events():
     assert declared[("POST", "/api/agent-profiles/{profile_id}/test")] == {"agent_profile.tested"}
 
 
+def test_the_group_rule_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    rule = "/api/server-groups/{group_id}/agent-profiles"
+    assert declared[("GET", rule)] == set()
+    assert declared[("PUT", rule)] == {"server_group.agent_profiles_changed"}
+
+
 def test_the_approval_policy_routes_declare_their_events():
     declared = {
         (method, route.path): declared_actions(route)

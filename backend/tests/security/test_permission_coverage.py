@@ -142,6 +142,17 @@ def test_the_approval_policy_routes_need_a_visible_group_or_the_owner():
     assert requirements.get(("PUT", policy)) == "owner"
 
 
+def test_the_group_rule_routes_need_the_owner():
+    requirements = {
+        (method, context.path): access_requirement(context)
+        for context in api_routes(create_app())
+        for method in context.original_route.methods
+    }
+    rule = "/api/server-groups/{group_id}/agent-profiles"
+    assert requirements.get(("GET", rule)) == "owner"
+    assert requirements.get(("PUT", rule)) == "owner"
+
+
 def test_the_allowlist_routes_need_an_admin_of_the_servers_group():
     requirements = {
         (method, context.path): access_requirement(context)
