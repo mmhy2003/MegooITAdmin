@@ -1,5 +1,5 @@
-"""Only the client imports litellm: starting the collector, the logs worker or the executor never loads it, nor does
-the gateway's healthcheck, which must answer within the healthcheck's 5 seconds."""
+"""Only the model clients import litellm: starting the collector, the logs worker or the executor never loads it, nor do
+the gateway's and the agent worker's healthchecks, which must answer within the healthcheck's 5 seconds."""
 
 import re
 import subprocess
@@ -12,7 +12,14 @@ BACKEND = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize(
-    "module", ["app.collector.__main__", "app.logs.worker.__main__", "app.executor.__main__", "app.gateway.health"]
+    "module",
+    [
+        "app.collector.__main__",
+        "app.logs.worker.__main__",
+        "app.executor.__main__",
+        "app.gateway.health",
+        "app.agents.worker.health",
+    ],
 )
 def test_the_service_does_not_load_litellm(module):
     code = f"import {module}, sys; assert 'litellm' not in sys.modules"

@@ -1,7 +1,10 @@
 """Shared helpers of the agents' tests: a profile's body as the Settings page sends it, a profile inserted as the
 owner, with its provider key sealed as the API seals it, agent sessions and their transcripts written and read as the
-owner, and a driver's turn with a session token signed with the gateway tests' key."""
+owner, a driver's turn with a session token signed with the gateway tests' key, and the runner's and the worker's
+checks of what a turn wrote."""
 
+import asyncio
+import time
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
@@ -12,10 +15,19 @@ from gateway_helpers import TEST_KEY
 from sqlalchemy import func, select
 
 from app.agents.driver import ProfileNow, Turn
-from app.agents.models import AgentMessage, AgentProfile, AgentSession
+from app.agents.models import AgentMessage, AgentProfile, AgentSession, ToolCall
+from app.approvals.models import Approval
 from app.gateway import tokens
 from app.vault.sealing import seal_value
 from app.vault.value import SecretValue
+
+ASKED = {"reason": "Check the box", "expected_effect": "Nothing changes", "undo": "Nothing to undo"}
+ASK = ("user", {"text": "How are the servers?"})
+LIST_SERVERS = {"tool_calls": [{"name": "list_servers", "arguments": {}}]}
+
+
+def proposing(command: str) -> dict:
+    return {"tool_calls": [{"name": "run_command", "arguments": {**ASKED, "servers": ["app-1"], "command": command}}]}
 
 
 def profile_body(**over: Any) -> dict[str, Any]:
@@ -162,3 +174,40 @@ def turn_for(
         tokens_used=tokens_used,
         model_timeout=model_timeout,
     )
+
+
+async def owed(world, *rows, **profile) -> object:
+    """An admin's session on a new profile at the stub, with a provider key unless told, owed its turn: the person's
+    message, then `rows`."""
+    stub, inventory, _ = world
+    profile_id = await make_profile(api_base=stub.url, **{"key": "sk-provider", **profile})
+    return await make_session(inventory.admin, profile_id, ASK, *rows)
+
+
+async def roles_of(session_id) -> list[tuple[str, dict]]:
+    return [(row.role, row.content) for row in await transcript_of(session_id)]
+
+
+async def notes_of(session_id) -> list[dict]:
+    return [content for role, content in await roles_of(session_id) if role == "system"]
+
+
+async def tool_calls() -> list[ToolCall]:
+    async with owner_session() as session:
+        return list((await session.scalars(select(ToolCall).order_by(ToolCall.created_at))).all())
+
+
+async def ended_at(session_id):
+    async with owner_session() as session:
+        return (await session.get(AgentSession, session_id)).ended_at
+
+
+async def pending(timeout: float = 20) -> Approval:
+    deadline = time.monotonic() + timeout
+    while True:
+        async with owner_session() as session:
+            rows = list((await session.scalars(select(Approval).where(Approval.state == "pending"))).all())
+        if rows or time.monotonic() > deadline:
+            [row] = rows
+            return row
+        await asyncio.sleep(0.1)

@@ -44,13 +44,20 @@ class Runner:
         self.running: dict[UUID, asyncio.Task] = {}
 
     async def offer(self, session_id: UUID) -> None:
-        """Starts the session's turn in a task of its own, which waits for one of agent_max_turns slots. A session that
-        runs here already is left alone."""
+        """Starts the session's turn in a task of its own, which waits for one of agent_max_turns slots. A turn that
+        runs here already is stopped when a stop_requested note follows the person's last message, and otherwise left
+        alone."""
         if session_id in self.running:
+            if session_id not in self._stopped and await self._stop_requested(session_id):
+                await self.stop(session_id)
             return
         task = asyncio.create_task(self._run(session_id))
         self.running[session_id] = task
         task.add_done_callback(lambda done: self._forget(session_id, done))
+
+    async def _stop_requested(self, session_id: UUID) -> bool:
+        async with self.sessions() as db:
+            return turn_state(await store.read_transcript(db, session_id)).stop_requested
 
     async def _run(self, session_id: UUID) -> None:
         async with self._slots:
