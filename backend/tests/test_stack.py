@@ -1877,6 +1877,90 @@ def test_an_agent_session_lists_the_servers_and_runs_an_approved_command_on_the_
     assert (authorizations == {f"Bearer {key}"}) is True
 
 
+def _agent_socket_url() -> str:
+    return _env("STACK_URL").replace("http", "ws", 1) + "/api/ws/agent-session"
+
+
+def _socket_messages(socket, timeout: float) -> Iterator[dict]:
+    """The session socket's messages, until timeout seconds have gone by."""
+    deadline = time.monotonic() + timeout
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            yield json.loads(socket.recv(timeout=min(left, 5)))
+        except TimeoutError:
+            continue
+    raise AssertionError(f"the session socket's awaited messages did not arrive in {timeout} s")
+
+
+def test_a_person_reads_the_reply_as_it_is_written_and_approves_an_edited_command(owner):
+    # The done-when of the assistant chat: the person watches the session on its socket, edits the proposed command,
+    # approves it there and reads the reply piece by piece. The fake server is registered as agent-chat-lab, which sorts
+    # before every other server of the stack (agent-lab, desk-1, fake-…), so the stub proposes uptime on it.
+    public = _compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key")
+    assert public.returncode == 0, public.stderr
+    authorized = _compose_with_fake_server("exec", "-T", "fake-server", "authorize-key", input=public.stdout)
+    assert authorized.returncode == 0, authorized.stderr
+    group = owner.post("/api/server-groups", json={"name": "agent-chat-lab"}).json()["id"]
+    server = {"name": "agent-chat-lab", "address": "fake-server", "group_id": group, "os": "linux", "port": 22}
+    server_id = owner.post("/api/servers", json=server).json()["id"]
+    fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+    assert fetched["ok"], fetched
+    pinned = owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]})
+    assert pinned.status_code == 200, pinned.text
+    profile = {
+        "name": "Stack chat stub", "backend": "litellm", "model": "openai/megoo-stub",
+        "api_base": "http://model-stub:8091", "api_key": "stack-provider-key-not-a-secret-" + uuid4().hex,
+        "system_instructions": None, "timeout_seconds": 600, "max_commands": 20, "token_budget": 2_000_000,
+    }
+    created = owner.post("/api/agent-profiles", json=profile)
+    assert created.status_code == 201, created.text
+    started = owner.post(
+        "/api/agent-sessions", json={"agent_profile_id": created.json()["id"], "message": "How long has it run?"}
+    )
+    assert started.status_code == 200, started.text
+    session_id = started.json()["id"]
+
+    origin = Origin(_env("STACK_URL"))
+    cookie = {"Cookie": f"megoo_session={owner.cookies.get('megoo_session')}"}
+    with connect(_agent_socket_url(), origin=origin, additional_headers=cookie, open_timeout=10) as socket:
+        socket.send(json.dumps({"type": "watch", "session_id": session_id, "after": 0}))
+        for message in _socket_messages(socket, 90):
+            proposals = message.get("open", []) if message["type"] == "session" else [message.get("proposal")]
+            waiting = [p for p in proposals if p and (p["tool"], p["state"]) == ("run_command", "waiting")]
+            if waiting:
+                proposal = waiting[0]
+                break
+        assert [s["server_id"] for s in proposal["steps"][0]["servers"]] == [server_id]
+
+        edited = owner.post(f"/api/proposals/{proposal['id']}/steps/1/command", json={"command": "uptime -p"})
+        assert edited.status_code == 200, edited.text
+        [edited_server] = edited.json()["steps"][0]["servers"]
+        assert edited_server["edited_by"], edited_server
+        assert edited_server["history"][0]["command"] == "uptime"
+        approved = owner.post(f"/api/proposals/{proposal['id']}/approve", json={})
+        assert approved.status_code == 200, approved.text
+
+        ran, replied, pieces = None, None, []
+        for message in _socket_messages(socket, 90):
+            if message["type"] == "proposal" and message["proposal"]["state"] == "run":
+                ran = message["proposal"]
+            elif message["type"] == "text":
+                pieces.append(message["text"])
+            elif message["type"] == "rows" and message["rows"]:
+                last = message["rows"][-1]
+                if last["role"] == "assistant" and last["content"].get("text") == "uptime ran.":
+                    replied = last
+                elif any(row["role"] == "assistant" for row in message["rows"]):
+                    pieces = []  # the pieces of an earlier answer, whose row has come
+            if ran and replied:
+                break
+    [step] = ran["steps"]
+    assert step["command"] == "uptime -p"
+    assert step["servers"][0]["execution"]["output"], step
+    # The reply's pieces came before its row, and make up its text.
+    assert pieces and "".join(pieces) == "uptime ran."
+
+
 READ_MODEL_STUB = """
 import urllib.request
 print(urllib.request.urlopen("http://127.0.0.1:8091/received", timeout=5).read().decode())
