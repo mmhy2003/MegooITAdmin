@@ -320,6 +320,41 @@ describe("TerminalSession snapshot", () => {
   });
 });
 
+describe("TerminalSession selection", () => {
+  it("has no selection at first", () => {
+    const s = make();
+    expect(s.snapshot().selectedLines).toBe(0);
+    expect(s.selection()).toBe("");
+  });
+
+  it("counts the selected lines and answers the selected text", async () => {
+    const { s, term } = await connected();
+    onChange.mockClear();
+    term.select("df -h\n/dev/sda1  20G\n");
+    expect(s.snapshot().selectedLines).toBe(3);
+    expect(s.selection()).toBe("df -h\n/dev/sda1  20G\n");
+    expect(onChange).toHaveBeenCalled();
+  });
+
+  it("is back to 0 lines when the selection is cleared", async () => {
+    const { s, term } = await connected();
+    term.select("uptime");
+    expect(s.snapshot().selectedLines).toBe(1);
+    term.select("");
+    expect(s.snapshot().selectedLines).toBe(0);
+    expect(s.selection()).toBe("");
+  });
+
+  it("stops following the selection once disposed", async () => {
+    const { s, term } = await connected();
+    s.dispose();
+    onChange.mockClear();
+    term.select("uptime");
+    expect(onChange).not.toHaveBeenCalled();
+    expect(s.snapshot().selectedLines).toBe(0);
+  });
+});
+
 describe("TerminalSession.dispose", () => {
   it("closes the socket and disposes the terminal", async () => {
     const { s, ws, term } = await connected();

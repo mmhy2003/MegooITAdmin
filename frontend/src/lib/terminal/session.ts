@@ -15,6 +15,9 @@ export interface TerminalLike {
   onData(listener: (data: string) => void): Disposable;
   onBinary(listener: (data: string) => void): Disposable;
   onResize(listener: (size: { cols: number; rows: number }) => void): Disposable;
+  /** The selected text, "" when nothing is selected. */
+  getSelection(): string;
+  onSelectionChange(listener: () => void): Disposable;
 }
 
 /** Makes a terminal with its fit addon; `dispose()` disposes both. */
@@ -27,7 +30,8 @@ export type StartResult = { ok: true } | { ok: false; detail: string };
 /**
  * One terminal as the page reads it. `detail` is the refusal, the failure or the end reason; times are epoch ms.
  * `watchers` is how many Owners watch it now, and `endNote` the note an Owner gave when they ended it.
- * `fileTransfer` is whether its group allowed file transfer when it opened.
+ * `fileTransfer` is whether its group allowed file transfer when it opened. `selectedLines` is how many lines of the
+ * terminal are selected, 0 when none.
  */
 export type SessionSnapshot = {
   kind: "terminal";
@@ -44,6 +48,7 @@ export type SessionSnapshot = {
   watchers: number;
   endNote: string | null;
   fileTransfer: boolean;
+  selectedLines: number;
 };
 
 export type TerminalSessionOptions = {
@@ -52,6 +57,11 @@ export type TerminalSessionOptions = {
   location?: Pick<Location, "protocol" | "host">;
   now?: () => number;
 };
+
+/** How many lines `text` spans; 0 when it is empty. */
+export function lineCount(text: string): number {
+  return text === "" ? 0 : text.split("\n").length;
+}
 
 /** The size of the terminal before it is fitted: the backend opens the PTY at this size. */
 const INITIAL_COLS = 80;
@@ -108,6 +118,7 @@ export class TerminalSession {
       watchers: 0,
       endNote: null,
       fileTransfer: false,
+      selectedLines: 0,
     };
   }
 
@@ -174,6 +185,11 @@ export class TerminalSession {
     if (this.#snapshot.state === "connected") this.#update({ lastInputAt: this.#now() });
   }
 
+  /** The text selected in the terminal, "" when none. */
+  selection(): string {
+    return this.#handle?.terminal.getSelection() ?? "";
+  }
+
   /** The same object until something changes. */
   snapshot(): SessionSnapshot {
     return this.#snapshot;
@@ -212,6 +228,7 @@ export class TerminalSession {
       terminal.onData((data) => this.#input(this.#encoder.encode(data))),
       terminal.onBinary((data) => this.#input(Uint8Array.from(data, (c) => c.charCodeAt(0) & 0xff))),
       terminal.onResize(() => this.#sendSize()),
+      terminal.onSelectionChange(() => this.#selected(terminal.getSelection())),
     ];
     this.fit();
   }
@@ -294,6 +311,11 @@ export class TerminalSession {
     this.#sentCols = terminal.cols;
     this.#sentRows = terminal.rows;
     socket.send(JSON.stringify({ type: "resize", cols: terminal.cols, rows: terminal.rows }));
+  }
+
+  #selected(text: string): void {
+    const lines = lineCount(text);
+    if (lines !== this.#snapshot.selectedLines) this.#update({ selectedLines: lines });
   }
 
   #finishStart(result: StartResult): void {
