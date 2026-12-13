@@ -60,7 +60,7 @@ function latest(): FakeWebSocket {
 
 let chat: Chat | null = null;
 
-function Harness({ onNewChat }: { onNewChat: () => void }) {
+function Harness({ onNewChat, profiles = PROFILES }: { onNewChat: () => void; profiles?: PickableProfile[] }) {
   const current = chat as Chat;
   const snapshot = useSyncExternalStore(
     (listener) => current.subscribe(listener),
@@ -70,7 +70,7 @@ function Harness({ onNewChat }: { onNewChat: () => void }) {
     <Composer
       chat={current}
       snapshot={snapshot}
-      profiles={PROFILES}
+      profiles={profiles}
       canStore
       dialog={{ groups: [{ id: "g1", name: "Web" }], platform: false, servers: [] }}
       onNewChat={onNewChat}
@@ -121,6 +121,20 @@ describe("Composer", () => {
 
     expect(sent().url).toBe("/api/agent-sessions");
     expect(sent().body).toEqual(expect.objectContaining({ agent_profile_id: "p2", message: "Hello" }));
+  });
+
+  it("picks the first profile when the profiles arrive after the composer", async () => {
+    fetchMock.mockImplementation(() => answer(201, { ...HEADER, messages: [] }));
+    chat = new Chat();
+    const { rerender } = render(<Harness onNewChat={vi.fn()} profiles={[]} />);
+    rerender(<Harness onNewChat={vi.fn()} profiles={PROFILES} />);
+    const user = userEvent.setup();
+
+    expect(screen.getByRole("combobox", { name: "Agent profile" })).toHaveTextContent("Ops");
+    await user.type(screen.getByRole("textbox", { name: "Message" }), "Hello");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(sent().body).toEqual(expect.objectContaining({ agent_profile_id: "p1" }));
   });
 
   it("has no profile picker once the chat has a session", () => {
@@ -255,6 +269,8 @@ describe("Composer", () => {
     await user.click(screen.getByRole("button", { name: "Create secret" }));
 
     expect(box).toHaveValue("password=${db-password}");
+    // Only the refused send and the secret's creation: the dialog's submit does not send the message again.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     // The last finding is gone, so the panel is too; the next Send scans again.
     expect(screen.queryByRole("region", { name: "Secret-like text" })).not.toBeInTheDocument();
   });

@@ -60,7 +60,9 @@ function EvidenceChip({ piece, onRemove }: { piece: EvidenceDraft; onRemove: () 
  * findings of a refused message, and Send or, during a turn, Stop.
  */
 export function Composer({ chat, snapshot, profiles, canStore, dialog, onNewChat }: Props) {
-  const [profileId, setProfileId] = useState(profiles[0]?.id ?? "");
+  const [picked, setProfileId] = useState("");
+  // The profiles may arrive after the composer: until the person picks one, the first is chosen.
+  const profileId = profiles.some((p) => p.id === picked) ? picked : (profiles[0]?.id ?? "");
   const { draft, session, sessionId, sending, findings } = snapshot;
   const isNew = sessionId === null;
   const turn = session?.turn_in_progress ?? false;
@@ -83,7 +85,7 @@ export function Composer({ chat, snapshot, profiles, canStore, dialog, onNewChat
   }
 
   return (
-    <form onSubmit={submit} className="space-y-2 border-t border-line p-3">
+    <div className="space-y-2 border-t border-line p-3">
       {isNew && (
         <div className="flex items-center gap-2">
           <Label htmlFor="composer-profile" className="text-sm">
@@ -135,7 +137,8 @@ export function Composer({ chat, snapshot, profiles, canStore, dialog, onNewChat
           onOverride={() => void chat.send({ profileId: profile, allowSecretLike: true })}
         />
       )}
-      <div className="flex items-end gap-2">
+      {/* Only the input is the form: a submit inside the panel's portalled dialog would bubble into it. */}
+      <form onSubmit={submit} className="flex items-end gap-2">
         <textarea
           aria-label="Message"
           rows={3}
@@ -153,7 +156,7 @@ export function Composer({ chat, snapshot, profiles, canStore, dialog, onNewChat
             Send
           </Button>
         )}
-      </div>
-    </form>
+      </form>
+    </div>
   );
 }
