@@ -1196,5 +1196,19 @@ def test_the_worker_opening_a_provider_key_is_recorded():
         _execute(f"DELETE FROM vault_openings WHERE id = {probe}")
 
 
+def test_0031_goes_down_and_up_again_and_takes_its_openings_with_it():
+    insert = "INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'redaction', 'backend')"
+    _execute(insert)
+    command.downgrade(_config(), "0030")
+    try:
+        assert _fetch("SELECT count(*) FROM vault_openings WHERE kind = 'redaction'") == [(0,)]
+        with pytest.raises(IntegrityError, match="vault_openings_kind_check"):
+            _execute(insert)
+    finally:
+        upgrade_to_head()
+    _execute(insert)
+    _execute("DELETE FROM vault_openings WHERE kind = 'redaction'")
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())
