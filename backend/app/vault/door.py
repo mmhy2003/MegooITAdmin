@@ -159,6 +159,22 @@ class VaultDoor:
             raise _unreadable(kind)
         return status, reason
 
+    async def redact(self, server_id: UUID, texts: list[str]) -> tuple[list[str], list[int]]:
+        """Each text with the secrets allowed on the server replaced by their markers, and the number of markers
+        written in each. The executor redacts them: only it opens the values."""
+        kind = "redaction"
+        answer = await self._ask(kind, {"server_id": str(server_id), "texts": texts}, path="/internal/redactions")
+        redacted, markers = answer.get("texts"), answer.get("markers")
+        if not (
+            isinstance(redacted, list)
+            and isinstance(markers, list)
+            and len(redacted) == len(markers) == len(texts)
+            and all(isinstance(text, str) for text in redacted)
+            and all(isinstance(count, int) and not isinstance(count, bool) for count in markers)
+        ):
+            raise _unreadable(kind)
+        return redacted, markers
+
 
 def _unreadable(kind: str) -> VaultUnavailable:
     logger.debug("vault door: %s answered a body that does not fit", kind)

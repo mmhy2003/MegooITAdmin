@@ -212,6 +212,60 @@ async def test_an_answer_that_does_not_fit_is_vault_unavailable(kind, answer):
         await calls[kind]()
 
 
+async def test_redact_sends_the_server_and_texts_and_answers_the_redacted_texts():
+    asked = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        asked.append((request.url.path, json.loads(request.content)))
+        return httpx.Response(200, json={"texts": ["[REDACTED:DB_PASS]", "clear"], "markers": [1, 0]})
+
+    backend = VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(answer))
+    server_id = uuid.uuid4()
+
+    assert await backend.redact(server_id, ["hunter2/hunter2", "clear"]) == (["[REDACTED:DB_PASS]", "clear"], [1, 0])
+    assert asked == [("/internal/redactions", {"server_id": str(server_id), "texts": ["hunter2/hunter2", "clear"]})]
+
+
+@pytest.mark.parametrize(
+    ("status", "detail", "error"),
+    [
+        (404, "not_found", OpeningNotFound),
+        (409, "undecryptable", OpeningUndecryptable),
+        (503, "database_unavailable", VaultUnavailable),
+    ],
+)
+async def test_redact_maps_the_doors_failures(status, detail, error):
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"detail": detail})
+
+    answering = VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(answer))
+
+    with pytest.raises(error):
+        await answering.redact(uuid.uuid4(), ["text"])
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"texts": ["a"], "markers": [0, 0]},
+        {"texts": ["a", "b"], "markers": [0]},
+        {"texts": "ab", "markers": [0, 0]},
+        {"texts": ["a", 1], "markers": [0, 0]},
+        {"texts": ["a", "b"], "markers": [0, True]},
+        {"texts": ["a", "b"], "markers": [0, "1"]},
+    ],
+)
+async def test_redact_answers_that_do_not_fit_are_vault_unavailable(answer):
+    def answering(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=answer)
+
+    wrong = VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(answering))
+
+    with pytest.raises(VaultUnavailable):
+        await wrong.redact(uuid.uuid4(), ["a", "b"])
+
+
 async def test_the_door_answers_from_the_vault_app(vault_door, no_platform_key):
     """The fixture's door asks the in-process vault app: no platform key there gives not_found."""
     with pytest.raises(OpeningNotFound):
