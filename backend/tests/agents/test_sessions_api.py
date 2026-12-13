@@ -360,3 +360,85 @@ async def test_only_its_person_ends_a_session(api, clock):
     assert [(a.status_code, a.json()) for a in answers] == [(404, {"detail": "not_found"})] * 4
     assert [r.role for r in await rows_of(session_id)] == ["user", "assistant"]
     assert await events("agent_session.ended") == []
+
+
+# The secret scan
+
+SECRET_LIKE = "the password=hunter2hunter2 for web-1"
+REFUSED = {"detail": {"reason": "secret_like", "findings": [{"kind": "assignment", "start": 13, "end": 27}]}}
+OVERRIDDEN = {"overridden": True, "kinds": ["assignment"], "count": 1}
+
+
+async def test_a_secret_like_message_starts_no_session(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, SECRET_LIKE))
+
+    assert (started.status_code, started.json()) == (422, REFUSED)
+    assert "hunter2hunter2" not in started.text
+    async with owner_session() as session:
+        assert (await session.scalars(select(AgentSession))).all() == []
+        assert (await session.scalars(select(AgentMessage))).all() == []
+    assert await events("agent_session.started") == []
+    assert await turns() == []
+
+
+async def test_a_secret_like_message_is_not_sent(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        await add_row(session_id, "assistant", REPLY)
+        sent = await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": SECRET_LIKE})
+
+    assert (sent.status_code, sent.json()) == (422, REFUSED)
+    assert "hunter2hunter2" not in sent.text
+    assert [r.role for r in await rows_of(session_id)] == ["user", "assistant"]
+    assert await events("agent_session.message_sent") == []
+    assert await turns() == [session_id]
+
+
+async def test_a_secret_like_message_the_person_overrides_is_stored_as_typed(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, SECRET_LIKE) | {"allow_secret_like": True})
+        session_id = started.json()["id"]
+        await add_row(session_id, "assistant", REPLY)
+        body = {"message": SECRET_LIKE, "allow_secret_like": True}
+        sent = await client.post(f"{SESSIONS}/{session_id}/messages", json=body)
+
+    assert started.status_code == 200, started.text
+    assert sent.status_code == 200, sent.text
+    rows = await rows_of(session_id)
+    assert [r.content["text"] for r in rows if r.role == "user"] == [SECRET_LIKE, SECRET_LIKE]
+    (start_event,) = await events("agent_session.started")
+    (sent_event,) = await events("agent_session.message_sent")
+    assert start_event.result_detail["secret_like"] == OVERRIDDEN
+    assert sent_event.result_detail == {"seq": rows[2].seq, "secret_like": OVERRIDDEN}
+    for event in (start_event, sent_event):
+        assert "hunter2hunter2" not in json.dumps([event.result_detail, event.change])
+    assert await turns() == [session_id, session_id]
+
+
+async def test_a_message_without_secret_like_text_records_no_secret_like(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile) | {"allow_secret_like": True})
+        session_id = started.json()["id"]
+        await add_row(session_id, "assistant", REPLY)
+        await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": "And the memory?"})
+
+    (start_event,) = await events("agent_session.started")
+    (sent_event,) = await events("agent_session.message_sent")
+    assert "secret_like" not in start_event.result_detail
+    assert "secret_like" not in sent_event.result_detail
+
+
+async def test_a_message_too_long_is_refused_without_its_text_as_it_may_hold_a_secret(api, clock, turns):
+    profile = await make_profile()
+    message = "hunter2hunter2 " * 1093  # 16,395 characters
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, message))
+
+    assert started.status_code == 422, started.text
+    assert "hunter2hunter2" not in started.text
+    assert await turns() == []

@@ -13,8 +13,10 @@ from app.agents.schemas import AgentSessionOut, AgentSessionPage, MessageIn, Pic
 from app.audit import audited
 from app.auth.deps import CurrentUser
 from app.core.db import DbSession
+from app.core.routes import NoInputRoute
 
-router = APIRouter(prefix="/agent-sessions")
+# NoInputRoute: a message refused by validation may hold a secret, so it never comes back.
+router = APIRouter(prefix="/agent-sessions", route_class=NoInputRoute)
 
 
 @router.get("")

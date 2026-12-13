@@ -88,10 +88,12 @@ Message = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, 
 class StartIn(BaseModel):
     agent_profile_id: UUID
     message: Message
+    allow_secret_like: bool = False  # the person says the message's secret-like text holds no secret
 
 
 class MessageIn(BaseModel):
     message: Message
+    allow_secret_like: bool = False
 
 
 class PickableProfile(BaseModel):

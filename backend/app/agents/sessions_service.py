@@ -29,6 +29,7 @@ from app.approvals.models import Approval
 from app.audit import Target, record
 from app.auth.models import User
 from app.auth.service import actor_of, auth_event
+from app.vault import secret_scan
 
 TITLE_LENGTH = 80
 # The first key of the transaction lock that serializes a session's sends and stops; the worker's turn lock is 4801.
@@ -47,6 +48,18 @@ async def _check_may_start(request: Request, user: User, access: Access) -> None
 
 def _title(message: str) -> str:
     return " ".join(message.split())[:TITLE_LENGTH]
+
+
+def _scanned(message: str, allow: bool) -> dict | None:
+    """The event's secret_like when the person sends secret-like text anyway, None for a message without any. Without
+    the person's override, a 422 with the findings' kinds and places, never their text."""
+    findings = secret_scan.scan(message)
+    if not findings:
+        return None
+    if not allow:
+        places = [{"kind": f.kind, "start": f.start, "end": f.end} for f in findings]
+        raise HTTPException(422, {"reason": "secret_like", "findings": places})
+    return {"overridden": True, "kinds": sorted({f.kind for f in findings}), "count": len(findings)}
 
 
 def _target(session: AgentSession) -> Target:
@@ -127,6 +140,7 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
     profile = await db.get(AgentProfile, body.agent_profile_id)
     if profile is None:
         raise HTTPException(404, NOT_FOUND)
+    secret_like = _scanned(body.message, body.allow_secret_like)
     session = AgentSession(
         id=uuid4(),
         user_id=user.id,
@@ -142,6 +156,9 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
     await _added(db, asked)
     await db.refresh(session)
     out = _out(session, await _rows(db, session.id))
+    detail = {"agent_profile_id": str(profile.id), "profile": profile.name, "model": profile.model}
+    if secret_like is not None:
+        detail["secret_like"] = secret_like
     # record() last: it holds the audit chain lock until the commit.
     await record(
         db,
@@ -151,7 +168,7 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
             actor_of(user),
             mfa=True,
             target=_target(session),
-            detail={"agent_profile_id": str(profile.id), "profile": profile.name, "model": profile.model},
+            detail=detail,
         ),
     )
     await db.commit()
@@ -213,10 +230,14 @@ async def send(db: AsyncSession, request: Request, user: User, session_id: UUID,
         raise HTTPException(409, "session_ended")
     if _state(await _rows(db, session.id)).owed:
         raise HTTPException(409, "turn_in_progress")
+    secret_like = _scanned(body.message, body.allow_secret_like)
     row = await _added(
         db, AgentMessage(session_id=session.id, role="user", content={"text": body.message}, author_id=user.id)
     )
     out = _out(session, await _rows(db, session.id))
+    detail = {"seq": row.seq}
+    if secret_like is not None:
+        detail["secret_like"] = secret_like
     await record(
         db,
         auth_event(
@@ -225,7 +246,7 @@ async def send(db: AsyncSession, request: Request, user: User, session_id: UUID,
             actor_of(user),
             mfa=True,
             target=_target(session),
-            detail={"seq": row.seq},
+            detail=detail,
         ),
     )
     await db.commit()
