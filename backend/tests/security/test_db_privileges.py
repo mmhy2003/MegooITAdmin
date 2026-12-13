@@ -397,6 +397,21 @@ async def test_the_executor_roles_table_grants_are_the_declared_ones():
     )
 
 
+async def test_the_executor_records_a_redaction_and_the_api_cannot():
+    insert = text("INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'redaction', 'backend')")
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {EXECUTOR_ROLE}"))
+        await session.execute(insert)
+        await session.rollback()
+
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {API_ROLE}"))
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(insert)
+        await session.rollback()
+    assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
 @pytest.mark.parametrize("role", [AGENT_ROLE, GATEWAY_ROLE], ids=["agent", "gateway"])
 async def test_the_agent_and_gateway_roles_are_not_superusers_and_own_nothing(role: str):
     rows = await _rows(

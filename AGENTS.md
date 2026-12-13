@@ -84,7 +84,8 @@ Run these before any merge:
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
   socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass and gateway suites.
-  The approval-bypass suite (`tests/security/test_approval_bypass.py`) tries, as the executor's role and as the owner,
+  The socket-coverage suite pins every WebSocket route, `WS /api/ws/agent-session` included. The approval-bypass
+  suite (`tests/security/test_approval_bypass.py`) tries, as the executor's role and as the owner,
   every way the design names to insert an execution without an approved, unexpired approval for the same server,
   command and secret names, or a live allowlist entry for the same server and command with no secret. It also checks
   that an approval is used once (two connections too), that only a pending approval changes and approved is final,
@@ -98,10 +99,12 @@ Run these before any merge:
   secret. It runs every feature that opens one once: a code sign-in and an enrolment, a desktop, a channel test and a
   delivery, a terminal and its replay, a connection test, a collector stream, a log source, an execution, a proposal
   naming the agent secret, run end to end, and an agent session started through the API and answered by the
-  worker's runner (a profile Test, `list_secrets`, an approved `run_command` naming the agent secret, a reply). It
-  also asks every opening the collector, the logs worker, the gateway and the agent worker may not ask. It then finds
-  no form of any canary in any table, audit event, log record, API answer, vault door refusal, prompt sent to an
-  agent's model, transcript row, Valkey key or message, and no file in the old SSH key folder; the provider key
+  worker's runner (a profile Test, `list_secrets`, an approved `run_command` naming the agent secret, a reply), and
+  evidence sent through the API, a secret-like message and the session socket's messages (the agent secret in the
+  evidence, a `ghp_` token in a refused message, a streamed reply). It also asks every opening the collector, the
+  logs worker, the gateway and the agent worker may not ask. It then finds no form of any canary in any table, audit
+  event, log record, API answer, vault door refusal, prompt sent to an agent's model, transcript row, session socket
+  message, Valkey key or message, and no file in the old SSH key folder; the provider key
   reaches the model only in the Authorization header. Every credential column holds only
   sealed blobs, only `app/vault/legacy.py` calls `auth_key()`, and only the re-seal imports it. Phase 6 adds the
   search index to its places to look. The secret-API suite sends a canary value

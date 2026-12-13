@@ -16,6 +16,7 @@ from app.access.permissions import Access
 from app.agents.models import AgentSession, ToolCall
 from app.approvals import actions, second_factor, views
 from app.approvals.models import APPROVAL_FLAGS, APPROVAL_RISK_CLASSES, Approval
+from app.approvals.policy import CODE_RULES, TWO_APPROVER_RULES, approval_rule  # the rules stay importable here
 from app.audit import Event, Result, RiskClass, Target, changes, record, source_of
 from app.auth.models import User
 from app.auth.service import Refusal, actor_of
@@ -26,8 +27,6 @@ from app.inventory.models import Server, ServerGroup
 # An undecided proposal's time, and an approved row's time to start before its run's timeouts are added.
 DECISION_TIME = timedelta(minutes=15)
 DEFAULT_TIMEOUT_SECONDS = 60
-CODE_RULES = ("one_with_code", "two_approvers_with_codes")
-TWO_APPROVER_RULES = ("two_approvers", "two_approvers_with_codes")
 (SECRET_PATH,) = APPROVAL_FLAGS
 
 
@@ -117,17 +116,23 @@ async def approve(
     if any(row.state != "pending" for row in rows):
         raise HTTPException(409, "already_decided")
     own_session = proposal.session_user_id == user.id
-    if own_session and not group.own_session_approvals:
-        raise HTTPException(403, "own_session_not_allowed")
-
-    destructive = any(row.risk_class == "destructive" for row in rows)
-    needed = 2 if destructive and group.destructive_approval in TWO_APPROVER_RULES else 1
     first_approver = rows[0].approver_id
-    if first_approver == user.id:
+    rule = approval_rule(
+        risk_classes=[row.risk_class for row in rows],
+        destructive_approval=group.destructive_approval,
+        own_session_approvals=group.own_session_approvals,
+        own_session=own_session,
+        first_approver_id=first_approver,
+        reader_id=user.id,
+    )
+    if rule.refusal == "own_session_not_allowed":
+        raise HTTPException(403, rule.refusal)
+    if rule.refusal == "second_approver_needed":
         # Before the code, so a refused second approval does not spend one.
-        raise HTTPException(409, "second_approver_needed")
+        raise HTTPException(409, rule.refusal)
+
+    needed, with_code = rule.needed, rule.with_code
     context = proposal.context
-    with_code = destructive and group.destructive_approval in CODE_RULES
     if with_code:
         if code is None:
             raise HTTPException(422, "code_required")

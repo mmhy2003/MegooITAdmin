@@ -59,7 +59,7 @@ def test_the_gateway_app_has_exactly_its_two_routes():
     assert routes == {"POST /mcp", "GET /health"}
 
 
-def test_the_vault_door_has_exactly_its_ten_routes():
+def test_the_vault_door_has_exactly_its_eleven_routes():
     # The vault door writes its own events and openings in its own transactions: this pins its routes.
     app = create_vault_app(vault_settings(), private_half=generate_master_key())
     routes = {f"{method} {route.path}" for route in api_routes(app) for method in route.methods}
@@ -73,6 +73,7 @@ def test_the_vault_door_has_exactly_its_ten_routes():
         "POST /internal/openings/model-key",
         "POST /internal/openings/agent-key",
         "POST /internal/command-account-check",
+        "POST /internal/redactions",
         "GET /internal/health",
     }
 
@@ -216,6 +217,15 @@ def test_the_workload_action_routes_declare_their_events():
     assert declared[("POST", "/api/servers/{server_id}/containers/{container_id}/actions")] == {
         "containers.action_sent"
     }
+
+
+def test_the_agent_session_end_route_declares_its_event():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("POST", "/api/agent-sessions/{session_id}/end")] == {"agent_session.ended"}
 
 
 def sample_app() -> FastAPI:

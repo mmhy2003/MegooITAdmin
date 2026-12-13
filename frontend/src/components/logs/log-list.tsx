@@ -1,7 +1,7 @@
 "use client";
 
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { LogLine } from "@/components/logs/log-line";
 import { Button } from "@/components/ui/button";
 import type { CompiledFilter } from "@/lib/logs/filter";
@@ -27,9 +27,10 @@ function rowsAfter(rows: Row[], key: string | null): number {
 /**
  * The virtualised rows of a pane. It follows appended rows while it is scrolled to the end, and pauses when the
  * person scrolls up: "Jump to latest" then counts the rows that came since. With wrap on, rows are measured.
- * `onPaused` hears each change between following and paused.
+ * `onPaused` hears each change between following and paused. `onSelect` hears a click on a line, with whether it
+ * extends the selection; `selected` holds the keys of the selected rows.
  */
-export function LogList({ rows, utc, wrap, filter, tags, label, onPaused }: {
+export function LogList({ rows, utc, wrap, filter, tags, label, onPaused, selected, onSelect }: {
   rows: Row[];
   utc: boolean;
   wrap: boolean;
@@ -37,6 +38,8 @@ export function LogList({ rows, utc, wrap, filter, tags, label, onPaused }: {
   tags: Map<string, { text: string; tone: number }> | null;
   label: string;
   onPaused?: (paused: boolean) => void;
+  selected?: ReadonlySet<string>;
+  onSelect?: (key: string, extend: boolean) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   // The key of the last row when the list paused; undefined while it follows.
@@ -54,6 +57,12 @@ export function LogList({ rows, utc, wrap, filter, tags, label, onPaused }: {
     overscan: 20,
   });
   const paused = pausedAt !== undefined;
+  // The rows are memoised: they get one handler for the list's life, which calls the latest `onSelect`.
+  const latestSelect = useRef(onSelect);
+  useLayoutEffect(() => {
+    latestSelect.current = onSelect;
+  }, [onSelect]);
+  const select = useCallback((key: string, extend: boolean) => latestSelect.current?.(key, extend), []);
 
   // Measured heights stay in the virtualizer's cache: drop them when wrap changes, so rows go back to their estimate.
   useLayoutEffect(() => {
@@ -103,7 +112,8 @@ export function LogList({ rows, utc, wrap, filter, tags, label, onPaused }: {
                 className={cn("absolute top-0 left-0 min-w-full", wrap ? "w-full" : "h-5 w-max")}
                 style={{ transform: `translateY(${item.start}px)` }}
               >
-                <LogLine row={row} utc={utc} wrap={wrap} filter={filter} tag={tags?.get(row.source) ?? null} />
+                <LogLine row={row} utc={utc} wrap={wrap} filter={filter} tag={tags?.get(row.source) ?? null}
+                  selected={selected?.has(row.key) ?? false} onSelect={onSelect && select} />
               </div>
             );
           })}

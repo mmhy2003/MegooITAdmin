@@ -4,6 +4,7 @@ import { Columns2, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { DesktopPane } from "@/components/desktop/desktop-pane";
+import { ChatTabPane } from "@/components/sessions/chat-tab-pane";
 import { ConnectMenu } from "@/components/sessions/connect-menu";
 import { LogTabPane } from "@/components/sessions/log-tab-pane";
 import { SplitPanes } from "@/components/sessions/split-panes";
@@ -12,6 +13,7 @@ import { useTerminals, useTerminalStore } from "@/components/terminal/terminal-p
 import { Badge } from "@/components/ui/badge";
 import { useIsWide } from "@/hooks/use-wide";
 import { apiFetch } from "@/lib/api";
+import type { ChatTabState } from "@/lib/assistant/tab";
 import { logTabTitle, type LogTabStatus } from "@/lib/logs/tab";
 import type { Server } from "@/lib/servers";
 import type { TerminalState } from "@/lib/terminal/session";
@@ -46,6 +48,14 @@ const LOG_STATES: Record<LogTabStatus, { label: string; dot: string }> = {
   ended: { label: "Ended", dot: "bg-pink" },
 };
 
+const CHAT_STATES: Record<ChatTabState, { label: string; dot: string }> = {
+  new: { label: "New chat", dot: "bg-muted-foreground" },
+  working: { label: "Working", dot: "bg-cyan" },
+  waiting_approval: { label: "Waiting for approval", dot: "bg-amber" },
+  idle: { label: "Idle", dot: "bg-green" },
+  ended: { label: "Ended", dot: "bg-muted-foreground" },
+};
+
 const BADGE_CLASSES = "px-1 py-0 text-[10px]";
 
 /** What a tab's button and close button show: its state, its title and the close button's label. */
@@ -60,6 +70,9 @@ function tabFace(s: TabSnapshot, servers: Server[]) {
       close: `Close logs of ${server || source}`,
     };
   }
+  if (s.kind === "chat") {
+    return { ...CHAT_STATES[s.state], title: s.title, detail: "", badge: "CHAT", close: `Close chat ${s.title}` };
+  }
   const account = s.kind === "terminal" ? s.info.account : s.info.accountLabel;
   return {
     ...STATES[s.state],
@@ -70,9 +83,14 @@ function tabFace(s: TabSnapshot, servers: Server[]) {
   };
 }
 
-/** The server a tab is on, by id: a log tab's first source's; null for a log tab with no sources. */
+/**
+ * The server a tab is on, by id: a log tab's first source's, a chat's server it was opened on; null for a log tab with
+ * no sources or a chat about no server.
+ */
 function tabServerId(s: TabSnapshot): string | null {
-  return s.kind === "logs" ? logTabTitle(s.view, []).serverId : s.info.serverId;
+  if (s.kind === "logs") return logTabTitle(s.view, []).serverId;
+  if (s.kind === "chat") return s.about?.serverId ?? null;
+  return s.info.serverId;
 }
 
 /** Why a tab's ⧉ can't be pressed, or null when it can. */
@@ -82,8 +100,8 @@ function besideBlocked(shown: boolean, shownCount: number): string | null {
 }
 
 /**
- * The Sessions page: this browser tab's terminals, desktops and log streams as tabs, opened from a server's page, with
- * up to three of them side by side on a wide screen and the focused one alone on a narrow one.
+ * The Sessions page: this browser tab's terminals, desktops, log streams and chats as tabs, opened from a server's
+ * page, with up to three of them side by side on a wide screen and the focused one alone on a narrow one.
  */
 export function SessionsPage() {
   const store = useTerminalStore();
@@ -112,7 +130,7 @@ export function SessionsPage() {
   if (!hasTabs) {
     return (
       <p className="text-muted-foreground">
-        No terminals, desktops or log streams open. Open one from a{" "}
+        No terminals, desktops, log streams or chats open. Open one from a{" "}
         <Link href="/servers" className="text-primary underline underline-offset-4">
           server&apos;s page
         </Link>
@@ -145,8 +163,10 @@ export function SessionsPage() {
           <TerminalPane snapshot={s} focused={focused} />
         ) : s.kind === "desktop" ? (
           <DesktopPane snapshot={s} focused={focused} />
-        ) : (
+        ) : s.kind === "logs" ? (
           <LogTabPane snapshot={s} servers={servers ?? []} />
+        ) : (
+          <ChatTabPane snapshot={s} />
         )}
       </div>
     );

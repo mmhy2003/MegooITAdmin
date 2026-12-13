@@ -1,6 +1,7 @@
 """The agents' model client on the wire: the real litellm package asks the local model stub. One chat completion with
 the messages and the tools, the key as a bearer; the answer's text, tool calls, usage and cost; each way of failing is
-a reason, and nothing reaches the log."""
+a reason, and nothing reaches the log. With `on_text` the call streams: each piece of the text as it comes, then the
+same answer."""
 
 import logging
 import socket
@@ -145,7 +146,111 @@ async def test_nothing_of_the_key_or_the_messages_reaches_the_log(caplog):
     async with ModelStub() as stub:
         stub.status = 401
         assert await failed_reason(stub, key=key, messages=[{"role": "user", "content": text}]) == "key_refused"
+        stub.status = 200
+        stub.script = [{"text": "Two servers."}]
+        messages = [{"role": "user", "content": text}]
+        answer = await complete(MODEL, stub.url, key, messages, TOOLS, TIMEOUT, on_text=lambda piece: None)
+    assert answer.text == "Two servers."
     for record in caplog.records:
         logged = record.getMessage() + repr(record.args) + str(record.exc_info)
         assert key not in logged
         assert text not in logged
+
+
+async def streamed(stub: ModelStub, model: str = MODEL, **kwargs) -> tuple[ModelAnswer, list[str]]:
+    pieces: list[str] = []
+    answer = await complete(model, stub.url, KEY, MESSAGES, TOOLS, TIMEOUT, on_text=pieces.append, **kwargs)
+    return answer, pieces
+
+
+async def test_a_streamed_text_comes_in_pieces_in_order():
+    async with ModelStub() as stub:
+        stub.script = [{"text": "The disk is fine."}]
+        answer, pieces = await streamed(stub)
+    assert len(pieces) > 1
+    assert "".join(pieces) == answer.text == "The disk is fine."
+    assert answer.tool_calls == ()
+
+
+async def test_a_reply_s_own_pieces_are_the_pieces():
+    async with ModelStub() as stub:
+        stub.script = [{"text": "ab", "pieces": ["a", "b"]}]
+        answer, pieces = await streamed(stub)
+    assert pieces == ["a", "b"]
+    assert answer.text == "ab"
+
+
+async def test_a_streamed_tool_call_is_rebuilt():
+    async with ModelStub() as stub:
+        stub.script = [{"tool_calls": [{"name": "list_servers", "arguments": {"tag": "web"}}]}]
+        answer, pieces = await streamed(stub)
+    assert pieces == []
+    assert answer.text is None
+    assert answer.tool_calls == (ToolCallAsked("call_1", "list_servers", {"tag": "web"}),)
+
+
+@pytest.mark.parametrize(
+    ("usage", "tokens"), [(None, (11, 7)), ({"prompt_tokens": 40, "completion_tokens": 3}, (40, 3))]
+)
+async def test_a_streamed_answer_has_its_usage(usage, tokens):
+    reply = {"text": "Two servers."} | ({"usage": usage} if usage else {})
+    async with ModelStub() as stub:
+        stub.script = [reply]
+        answer, _ = await streamed(stub)
+    assert (answer.input_tokens, answer.output_tokens) == tokens
+    assert answer.cost_microusd is None
+    body = stub.requests[0]["body"]
+    assert body["stream"] is True
+    assert body["stream_options"]["include_usage"] is True
+
+
+async def test_a_streamed_priced_model_has_a_cost():
+    async with ModelStub() as stub:
+        stub.script = [{"text": "Two servers."}]
+        answer, _ = await streamed(stub, PRICED_MODEL)
+    assert isinstance(answer.cost_microusd, int)
+    assert answer.cost_microusd > 0
+
+
+async def test_a_streamed_server_error_is_a_provider_error_with_no_piece():
+    pieces: list[str] = []
+    async with ModelStub() as stub:
+        stub.script = [{"status": 500}, {"status": 500}, {"status": 500}]
+        with pytest.raises(ModelFailed) as raised:
+            await complete(MODEL, stub.url, KEY, MESSAGES, TOOLS, TIMEOUT, on_text=pieces.append)
+    assert raised.value.reason == "provider_error"
+    assert len(stub.requests) == 3
+    assert pieces == []
+
+
+async def test_a_stream_that_fails_midway_fails_after_its_first_piece():
+    pieces: list[str] = []
+    async with ModelStub() as stub:
+        stub.script = [{"text": "The disk is fine.", "fail_after": 1}]
+        with pytest.raises(ModelFailed) as raised:
+            await complete(MODEL, stub.url, KEY, MESSAGES, TOOLS, TIMEOUT, retries=0, on_text=pieces.append)
+    assert raised.value.reason in {"provider_error", "error"}
+    assert pieces == ["The "]
+
+
+async def test_without_on_text_the_call_does_not_stream():
+    async with ModelStub() as stub:
+        stub.script = [{"text": "Two servers."}]
+        await complete(MODEL, stub.url, KEY, MESSAGES, TOOLS, TIMEOUT)
+    assert "stream" not in stub.requests[0]["body"]
+
+
+async def test_an_empty_stream_is_a_provider_error(monkeypatch):
+    async def no_chunks():
+        return
+        yield
+
+    async def acompletion(**request):
+        return no_chunks()
+
+    monkeypatch.setattr("app.agents.model_client.litellm.acompletion", acompletion)
+    pieces: list[str] = []
+    with pytest.raises(ModelFailed) as raised:
+        await complete(MODEL, "http://127.0.0.1:9", KEY, MESSAGES, TOOLS, TIMEOUT, on_text=pieces.append)
+    assert raised.value.reason == "provider_error"
+    assert pieces == []

@@ -6,7 +6,12 @@ received.
 A reply is {"text": str} or {"tool_calls": [{"name", "arguments"}]}, with an optional
 "usage": {"prompt_tokens", "completion_tokens"} (11 and 7 by default), or {"status": int, "error": {...}}. The replies
 of `script` are served in order; once it is empty, the tour answers: list the servers, run `uptime` on the first one,
-then say so."""
+then say so.
+
+A request with "stream": true gets its 200 answer as server-sent events: the role, the text's pieces, the tool calls,
+the finish reason, the usage (when "stream_options" asks for it), then [DONE]. Such a reply may also carry
+"pieces": [str] (the text's pieces; by default it is split after each run of spaces), "piece_delay": float (seconds
+slept before each piece) and "fail_after": int (after that many pieces, an error event, and the stream closes)."""
 
 import asyncio
 import json
@@ -14,6 +19,8 @@ import re
 
 USAGE = {"prompt_tokens": 11, "completion_tokens": 7}
 TOOL_LINE = re.compile(r'<tool-data[^>\n]*\btool="([^"]*)"')
+PIECE = re.compile(r"\S+\s*|\s+")
+STREAM_ERROR = {"error": {"message": "The stub failed mid-answer.", "type": "stub"}}
 
 
 def tour(messages):
@@ -91,6 +98,28 @@ def completion(model, reply, number, first_call):
     }
 
 
+def chunks(model, reply, full, include_usage):
+    """The streamed chunks of `reply`, whose whole completion is `full`: each a dict, or None where the stream fails."""
+    base = {"id": full["id"], "object": "chat.completion.chunk", "created": 0, "model": model}
+
+    def chunk(delta, finish_reason=None):
+        return {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}]}
+
+    yield chunk({"role": "assistant"})
+    text = reply.get("text") or ""
+    for number, piece in enumerate(reply.get("pieces") or PIECE.findall(text)):
+        if number == reply.get("fail_after"):
+            yield None
+            return
+        yield chunk({"content": piece})
+    message = full["choices"][0]["message"]
+    for index, call in enumerate(message.get("tool_calls", [])):
+        yield chunk({"tool_calls": [{"index": index, **call}]})
+    yield chunk({}, full["choices"][0]["finish_reason"])
+    if include_usage:
+        yield {**base, "choices": [], "usage": full["usage"]}
+
+
 class ModelStub:
     """Records each POST as {"path", "authorization" (None without the header), "body" (parsed as JSON)} and answers it
     after `delay` seconds: with `status` when it is not 200, otherwise with the next reply. Each connection serves one
@@ -161,6 +190,9 @@ class ModelStub:
             status, answer = 200, self.requests
         else:
             status, answer = 404, None
+        if status == 200 and isinstance(answer, StreamedAnswer):
+            await self._stream(writer, answer)
+            return
         content = b"" if answer is None else json.dumps(answer).encode()
         head = (
             f"HTTP/1.1 {status} Stub\r\nContent-Type: application/json\r\nContent-Length: {len(content)}\r\n"
@@ -179,7 +211,31 @@ class ModelStub:
             return reply["status"], {"error": reply.get("error")}
         answer = completion(body.get("model"), reply, len(self.requests), self._tool_calls + 1)
         self._tool_calls += len(reply.get("tool_calls", []))
+        if body.get("stream") is True:
+            include_usage = (body.get("stream_options") or {}).get("include_usage") is True
+            return 200, StreamedAnswer(body.get("model"), reply, answer, include_usage)
         return 200, answer
+
+    async def _stream(self, writer, streamed):
+        writer.write(b"HTTP/1.1 200 Stub\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+        await writer.drain()
+        delay = streamed.reply.get("piece_delay", 0)
+        for event in chunks(streamed.model, streamed.reply, streamed.full, streamed.include_usage):
+            if delay and event is not None and "content" in (event["choices"] or [{}])[0].get("delta", {}):
+                await asyncio.sleep(delay)
+            writer.write(f"data: {json.dumps(STREAM_ERROR if event is None else event)}\n\n".encode())
+            await writer.drain()
+            if event is None:
+                return
+        writer.write(b"data: [DONE]\n\n")
+        await writer.drain()
+
+
+class StreamedAnswer:
+    """A 200 answer sent as server-sent events."""
+
+    def __init__(self, model, reply, full, include_usage):
+        self.model, self.reply, self.full, self.include_usage = model, reply, full, include_usage
 
 
 async def main():

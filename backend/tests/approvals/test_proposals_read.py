@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 from approvals_helpers import approve, as_role, decide, insert_execution, make_approval, make_tool_call
 from auth_helpers import add_grant, make_group, make_server, signed_in
+from vault_helpers import make_secret
 
 from app.core.db_roles import API_ROLE
 from app.executor.files import canonical
@@ -302,3 +303,153 @@ async def test_an_executions_result_and_output_are_shown(api, clock):
         "truncated": False,
         "duration_ms": 12,
     }
+
+
+async def set_policy(group_id: UUID, destructive_approval: str, own_session_approvals: bool = True) -> None:
+    await as_role(
+        "UPDATE server_groups SET destructive_approval = :value, own_session_approvals = :own WHERE id = :id",
+        {"id": group_id, "value": destructive_approval, "own": own_session_approvals},
+    )
+
+
+async def read(client, tool_call_id: UUID) -> dict:
+    response = await client.get(f"/api/proposals/{tool_call_id}")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+MAY_ALL = {
+    "may_approve": True,
+    "may_edit": True,
+    "may_reject": True,
+    "blocked_by": None,
+    "approvals_needed": 1,
+    "approvals_given": 0,
+    "code_needed": False,
+}
+
+
+async def test_the_reader_who_may_decide_a_waiting_change(api, clock):
+    group = await make_group("production")
+    web = await make_server(group.id, "web-1")
+    async with AsyncExitStack() as stack:
+        sam, _ = await stack.enter_async_context(signed_in(api, clock, "sam@example.com"))
+        await add_grant(sam.id, group.id, "operator")
+        tool_call_id, _ = await make_proposal(sam.id, [web], ["systemctl restart nginx"])
+        _, owner_client = await stack.enter_async_context(signed_in(api, clock, "olive@example.com", "owner"))
+        ada, ada_client = await stack.enter_async_context(signed_in(api, clock, "ada@example.com"))
+        await add_grant(ada.id, group.id, "admin")
+
+        assert (await read(owner_client, tool_call_id))["reader"] == MAY_ALL
+        assert (await read(ada_client, tool_call_id))["reader"] == MAY_ALL
+
+
+async def test_the_reader_of_a_destructive_proposal_under_two_approvers_with_codes(api, clock):
+    group = await make_group("production")
+    await set_policy(group.id, "two_approvers_with_codes")
+    web = await make_server(group.id, "web-1")
+    async with AsyncExitStack() as stack:
+        sam, _ = await stack.enter_async_context(signed_in(api, clock, "sam@example.com"))
+        await add_grant(sam.id, group.id, "operator")
+        tool_call_id, _ = await make_proposal(sam.id, [web], ["reboot"], risk_class="destructive")
+        ada, ada_client = await stack.enter_async_context(signed_in(api, clock, "ada@example.com"))
+        await add_grant(ada.id, group.id, "admin")
+
+        reader = (await read(ada_client, tool_call_id))["reader"]
+        assert reader == {**MAY_ALL, "approvals_needed": 2, "code_needed": True}
+        await as_role(
+            "UPDATE approvals SET approver_id = :ada, approved_at = now() WHERE tool_call_id = :id",
+            {"id": tool_call_id, "ada": ada.id},
+            API_ROLE,
+        )
+        reader = (await read(ada_client, tool_call_id))["reader"]
+        assert reader == {
+            **MAY_ALL,
+            "may_approve": False,
+            "blocked_by": "second_approver_needed",
+            "approvals_needed": 2,
+            "approvals_given": 1,
+            "code_needed": True,
+        }
+
+
+async def test_the_sessions_own_person_who_is_an_operator_may_only_reject(api, clock):
+    group = await make_group("production")
+    web = await make_server(group.id, "web-1")
+    async with signed_in(api, clock, "sam@example.com") as (sam, sam_client):
+        await add_grant(sam.id, group.id, "operator")
+        tool_call_id, _ = await make_proposal(sam.id, [web], ["systemctl restart nginx"])
+
+        reader = (await read(sam_client, tool_call_id))["reader"]
+
+    assert reader == {**MAY_ALL, "may_approve": False, "may_edit": False, "blocked_by": "not_an_approver"}
+
+
+async def test_the_sessions_own_admin_where_own_session_approvals_are_off(api, clock):
+    group = await make_group("production")
+    await set_policy(group.id, "two_approvers_with_codes", own_session_approvals=False)
+    web = await make_server(group.id, "web-1")
+    async with signed_in(api, clock, "ada@example.com") as (ada, ada_client):
+        await add_grant(ada.id, group.id, "admin")
+        tool_call_id, _ = await make_proposal(ada.id, [web], ["systemctl restart nginx"])
+
+        reader = (await read(ada_client, tool_call_id))["reader"]
+
+    assert reader == {**MAY_ALL, "may_approve": False, "blocked_by": "own_session_not_allowed"}
+
+
+async def test_a_proposal_with_a_removed_server(api, clock):
+    group = await make_group("production")
+    web, gone = await make_server(group.id, "web-1"), await make_server(group.id, "web-2")
+    async with signed_in(api, clock, "olive@example.com", "owner") as (owner, owner_client):
+        tool_call_id, _ = await make_proposal(owner.id, [web, gone], ["systemctl restart nginx"])
+        await as_role("DELETE FROM servers WHERE id = :id", {"id": gone.id})
+
+        reader = (await read(owner_client, tool_call_id))["reader"]
+
+    assert reader == {**MAY_ALL, "may_approve": False, "may_edit": False, "blocked_by": "server_removed"}
+
+
+async def test_a_rejected_proposal_leaves_its_reader_nothing_to_do(api, clock):
+    group = await make_group("production")
+    web = await make_server(group.id, "web-1")
+    async with signed_in(api, clock, "olive@example.com", "owner") as (owner, owner_client):
+        tool_call_id, rows = await make_proposal(owner.id, [web], ["true"])
+        await decide(rows[(1, "web-1")], "rejected", owner.id)
+        await end_call(tool_call_id, "rejected", "rejected")
+
+        reader = (await read(owner_client, tool_call_id))["reader"]
+
+    assert reader == {**MAY_ALL, "may_approve": False, "may_edit": False, "may_reject": False}
+
+
+async def test_a_proposal_expires_with_its_earliest_live_row(api, clock):
+    group = await make_group("production")
+    web, db = await make_server(group.id, "web-1"), await make_server(group.id, "db-1")
+    async with signed_in(api, clock, "olive@example.com", "owner") as (owner, owner_client):
+        tool_call_id, rows = await make_proposal(owner.id, [web, db], ["true"])
+        await as_role(
+            "UPDATE approvals SET expires_at = expires_at - interval '5 minutes' WHERE id = :id",
+            {"id": rows[(1, "db-1")]},
+        )
+
+        proposal = await read(owner_client, tool_call_id)
+
+    (step,) = proposal["steps"]
+    earliest = min(server["expires_at"] for server in step["servers"])
+    assert proposal["expires_at"] == earliest
+    assert earliest == next(server["expires_at"] for server in step["servers"] if server["server_name"] == "db-1")
+
+
+async def test_a_steps_secrets_answer_their_environment_variables(api, clock):
+    group = await make_group("production")
+    web = await make_server(group.id, "web-1")
+    await make_secret("DB_Password", group.id, env_var="PGPASSWORD")
+    async with signed_in(api, clock, "olive@example.com", "owner") as (owner, owner_client):
+        tool_call_id = await make_tool_call(owner.id)
+        await make_approval(tool_call_id, web.id, "psql -c 'select 1'", ["db_password", "missing"], server_name="web-1")
+
+        (step,) = (await read(owner_client, tool_call_id))["steps"]
+
+    assert step["secret_names"] == ["db_password", "missing"]
+    assert step["secrets"] == [{"name": "db_password", "env_var": "PGPASSWORD"}, {"name": "missing", "env_var": None}]

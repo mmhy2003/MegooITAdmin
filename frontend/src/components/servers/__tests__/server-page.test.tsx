@@ -1126,7 +1126,7 @@ describe("ServerPage", () => {
       renderPage();
 
       await user.click(await screen.findByRole("button", { name: "Connect" }));
-      expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Logs"]);
+      expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Logs", "Assistant"]);
     });
 
     it("pauses the refresh while a Connect dialog is open", async () => {
@@ -1311,7 +1311,7 @@ describe("ServerPage", () => {
       mockApi(WIN);
       renderPage();
 
-      expect(await openMenu(user)).toEqual(["Desktop"]);
+      expect(await openMenu(user)).toEqual(["Desktop", "Assistant"]);
       await user.click(screen.getByRole("menuitem", { name: "Desktop" }));
       expect(screen.getByRole("dialog", { name: "Connect desktop on win-01" })).toBeInTheDocument();
       expect(vi.mocked(apiFetch)).toHaveBeenCalledWith("/servers/s-1/desktop-access");
@@ -1345,7 +1345,7 @@ describe("ServerPage", () => {
       mockApi(VNC);
       renderPage();
 
-      expect(await openMenu(user)).toEqual(["Terminal", "Desktop"]);
+      expect(await openMenu(user)).toEqual(["Terminal", "Desktop", "Assistant"]);
       expect(screen.getByRole("menuitem", { name: "Desktop" })).not.toHaveAttribute("aria-disabled");
       expect(screen.getByText(VNC_WARNING)).toBeInTheDocument();
     });
@@ -1355,7 +1355,7 @@ describe("ServerPage", () => {
       mockApi({ ...VNC, host_key_state: "not_pinned" });
       renderPage();
 
-      expect(await openMenu(user)).toEqual(["Desktop"]);
+      expect(await openMenu(user)).toEqual(["Desktop", "Assistant"]);
       expect(screen.getByRole("menuitem", { name: "Desktop" })).not.toHaveAttribute("aria-disabled");
     });
 
@@ -1364,7 +1364,7 @@ describe("ServerPage", () => {
       mockApi({ ...PINNED, can_view_logs: true });
       renderPage();
 
-      expect(await openMenu(user)).toEqual(["Logs"]);
+      expect(await openMenu(user)).toEqual(["Logs", "Assistant"]);
       expect(screen.queryByText(VNC_WARNING)).not.toBeInTheDocument();
     });
   });

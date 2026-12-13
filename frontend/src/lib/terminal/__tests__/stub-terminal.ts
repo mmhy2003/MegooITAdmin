@@ -17,6 +17,8 @@ export class StubTerminal implements TerminalLike {
   #data = new Set<Listener<string>>();
   #binary = new Set<Listener<string>>();
   #resize = new Set<Listener<{ cols: number; rows: number }>>();
+  #selectionChange = new Set<Listener<void>>();
+  #selection = "";
 
   open(parent: HTMLElement): void {
     this.opened.push(parent);
@@ -44,6 +46,20 @@ export class StubTerminal implements TerminalLike {
 
   onResize(listener: Listener<{ cols: number; rows: number }>) {
     return subscribe(this.#resize, listener);
+  }
+
+  onSelectionChange(listener: Listener<void>) {
+    return subscribe(this.#selectionChange, listener);
+  }
+
+  getSelection(): string {
+    return this.#selection;
+  }
+
+  /** The person selects `text`; an empty text clears the selection. */
+  select(text: string): void {
+    this.#selection = text;
+    for (const listener of this.#selectionChange) listener();
   }
 
   /** The person types (or pastes) `text`. */

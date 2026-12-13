@@ -1,11 +1,12 @@
 """The executor's vault door: openings for the backend, the collector, the logs worker, the gateway and the agent
 worker, each behind its own token, the backend's try of a server's command account with the commands key, which never
-leaves, and a health route. A second app of the executor's process, on the vault network. It serves no documentation,
-every answer carries Cache-Control: no-store, and its logs name the caller, the kind and the outcome, never a value."""
+leaves, the backend's redaction of texts with the secrets allowed on a server, and a health route. A second app of the
+executor's process, on the vault network. It serves no documentation, every answer carries Cache-Control: no-store,
+and its logs name the caller, the kind and the outcome, never a value."""
 
 import base64
 import logging
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 import asyncssh
@@ -75,6 +76,13 @@ class CommandAccountCheckAsked(BaseModel):
     server_id: UUID
 
 
+class RedactionAsked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    server_id: UUID
+    texts: list[Annotated[str, Field(max_length=65536)]] = Field(min_length=1, max_length=5)
+
+
 class PasswordOpened(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -103,6 +111,13 @@ class TotpChecked(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     step: int | None
+
+
+class Redacted(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    texts: list[str]
+    markers: list[int]  # the markers written in each text
 
 
 class CommandAccountChecked(BaseModel):
@@ -235,6 +250,16 @@ def create_vault_app(
         checked = await _try_command_account(request.app.state.sessions, body.server_id)
         logger.info("vault door: %s %s %s", caller, kind, checked.reason or checked.status)
         return checked
+
+    @app.post("/internal/redactions")
+    async def redactions(body: RedactionAsked, request: Request, caller: str = Depends(caller_of)) -> Redacted:
+        openings: Openings = request.app.state.openings
+        try:
+            await openings.require(request, caller, "redaction")
+            texts, markers = await openings.redact(caller, body.server_id, body.texts)
+        except OpeningFailed as failed:
+            raise HTTPException(failed.status, failed.detail) from None
+        return Redacted(texts=texts, markers=markers)
 
     @app.get("/internal/health")
     async def health(request: Request) -> dict[str, str]:

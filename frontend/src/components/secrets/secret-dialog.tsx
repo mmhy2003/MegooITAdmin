@@ -46,6 +46,10 @@ type Props = {
   onSaved: () => void;
   /** The secret no longer exists, or the person no longer sees it. */
   onGone: () => void;
+  /** A new secret's starting value and type, such as a finding of the chat's secret scan. */
+  initial?: { value: string; type: SecretType };
+  /** Told the created secret, before `onSaved`. */
+  onCreated?: (secret: Secret) => void;
 };
 
 /** The Select's value for a platform secret, which has no group id. */
@@ -140,11 +144,13 @@ function NewForm({
   servers,
   onSaved,
   onGone,
-}: Pick<Props, "groups" | "platform" | "servers" | "onSaved" | "onGone">) {
+  initial,
+  onCreated,
+}: Pick<Props, "groups" | "platform" | "servers" | "onSaved" | "onGone" | "initial" | "onCreated">) {
   const [name, setName] = useState("");
   const [group, setGroup] = useState(groups[0]?.id ?? PLATFORM);
-  const [type, setType] = useState<SecretType>("password");
-  const [value, setValue] = useState("");
+  const [type, setType] = useState<SecretType>(initial?.type ?? "password");
+  const [value, setValue] = useState(initial?.value ?? "");
   const [envVar, setEnvVar] = useState("");
   const [description, setDescription] = useState("");
   const [rotateBy, setRotateBy] = useState("");
@@ -167,7 +173,7 @@ function NewForm({
     if (found) return;
     setBusy(true);
     try {
-      await createSecret({
+      const created = await createSecret({
         name: name.trim(),
         group_id: groupId,
         type,
@@ -177,6 +183,7 @@ function NewForm({
         value,
         server_ids: serverIds,
       });
+      onCreated?.(created);
       onSaved();
     } catch (e) {
       if (e instanceof ApiError && e.status === 404) onGone();

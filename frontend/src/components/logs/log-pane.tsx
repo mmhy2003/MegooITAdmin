@@ -1,11 +1,13 @@
 "use client";
 
 import { DownloadIcon, XIcon } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import { SendToAssistant } from "@/components/assistant/send-to-assistant";
 import { LogList } from "@/components/logs/log-list";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import type { EvidenceDraft } from "@/lib/assistant/chat";
 import { downloadName, downloadText } from "@/lib/logs/download";
 import type { CompiledFilter } from "@/lib/logs/filter";
 import { sourceLabel } from "@/lib/logs/sources";
@@ -34,6 +36,9 @@ export const REASONS: Record<string, string> = {
 type Tag = { text: string; tone: number };
 
 const REVOKE_AFTER_MS = 1000;
+/** The most servers one selection may send lines of: one piece of evidence each, and a message holds 5. */
+const MAX_SERVERS = 5;
+const MAX_SERVERS_TEXT = `Select lines of at most ${MAX_SERVERS} servers`;
 
 function reasonText(reason: string, status: number | null = null): string {
   const text = REASONS[reason];
@@ -123,11 +128,12 @@ function StateMessage({ entry, prefix, now, onRetryNow, onReconnect, onManagePat
 /**
  * One pane: a header with the server, the source, its state and the lines skipped, what a source that is not live
  * says, and its rows. A pane always holds its rows, whatever its state. A merged pane (`entry` null) shows the rows of
- * `entries` with their tags, and downloads them with their labels.
+ * `entries` with their tags, and downloads them with their labels. While rows are selected, a bar above them sends
+ * them to the assistant: one piece of evidence per server, written as the download writes them.
  */
 export function LogPane({
   title, entry, entries, rows, socket, utc, wrap, filter, merged, onRemove, onRetryNow, onReconnect, onManagePatterns,
-  managesPatterns, downloadParts,
+  managesPatterns, downloadParts, selectedKeys, onSelect, onClearSelection, serverOf,
 }: {
   title: string;
   entry: SourceEntry | null;
@@ -145,6 +151,11 @@ export function LogPane({
   /** Whether the person manages the patterns of a source's group; every source when absent. */
   managesPatterns?: (id: string) => boolean;
   downloadParts: string[];
+  selectedKeys: string[];
+  onSelect: (key: string, extend: boolean) => void;
+  onClearSelection: () => void;
+  /** The server of a source, by the source's id. */
+  serverOf: (sourceId: string) => { id: string; name: string };
 }) {
   const [paused, setPaused] = useState(false);
   const shown = entry ? [entry] : entries;
@@ -153,6 +164,28 @@ export function LogPane({
   const label = entry ? sourceLabel(entry.source) : heading;
   const skipped = shown.reduce((sum, e) => sum + e.skipped, 0);
   const badge = badgeOf(shown, socket, paused);
+  const selected = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const selectedRows = selected.size === 0 ? [] : rows.filter((r) => selected.has(r.key));
+
+  /** The selected rows of each server, in row order, as the download writes them. */
+  function pieces(): Omit<EvidenceDraft, "id">[] {
+    const byServer = new Map<string, { name: string; rows: Row[] }>();
+    for (const row of selectedRows) {
+      const server = serverOf(row.source);
+      let held = byServer.get(server.id);
+      if (!held) {
+        held = { name: server.name, rows: [] };
+        byServer.set(server.id, held);
+      }
+      held.rows.push(row);
+    }
+    return [...byServer].map(([id, held]) => ({
+      kind: "logs", serverId: id, serverName: held.name, label: `${held.name} · ${entry ? label : "Merged"}`,
+      text: downloadText(held.rows, { utc, labels: merged?.labels ?? null }), lines: held.rows.length,
+      remoteSessionId: null,
+    }));
+  }
+  const servers = new Set(selectedRows.map((r) => serverOf(r.source).id)).size;
 
   function download() {
     const text = downloadText(rows, { utc, labels: merged?.labels ?? null });
@@ -191,8 +224,17 @@ export function LogPane({
           now={now} onRetryNow={onRetryNow} onReconnect={onReconnect}
           onManagePatterns={!managesPatterns || managesPatterns(e.id) ? onManagePatterns : undefined} />
       ))}
+      {selectedRows.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 text-sm">
+          <p className="min-w-0 flex-1">
+            {selectedRows.length.toLocaleString("en-US")} {selectedRows.length === 1 ? "line" : "lines"} selected
+          </p>
+          <Button size="xs" variant="ghost" onClick={onClearSelection}>Clear</Button>
+          <SendToAssistant pieces={pieces} disabledReason={servers > MAX_SERVERS ? MAX_SERVERS_TEXT : null} />
+        </div>
+      )}
       <LogList rows={rows} utc={utc} wrap={wrap} filter={filter} tags={merged?.tags ?? null}
-        label={entry ? `${title} · ${label}` : heading} onPaused={setPaused} />
+        label={entry ? `${title} · ${label}` : heading} onPaused={setPaused} selected={selected} onSelect={onSelect} />
     </Card>
   );
 }

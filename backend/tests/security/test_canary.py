@@ -6,15 +6,19 @@ sent to the decision model is in no log record, whether the model answers or not
 secret, approved through the API and run end to end, leaves its canary nowhere. An agent session started through the
 API and answered by the worker, which lists the secrets and runs an approved command naming the agent's secret, leaves
 neither that canary nor its profile's provider key in a prompt, a transcript or any other place; the key reaches the
-model only in the Authorization header."""
+model only in the Authorization header. A message holding a secret-like token is refused, evidence holding the
+agent's secret in several forms is stored redacted, and the reply written through the session socket leaves neither
+canary in any place, the socket's messages included."""
 
 import ast
 import asyncio
 import base64
 import json
 import logging
+import os
+import urllib.parse
 import uuid
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,8 +71,10 @@ from vault_door_helpers import (
     vault_app,
     vault_client,
 )
+from websockets.exceptions import ConnectionClosed
 
 from app.agents import actions as agent_actions
+from app.agents.live import Live
 from app.agents.worker.runner import Runner
 from app.audit import Actor, Event
 from app.audit.writer import record_alone
@@ -97,6 +103,7 @@ pytestmark = pytest.mark.usefixtures("clean_alerts", "clean_decision_model")
 PLACE = {place.__name__: place for place in PLACES}
 DECISION_MODEL = "typesafe/jev-1.13"
 AGENT_MODEL = "openai/megoo-stub"
+SESSION_SOCKET = "/api/ws/agent-session"
 REPORT_READY = {"tool_calls": [{"name": "report_ready", "arguments": {}}]}
 
 
@@ -297,6 +304,14 @@ async def _in_a_transcript(canary: Canary, bench: Bench) -> None:
     await make_session(person, None, ("user", {"text": canary.value.decode()}))
 
 
+async def _in_a_socket_message(canary: Canary, bench: Bench) -> None:
+    async with signed_in(bench.api, bench.clock, "leaker@example.com") as (person, browser):
+        session_id = await make_session(person.id, None, ("user", {"text": canary.value.decode()}))
+        async with serving(create_app()) as base, connect(base, SESSION_SOCKET, browser.cookies.get(COOKIE)) as ws:
+            await ws.send(json.dumps({"type": "watch", "session_id": str(session_id), "after": 0}))
+            bench.seen.socket_messages.append(await asyncio.wait_for(ws.recv(), 5))
+
+
 async def _in_the_old_key_folder(canary: Canary, bench: Bench) -> None:
     leftover = Path(get_settings().ssh_key_file).parent / "id_ed25519.leftover"
     leftover.parent.mkdir(parents=True, exist_ok=True)
@@ -313,6 +328,7 @@ LEAKS = [
     *[(_in_a_valkey_key(kind), "valkey") for kind in ("string", "list", "hash", "set", "zset", "stream")],
     (_in_a_prompt, "prompts"),
     (_in_a_transcript, "transcripts"),
+    (_in_a_socket_message, "socket_messages"),
     (_in_the_old_key_folder, "old_key_folder"),
 ]
 
@@ -746,3 +762,98 @@ async def test_no_provider_key_or_agent_secret_leaks_through_an_agent_session(
     assert sorted(caller for caller, in openings) == ["agent", "backend"]
 
     await assert_nowhere([provider_key, agent], seen)
+
+
+@asynccontextmanager
+async def recording(ws, seen: Seen):
+    """Records every message the socket sends into seen.socket_messages while the block runs."""
+
+    async def record() -> None:
+        async for message in ws:
+            seen.socket_messages.append(message if isinstance(message, str) else message.decode("latin-1"))
+
+    task = asyncio.create_task(record())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError, ConnectionClosed):
+            await task
+
+
+def _socket_got_the_reply(seen: Seen) -> bool:
+    for message in seen.socket_messages:
+        got = json.loads(message)
+        if got["type"] == "rows" and any(row["role"] == "assistant" for row in got["rows"]):
+            return True
+    return False
+
+
+async def test_no_agent_secret_leaks_through_evidence_a_secret_like_message_or_the_session_socket(
+    api, clock, seen, worker_sessions, gateway_sessions, executor_sessions, executor
+):
+    app = vault_app(executor_sessions)
+    use_door(caller_door(app, BACKEND_TOKEN))
+    group = await make_group("evidence")
+    target = await make_server(group.id, "web-1")
+    agent = fresh("agent")
+    await stored_secret("CANARY_SECRET", agent.value, server_id=target.id, group_id=group.id)
+    github = Canary("github-token", b"ghp_" + os.urandom(18).hex().encode())
+    value = agent.value.decode()
+    lines = (
+        f"raw {value}\nhex {agent.value.hex()}\nbase64 {base64.b64encode(agent.value).decode()}\n"
+        f"url {urllib.parse.quote(value, safe='')}\n"
+    )
+    evidence = {"kind": "logs", "server_id": str(target.id), "label": "web-1 /var/log/syslog", "text": lines}
+
+    async with (
+        ModelStub() as stub,
+        gateway_with_executor(gateway_sessions, executor_sessions) as url,
+        signed_in(api, clock, "starter@example.com", "owner") as (_, starter),
+        serving(create_app()) as base,
+        connect(base, SESSION_SOCKET, starter.cookies.get(COOKIE)) as ws,
+        recording(ws, seen),
+    ):
+        seen.hear(stub)
+        seen.watch(starter)
+        _, stored = await plant_provider_key(starter, stub.url)
+
+        # 1. A message holding a secret-like token, never overridden: refused, and nothing is stored.
+        refused = await starter.post(
+            "/api/agent-sessions",
+            json={"agent_profile_id": str(stored.row_id), "message": f"My token is {github.value.decode()}"},
+        )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["reason"] == "secret_like"
+
+        # 2. Evidence holding the agent's secret raw, as hex, base64 and URL-encoded, redacted by the vault door.
+        started = await starter.post(
+            "/api/agent-sessions",
+            json={"agent_profile_id": str(stored.row_id), "message": "What do you make of these lines?",
+                  "evidence": [evidence]},
+        )
+        assert started.status_code == 200, started.text
+        session_id = uuid.UUID(started.json()["id"])
+        await ws.send(json.dumps({"type": "watch", "session_id": str(session_id), "after": 0}))
+
+        # 3. The worker's runner answers through the streaming model, published on the live channel.
+        stub.script = [{"text": "Those lines hold a secret, redacted.", "piece_delay": 0.05}]
+        settings = get_settings().model_copy(update={"gateway_url": url, "gateway_session_key": TEST_KEY})
+        client = valkey_client()
+        use_door(caller_door(app, AGENT_TOKEN))
+        try:
+            await asyncio.wait_for(Runner(worker_sessions, settings, live=Live(client)).run_turn(session_id), 60)
+        finally:
+            use_door(caller_door(app, BACKEND_TOKEN))
+            await client.aclose()
+        await eventually(lambda: _socket_got_the_reply(seen))
+
+    roles = await roles_of(session_id)
+    assert [role for role, _ in roles] == ["user", "assistant"]
+    assert roles[0][1]["evidence"][0]["redacted"] == 4
+    assert roles[-1][1]["text"] == "Those lines hold a secret, redacted."
+    kinds = [json.loads(message)["type"] for message in seen.socket_messages]
+    assert "session" in kinds and "text" in kinds
+    assert any("[REDACTED:CANARY_SECRET]" in json.dumps(request["body"]) for request in stub.requests)
+
+    await assert_nowhere([agent, github], seen)

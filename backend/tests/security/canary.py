@@ -61,7 +61,8 @@ class Seen:
     door_refusals: (where, text) of every answer of the vault door to a caller it refused.
     messages: (channel, data) of every Valkey message, from a PSUBSCRIBE * listener started before the features.
     allowed: the request IDs of the answers that may show a canary by design (the enrolment answer).
-    models: the model stubs whose received requests are read as prompts (model_stub.ModelStub.requests)."""
+    models: the model stubs whose received requests are read as prompts (model_stub.ModelStub.requests).
+    socket_messages: every message a watched session socket sent, as it arrived."""
 
     caplog: pytest.LogCaptureFixture
     answers: list[tuple[str, str, str]] = field(default_factory=list)
@@ -69,6 +70,7 @@ class Seen:
     messages: list[tuple[str, str]] = field(default_factory=list)
     allowed: set[str] = field(default_factory=set)
     models: list = field(default_factory=list)
+    socket_messages: list[str] = field(default_factory=list)
     _drained: asyncio.Event | None = None
 
     def watch(self, client: AsyncClient) -> None:
@@ -196,6 +198,10 @@ async def transcripts(seen: Seen) -> list[tuple[str, str]]:
         ]
 
 
+async def socket_messages(seen: Seen) -> list[tuple[str, str]]:
+    return [("session socket", message) for message in seen.socket_messages]
+
+
 async def _read_key(client, key: bytes) -> list[bytes]:
     kind = (await client.type(key)).decode()
     if kind == "string":
@@ -237,7 +243,8 @@ async def old_key_folder(seen: Seen) -> list[tuple[str, str]]:
 
 # Phase 6 adds the search index here.
 PLACES: list[Place] = [
-    tables, audit_events, log_records, api_answers, door_refusals, prompts, transcripts, valkey, old_key_folder
+    tables, audit_events, log_records, api_answers, door_refusals, prompts, transcripts, socket_messages, valkey,
+    old_key_folder,
 ]
 
 

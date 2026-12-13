@@ -14,6 +14,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agents.live import Live
 from app.agents.worker import tasks
 from app.agents.worker.runner import Runner
 from app.core.config import Settings, get_settings
@@ -45,7 +46,7 @@ async def serve(
     except RuntimeError as error:
         logger.warning("%s Turns are found by the scan only.", error)
         valkey = None
-    runner = Runner(sessions, settings)
+    runner = Runner(sessions, settings, live=None if valkey is None else Live(valkey))
     loops = [
         tasks.scan_loop(runner, sessions),
         tasks.sweep_loop(runner, sessions, settings.agent_session_idle_hours),

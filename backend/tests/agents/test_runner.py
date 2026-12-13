@@ -4,6 +4,7 @@ leaves alone a turn that is not owed or that another worker holds, and ends a tu
 check, the vault, a limit or a stop says so."""
 
 import asyncio
+import json
 import time
 
 import pytest
@@ -29,11 +30,14 @@ from conftest import owner_session
 from gateway_helpers import TEST_KEY, fake_server_in, gateway_with_executor, make_inventory, make_person
 from model_stub import ModelStub
 from sqlalchemy import text
+from valkey.exceptions import ValkeyError
 from vault_door_helpers import AGENT_TOKEN, caller_door, refusing_door, vault_app
 
-from app.agents import actions
+from app.agents import actions, live
+from app.agents.live import Live
 from app.agents.worker.runner import LOCK_CLASS, Runner
 from app.core.config import get_settings
+from app.core.valkey import valkey_client
 from app.vault.door import use_door
 
 
@@ -305,3 +309,115 @@ async def test_add_row_keeps_the_owed_turn(world):
     await runner.run_turn(session_id)
 
     assert (await roles_of(session_id))[-1] == ("assistant", {"text": "Hi.", "tool_calls": []})
+
+
+@pytest.fixture
+async def client():
+    client = valkey_client()
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
+async def listen(client):
+    """Subscribes to a session's channel; `received()` answers the messages published on it so far, decoded."""
+    pubsubs = []
+
+    async def subscribe(session_id):
+        pubsub = client.pubsub()
+        pubsubs.append(pubsub)
+        await pubsub.subscribe(live.channel(session_id))
+        await pubsub.get_message(timeout=1.0)  # the subscribe confirmation
+
+        async def received(wait: float = 0.3) -> list[dict]:
+            messages = []
+            while (message := await pubsub.get_message(ignore_subscribe_messages=True, timeout=wait)) is not None:
+                messages.append(json.loads(message["data"]))
+            return messages
+
+        return received
+
+    yield subscribe
+    for pubsub in pubsubs:
+        await pubsub.aclose()
+
+
+def live_runner(world, worker_sessions, client) -> Runner:
+    return Runner(worker_sessions, world[2].settings, live=Live(client))
+
+
+def kinds(messages: list[dict]) -> list[str]:
+    return [message["type"] for message in messages]
+
+
+async def test_the_reply_is_published_as_it_is_written_before_its_row(world, worker_sessions, client, listen):
+    stub = world[0]
+    stub.script = [{"text": "The disk is fine."}]
+    session_id = await owed(world)
+    received = await listen(session_id)
+
+    await live_runner(world, worker_sessions, client).run_turn(session_id)
+
+    messages = await received()
+    *texts, changed = messages
+    assert texts and kinds(texts) == ["text"] * len(texts)
+    assert "".join(message["text"] for message in texts) == "The disk is fine."
+    assert changed == {"v": 1, "type": "changed"}
+    assert [role for role, _ in await roles_of(session_id)] == ["user", "assistant"]
+    assert len(await events(actions.AGENT_MESSAGE_SENT)) == 1
+
+
+async def test_one_changed_follows_each_row_and_note(world, worker_sessions, client, listen):
+    stub = world[0]
+    stub.script = [LIST_SERVERS, {"text": "Hello.", "pieces": ["Hello."]}]
+    session_id = await owed(world)
+    received = await listen(session_id)
+    runner = live_runner(world, worker_sessions, client)
+
+    await runner.run_turn(session_id)
+    await add_row(session_id, "user", {"text": "And now?"}, user_id=world[1].admin)
+    await add_row(session_id, "system", {"event": "stop_requested", "by": str(world[1].admin)})
+    await runner.run_turn(session_id)
+
+    # The assistant row, the tool row, the reply's text then its row; then the turn_stopped note.
+    assert kinds(await received()) == ["changed", "changed", "text", "changed", "changed"]
+
+
+async def test_a_piece_writes_no_row_and_no_event(world, worker_sessions, client, listen):
+    stub = world[0]
+    stub.script = [{"text": "One two three four five.", "piece_delay": 0.15}]
+    session_id = await owed(world)
+    received = await listen(session_id)
+
+    await live_runner(world, worker_sessions, client).run_turn(session_id)
+
+    assert kinds(await received()).count("text") > 1
+    assert [role for role, _ in await roles_of(session_id)] == ["user", "assistant"]
+    assert len(await events(actions.AGENT_MESSAGE_SENT)) == 1
+
+
+async def test_a_live_that_fails_to_publish_changes_no_row_and_no_event(world, worker_sessions):
+    stub = world[0]
+    stub.script = [LIST_SERVERS, {"text": "All is well."}]
+    session_id = await owed(world)
+
+    class FailingClient:
+        async def publish(self, channel, data):
+            raise ValkeyError("down")
+
+    await Runner(worker_sessions, world[2].settings, live=Live(FailingClient())).run_turn(session_id)
+
+    assert [role for role, _ in await roles_of(session_id)] == ["user", "assistant", "tool", "assistant"]
+    assert len(await events(actions.AGENT_MESSAGE_SENT)) == 2
+
+
+async def test_a_runner_without_live_still_runs_a_turn(world, listen):
+    stub, _, runner = world
+    stub.script = [{"text": "All is well."}]
+    session_id = await owed(world)
+    received = await listen(session_id)
+
+    await runner.run_turn(session_id)
+
+    assert (await roles_of(session_id))[-1] == ("assistant", {"text": "All is well.", "tool_calls": []})
+    assert await received() == []

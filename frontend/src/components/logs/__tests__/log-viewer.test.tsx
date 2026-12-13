@@ -5,6 +5,7 @@ import { mockElementSize } from "@/__tests__/helpers/element-size";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { server } from "@/components/dashboard/__tests__/fixtures";
 import { LogViewer } from "@/components/logs/log-viewer";
+import { TerminalProvider } from "@/components/terminal/terminal-provider";
 import { apiFetch } from "@/lib/api";
 import type { Container } from "@/lib/checks";
 import { clock } from "@/lib/logs/download";
@@ -48,7 +49,8 @@ async function flush() {
 /** Renders the viewer and lets the containers arrive. */
 async function view(state: ViewState, props: Partial<Props> = {}) {
   const onChange = vi.fn();
-  const result = render(<LogViewer state={state} onChange={onChange} servers={[WEB_01]} {...props} />);
+  const result = render(<LogViewer state={state} onChange={onChange} servers={[WEB_01]} {...props} />,
+    { wrapper: TerminalProvider });
   await flush();
   return { ...result, onChange };
 }
@@ -354,5 +356,59 @@ describe("LogViewer", () => {
     await view(stateOf([lost]));
     expect(screen.getByRole("log", { name: "Unknown server · Journal · nginx.service" })).toBeInTheDocument();
     expect(screen.getByText("Unknown server")).toBeInTheDocument();
+  });
+
+  describe("selection", () => {
+    const row = (text: string) => screen.getByText(text).closest("[data-log-line]")!;
+    const selectedTexts = () =>
+      [...document.querySelectorAll('[aria-selected="true"]')].map((el) => el.lastElementChild?.textContent);
+    const card = (name: string) => screen.getByRole("log", { name }).closest("[data-slot=card]") as HTMLElement;
+
+    it("selects a line on a click, and a shift-click extends from it", async () => {
+      await view(stateOf([JOURNAL]));
+      follow([JOURNAL], [lines([1, "one"], [2, "two"], [3, "three"], [4, "four"])]);
+      fireEvent.click(row("two"));
+      expect(selectedTexts()).toEqual(["two"]);
+      fireEvent.click(row("four"), { shiftKey: true });
+      expect(selectedTexts()).toEqual(["two", "three", "four"]);
+      fireEvent.click(row("one"), { shiftKey: true });
+      expect(selectedTexts()).toEqual(["one", "two"]);
+      const bar = within(card("web-01 · Journal · nginx.service"));
+      expect(bar.getByText("2 lines selected")).toBeInTheDocument();
+      expect(bar.getByRole("button", { name: "Send to assistant" })).toBeEnabled();
+      fireEvent.click(row("three"));
+      expect(selectedTexts()).toEqual(["three"]);
+    });
+
+    it("starts again in another pane, even on a shift-click", async () => {
+      await view(stateOf([CONTAINER, JOURNAL]));
+      follow([CONTAINER, JOURNAL], [lines([1, "GET /"], [2, "GET /a"]), lines([1, "nginx started"])]);
+      fireEvent.click(row("nginx started"));
+      fireEvent.click(row("GET /a"), { shiftKey: true });
+      expect(selectedTexts()).toEqual(["GET /a"]);
+      expect(within(card("web-01 · Container · web")).getByText("1 line selected")).toBeInTheDocument();
+      expect(within(card("web-01 · Journal · nginx.service")).queryByText(/selected/)).not.toBeInTheDocument();
+    });
+
+    it("selects in a merged pane", async () => {
+      await view(stateOf([CONTAINER, JOURNAL], { layout: "merged" }));
+      follow([CONTAINER, JOURNAL], [lines([1, "container one"], [3, "container three"]), lines([2, "journal two"])]);
+      fireEvent.click(row("container one"));
+      fireEvent.click(row("container three"), { shiftKey: true });
+      expect(selectedTexts()).toEqual(["container one", "journal two", "container three"]);
+      expect(screen.getByText("3 lines selected")).toBeInTheDocument();
+    });
+
+    it("clears on Escape and on Clear", async () => {
+      await view(stateOf([JOURNAL]));
+      follow([JOURNAL], [lines([1, "one"], [2, "two"])]);
+      fireEvent.click(row("one"));
+      fireEvent.keyDown(screen.getByRole("log"), { key: "Escape" });
+      expect(selectedTexts()).toEqual([]);
+      expect(screen.queryByText(/selected/)).not.toBeInTheDocument();
+      fireEvent.click(row("two"));
+      fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+      expect(selectedTexts()).toEqual([]);
+    });
   });
 });

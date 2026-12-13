@@ -169,4 +169,36 @@ describe("TerminalPane", () => {
     expect(screen.queryByRole("region", { name: "Files" })).not.toBeInTheDocument();
     expect(fit).toHaveBeenCalled();
   });
+
+  it("offers Send to assistant in the info bar, disabled while nothing is selected", async () => {
+    renderPane();
+    await connect();
+    const bar = screen.getByRole("region", { name: "Session" });
+    expect(within(bar).getByRole("button", { name: "Send to assistant" })).toBeDisabled();
+  });
+
+  it("sends the selected text to a new chat tab as terminal evidence", async () => {
+    renderPane();
+    await connect();
+    await act(async () => {});
+    act(() => terminals[0].select("df -h\n/dev/sda1  20G"));
+    const button = screen.getByRole("button", { name: "Send to assistant" });
+    expect(button).toBeEnabled();
+
+    await userEvent.setup().click(button);
+
+    const chat = store.chatTabs()[0];
+    expect(chat.chat.snapshot().draft.evidence).toEqual([
+      {
+        id: "e1",
+        kind: "terminal",
+        remoteSessionId: "r-1",
+        serverId: "id-web-1",
+        serverName: "web-1",
+        label: "Terminal as ops",
+        text: "df -h\n/dev/sda1  20G",
+        lines: 2,
+      },
+    ]);
+  });
 });

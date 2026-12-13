@@ -1,23 +1,35 @@
-"""Agent sessions between the routes and the tables: a person starts one, writes to it and stops its turn; its person,
-the Owner and an Auditor read it. Each write is committed before the session's ID is pushed to the worker, so the worker
-never pops a turn it cannot see. No event holds a message's text."""
+"""Agent sessions between the routes and the tables: a person starts one, writes to it, stops its turn, ends it and
+lists their own; its person, the Owner and an Auditor read it. Each write is committed before the session's ID is
+pushed to the worker, so the worker never pops a turn it cannot see. No event holds a message's text."""
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
-from sqlalchemy import func, select, text
+from sqlalchemy import exists, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.deps import FORBIDDEN, NOT_FOUND, deny
 from app.access.permissions import Access
-from app.agents import actions, queue
-from app.agents.models import AgentMessage, AgentProfile, AgentSession
-from app.agents.schemas import AgentSessionOut, MessageIn, PickableProfile, StartIn, TranscriptRowOut
-from app.agents.transcript import totals, turn_state
+from app.agents import actions, evidence, live, queue
+from app.agents.models import AgentMessage, AgentProfile, AgentSession, ToolCall
+from app.agents.schemas import (
+    AgentSessionItem,
+    AgentSessionOut,
+    AgentSessionPage,
+    MessageIn,
+    PickableProfile,
+    SessionState,
+    StartIn,
+    TranscriptRowOut,
+)
+from app.agents.transcript import owed_condition, totals, turn_state
+from app.approvals.models import Approval
 from app.audit import Target, record
 from app.auth.models import User
 from app.auth.service import actor_of, auth_event
+from app.vault import secret_scan
 
 TITLE_LENGTH = 80
 # The first key of the transaction lock that serializes a session's sends and stops; the worker's turn lock is 4801.
@@ -35,7 +47,20 @@ async def _check_may_start(request: Request, user: User, access: Access) -> None
 
 
 def _title(message: str) -> str:
-    return " ".join(message.split())[:TITLE_LENGTH]
+    """The message's start, its secret-like text masked: the title is shown in lists and audit events."""
+    return " ".join(secret_scan.mask(message)[0].split())[:TITLE_LENGTH]
+
+
+def _scanned(message: str, allow: bool) -> dict | None:
+    """The event's secret_like when the person sends secret-like text anyway, None for a message without any. Without
+    the person's override, a 422 with the findings' kinds and places, never their text."""
+    findings = secret_scan.scan(message)
+    if not findings:
+        return None
+    if not allow:
+        places = [{"kind": f.kind, "start": f.start, "end": f.end} for f in findings]
+        raise HTTPException(422, {"reason": "secret_like", "findings": places})
+    return {"overridden": True, "kinds": sorted({f.kind for f in findings}), "count": len(findings)}
 
 
 def _target(session: AgentSession) -> Target:
@@ -51,10 +76,31 @@ def _state(rows: list[AgentMessage]):
     return turn_state([(row.seq, row.role, row.content) for row in rows])
 
 
+def _without_nonce(content: dict) -> dict:
+    return {key: value for key, value in content.items() if key != "nonce"}
+
+
 def _content(row: AgentMessage) -> Any:
     if row.role == "tool" and isinstance(row.content, dict):
-        return {key: value for key, value in row.content.items() if key != "nonce"}
+        return _without_nonce(row.content)
+    if row.role == "user" and isinstance(row.content, dict) and "evidence" in row.content:
+        return {**row.content, "evidence": [_without_nonce(piece) for piece in row.content["evidence"]]}
     return row.content
+
+
+async def _checked(db: AsyncSession, user: User, access: Access, body: StartIn | MessageIn) -> tuple[dict, dict]:
+    """The user row's content and the event's detail of a message, checked in this order: the evidence's limits and
+    rights, the scan of the person's words, then the redaction of the evidence. Every refusal comes before any write;
+    the words are scanned, never redacted."""
+    pieces = await evidence.resolve(db, user, access, body.evidence)
+    secret_like = _scanned(body.message, body.allow_secret_like)
+    content: dict[str, Any] = {"text": body.message.strip()}
+    detail: dict[str, Any] = {}
+    if pieces:
+        content["evidence"], detail["evidence"] = await evidence.redact(pieces)
+    if secret_like is not None:
+        detail["secret_like"] = secret_like
+    return content, detail
 
 
 def _out(session: AgentSession, rows: list[AgentMessage], after: int = 0) -> AgentSessionOut:
@@ -116,6 +162,7 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
     profile = await db.get(AgentProfile, body.agent_profile_id)
     if profile is None:
         raise HTTPException(404, NOT_FOUND)
+    content, checked = await _checked(db, user, access, body)
     session = AgentSession(
         id=uuid4(),
         user_id=user.id,
@@ -127,10 +174,11 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
     )
     db.add(session)
     await db.flush()
-    asked = AgentMessage(session_id=session.id, role="user", content={"text": body.message}, author_id=user.id)
+    asked = AgentMessage(session_id=session.id, role="user", content=content, author_id=user.id)
     await _added(db, asked)
     await db.refresh(session)
     out = _out(session, await _rows(db, session.id))
+    detail = {"agent_profile_id": str(profile.id), "profile": profile.name, "model": profile.model, **checked}
     # record() last: it holds the audit chain lock until the commit.
     await record(
         db,
@@ -140,12 +188,50 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
             actor_of(user),
             mfa=True,
             target=_target(session),
-            detail={"agent_profile_id": str(profile.id), "profile": profile.name, "model": profile.model},
+            detail=detail,
         ),
     )
     await db.commit()
     await queue.push(session.id)
+    await live.changed(session.id)
     return out
+
+
+def _list_state(session: AgentSession, owed: bool, waiting: bool) -> SessionState:
+    if session.ended_at is not None:
+        return "ended"
+    if owed:
+        return "waiting_approval" if waiting else "working"
+    return "idle"
+
+
+async def list_own(db: AsyncSession, user: User, before: datetime | None, limit: int) -> AgentSessionPage:
+    """The person's own sessions, the Owner's too, the newest message first, `limit` of them before `before`."""
+    newest = select(func.max(AgentMessage.created_at)).where(AgentMessage.session_id == AgentSession.id)
+    last_at = func.coalesce(newest.scalar_subquery(), AgentSession.started_at)
+    pending_approval = exists().where(Approval.tool_call_id == ToolCall.id, Approval.state == "pending")
+    waiting = exists().where(ToolCall.session_id == AgentSession.id, ToolCall.state == "pending", pending_approval)
+    query = select(
+        AgentSession, last_at.label("last_at"), owed_condition(AgentSession.id).label("owed"), waiting.label("waiting")
+    ).where(AgentSession.user_id == user.id)
+    if before is not None:
+        query = query.where(last_at < before)
+    query = query.order_by(last_at.desc(), AgentSession.id.desc()).limit(limit)
+    items = [
+        AgentSessionItem(
+            id=session.id,
+            title=session.title,
+            profile_name=session.profile_name,
+            model=session.model,
+            started_at=session.started_at,
+            ended_at=session.ended_at,
+            last_message_at=last,
+            state=_list_state(session, owed, waiting),
+        )
+        for session, last, owed, waiting in (await db.execute(query)).all()
+    ]
+    next_before = items[-1].last_message_at if len(items) == limit else None
+    return AgentSessionPage(items=items, next_before=next_before)
 
 
 async def read(db: AsyncSession, access: Access, session_id: UUID, after: int) -> AgentSessionOut:
@@ -156,7 +242,9 @@ async def read(db: AsyncSession, access: Access, session_id: UUID, after: int) -
     return _out(session, await _rows(db, session.id), after)
 
 
-async def send(db: AsyncSession, request: Request, user: User, session_id: UUID, body: MessageIn) -> AgentSessionOut:
+async def send(
+    db: AsyncSession, request: Request, user: User, access: Access, session_id: UUID, body: MessageIn
+) -> AgentSessionOut:
     """Its person only. 409 session_ended, or turn_in_progress while the last message is still owed its turn."""
     session = await _locked_session(db, session_id)
     if session is None or session.user_id != user.id:
@@ -165,10 +253,10 @@ async def send(db: AsyncSession, request: Request, user: User, session_id: UUID,
         raise HTTPException(409, "session_ended")
     if _state(await _rows(db, session.id)).owed:
         raise HTTPException(409, "turn_in_progress")
-    row = await _added(
-        db, AgentMessage(session_id=session.id, role="user", content={"text": body.message}, author_id=user.id)
-    )
+    content, checked = await _checked(db, user, access, body)
+    row = await _added(db, AgentMessage(session_id=session.id, role="user", content=content, author_id=user.id))
     out = _out(session, await _rows(db, session.id))
+    detail = {"seq": row.seq, **checked}
     await record(
         db,
         auth_event(
@@ -177,11 +265,12 @@ async def send(db: AsyncSession, request: Request, user: User, session_id: UUID,
             actor_of(user),
             mfa=True,
             target=_target(session),
-            detail={"seq": row.seq},
+            detail=detail,
         ),
     )
     await db.commit()
     await queue.push(session.id)
+    await live.changed(session.id)
     return out
 
 
@@ -204,4 +293,46 @@ async def stop(db: AsyncSession, request: Request, user: User, access: Access, s
     )
     await db.commit()
     await queue.push(session.id)
+    await live.changed(session.id)
+    return out
+
+
+async def end(db: AsyncSession, request: Request, user: User, session_id: UUID) -> AgentSessionOut:
+    """Its person ends the session, which then takes no message. 409 session_ended when it has ended, and
+    turn_in_progress while it is owed its turn. Nothing is pushed, as the worker has no turn to take; the live channel
+    says changed."""
+    session = await _locked_session(db, session_id)
+    if session is None or session.user_id != user.id:
+        raise HTTPException(404, NOT_FOUND)
+    if session.ended_at is not None:
+        raise HTTPException(409, "session_ended")
+    if _state(await _rows(db, session.id)).owed:
+        raise HTTPException(409, "turn_in_progress")
+    note = {"event": "session_ended", "reason": "ended_by_person"}
+    await _added(db, AgentMessage(session_id=session.id, role="system", content=note))
+    session.ended_at = func.now()
+    await db.flush()
+    await db.refresh(session)
+    rows = await _rows(db, session.id)
+    out = _out(session, rows)
+    input_tokens, output_tokens, cost = totals(rows)
+    detail = {
+        "reason": "ended_by_person",
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cost_microusd": cost,
+    }
+    await record(
+        db,
+        auth_event(
+            request,
+            actions.AGENT_SESSION_ENDED,
+            actor_of(user),
+            mfa=True,
+            target=_target(session),
+            detail=detail,
+        ),
+    )
+    await db.commit()
+    await live.changed(session.id)
     return out

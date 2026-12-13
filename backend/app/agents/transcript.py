@@ -7,7 +7,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import Select, and_, exists, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, exists, func, or_, select
 from sqlalchemy.orm import aliased
 
 from app.agents.models import TURN_END_EVENTS, AgentMessage, AgentSession
@@ -58,9 +58,9 @@ def totals(rows: Iterable[Any]) -> tuple[int, int, int | None]:
     return input_tokens, output_tokens, cost
 
 
-def owed_sessions_query() -> Select:
-    """The IDs of the open sessions whose turn is owed, the oldest session first: a person's message with no turn end
-    after it."""
+def owed_condition(session_id: ColumnElement) -> ColumnElement[bool]:
+    """Whether the session of `session_id`, a column of the outer query, is owed its turn: a person's message with no
+    turn end after it."""
     asked = aliased(AgentMessage)
     later = aliased(AgentMessage)
     turn_end = or_(
@@ -68,5 +68,10 @@ def owed_sessions_query() -> Select:
         and_(later.role == "system", later.content["event"].astext.in_(sorted(TURN_END_EVENTS))),
     )
     ended_after = exists().where(later.session_id == asked.session_id, later.seq > asked.seq, turn_end)
-    owed = exists().where(asked.session_id == AgentSession.id, asked.role == "user", ~ended_after)
-    return select(AgentSession.id).where(AgentSession.ended_at.is_(None), owed).order_by(AgentSession.started_at)
+    return exists().where(asked.session_id == session_id, asked.role == "user", ~ended_after)
+
+
+def owed_sessions_query() -> Select:
+    """The IDs of the open sessions whose turn is owed, the oldest session first."""
+    query = select(AgentSession.id).where(AgentSession.ended_at.is_(None), owed_condition(AgentSession.id))
+    return query.order_by(AgentSession.started_at)

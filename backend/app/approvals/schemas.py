@@ -148,6 +148,13 @@ class ServerApprovalOut(BaseModel):
     execution: ExecutionOut | None
 
 
+class SecretRef(BaseModel):
+    """A secret a step names, and the environment variable its value is put in."""
+
+    name: str
+    env_var: str | None  # None when the secret is gone or has none
+
+
 class StepOut(BaseModel):
     """One step: a command, or a file write shown as its path and edits."""
 
@@ -159,8 +166,24 @@ class StepOut(BaseModel):
     classification: dict[str, Any] | None
     flags: list[str]
     secret_names: list[str]
+    secrets: list[SecretRef]  # in secret_names order
     editable: bool
     servers: list[ServerApprovalOut]
+
+
+BlockedBy = Literal["not_an_approver", "own_session_not_allowed", "second_approver_needed", "server_removed"]
+
+
+class ReaderOut(BaseModel):
+    """What the reader may do with the proposal now, and if they may not approve it, why."""
+
+    may_approve: bool
+    may_edit: bool
+    may_reject: bool
+    blocked_by: BlockedBy | None
+    approvals_needed: int
+    approvals_given: int
+    code_needed: bool
 
 
 class ProposalOut(ProposalSummary):
@@ -173,3 +196,5 @@ class ProposalOut(ProposalSummary):
     undo: str | None
     agent_session_id: UUID
     own_session: bool
+    expires_at: datetime | None  # the earliest of its live rows'
+    reader: ReaderOut

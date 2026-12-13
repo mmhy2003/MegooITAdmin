@@ -44,6 +44,7 @@ ANY_SIGNED_IN: dict[str, str] = {
     "POST /api/proposals/{proposal_id}/reject": (
         "the service checks that the person manages the proposal's group or that their own agent session made it"
     ),
+    "GET /api/agent-sessions": "a person lists their own agent sessions",
     "GET /api/agent-sessions/profiles": "the service checks that the person may start agent sessions",
     "POST /api/agent-sessions": "the service checks that the person may start agent sessions",
     "GET /api/agent-sessions/{session_id}": "the service lets only its own person, the Owner or an Auditor in",
@@ -51,6 +52,7 @@ ANY_SIGNED_IN: dict[str, str] = {
         "the service lets only its own person, the Owner or an Auditor in"
     ),
     "POST /api/agent-sessions/{session_id}/stop": "the service lets only its own person, the Owner or an Auditor in",
+    "POST /api/agent-sessions/{session_id}/end": "the service lets only its own person in",
 }
 
 

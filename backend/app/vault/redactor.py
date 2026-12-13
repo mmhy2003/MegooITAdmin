@@ -100,23 +100,27 @@ class Redactor:
         raise TypeError("a Redactor has no state to read")
 
     def redact(self, text: str) -> str:
+        return self.redact_counted(text)[0]
+
+    def redact_counted(self, text: str) -> tuple[str, int]:
+        """The redacted text and the number of markers written in it."""
         if not isinstance(text, str):
             raise TypeError("redact takes a str; use redact_bytes for bytes")
         data = text.encode("utf-8", "surrogatepass")  # a lone surrogate from a lenient decode survives
-        result = self._redact(data, whole_characters=True)
-        return text if result is data else result.decode("utf-8", "surrogatepass")
+        result, markers = self._redact(data, whole_characters=True)
+        return (text if result is data else result.decode("utf-8", "surrogatepass")), markers
 
     def redact_bytes(self, data: bytes) -> bytes:
         if not isinstance(data, bytes):
             raise TypeError("redact_bytes takes bytes")
-        return self._redact(data, whole_characters=False)
+        return self._redact(data, whole_characters=False)[0]
 
-    def _redact(self, data: bytes, whole_characters: bool) -> bytes:
+    def _redact(self, data: bytes, whole_characters: bool) -> tuple[bytes, int]:
         if not self._forms:
-            return data
+            return data, 0
         finds = self._search(data)
         if not finds:
-            return data
+            return data, 0
         if whole_characters:
             finds = [(*_whole_characters(data, start, end), name) for start, end, name in finds]
         return _replace(data, finds)
@@ -222,17 +226,19 @@ def _whole_characters(data: bytes, start: int, end: int) -> tuple[int, int]:
     return start, end
 
 
-def _replace(data: bytes, finds: list[tuple[int, int, str]]) -> bytes:
-    """Joins finds that overlap or touch into stretches and writes each stretch's markers in its place. A find wholly
-    inside an earlier one gives no marker; each secret is named once per stretch, in the order its finds start."""
+def _replace(data: bytes, finds: list[tuple[int, int, str]]) -> tuple[bytes, int]:
+    """Joins finds that overlap or touch into stretches and writes each stretch's markers in its place, and counts the
+    markers. A find wholly inside an earlier one gives no marker; each secret is named once per stretch, in the order
+    its finds start."""
     finds.sort(key=lambda find: (find[0], -find[1], find[2].lower()))
     pieces: list[bytes] = []
     written = stretch_start = stretch_end = 0
     names: list[str] = []
+    count = 0
     for start, end, name in finds:
         if names and start > stretch_end:
             pieces += (data[written:stretch_start], _markers(names))
-            written, names = stretch_end, []
+            written, count, names = stretch_end, count + len(names), []
         if not names:
             stretch_start, stretch_end = start, end
             names.append(name)
@@ -241,7 +247,7 @@ def _replace(data: bytes, finds: list[tuple[int, int, str]]) -> bytes:
             if name not in names:
                 names.append(name)
     pieces += (data[written:stretch_start], _markers(names), data[stretch_end:])
-    return b"".join(pieces)
+    return b"".join(pieces), count + len(names)
 
 
 def _markers(names: list[str]) -> bytes:

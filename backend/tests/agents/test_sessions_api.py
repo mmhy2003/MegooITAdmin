@@ -11,7 +11,7 @@ from auth_helpers import add_grant, events, make_group, signed_in
 from conftest import owner_session
 from sqlalchemy import select
 
-from app.agents import queue
+from app.agents import live, queue
 from app.agents.models import AgentMessage, AgentSession
 from app.core.config import get_settings
 from app.core.valkey import valkey_client
@@ -292,3 +292,225 @@ async def test_the_owner_stops_a_turn_of_another_person_and_an_admin_may_not(api
     assert (by_admin.status_code, by_admin.json()) == (404, {"detail": "not_found"})
     assert by_owner.status_code == 200, by_owner.text
     assert by_owner.json()["messages"][-1]["content"] == {"event": "stop_requested", "by": str(owner.id)}
+
+
+# End
+
+ENDED = {"event": "session_ended", "reason": "ended_by_person"}
+
+
+async def test_its_person_ends_a_session_once_and_it_takes_no_message_after(api, clock, turns):
+    profile = await make_profile()
+    async with operator_of_a_group(api, clock, "op@example.com") as (operator, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        await add_row(session_id, "assistant", REPLY, input_tokens=11, output_tokens=7, cost_microusd=40)
+        pushed = await turns()
+        ended = await client.post(f"{SESSIONS}/{session_id}/end")
+        again = await client.post(f"{SESSIONS}/{session_id}/end")
+        late = await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": "Still there?"})
+
+    assert ended.status_code == 200, ended.text
+    body = ended.json()
+    assert body["ended_at"] is not None
+    assert body["messages"][-1]["role"] == "system"
+    assert body["messages"][-1]["content"] == ENDED
+    assert (again.status_code, again.json()) == (409, {"detail": "session_ended"})
+    assert (late.status_code, late.json()) == (409, {"detail": "session_ended"})
+    rows = await rows_of(session_id)
+    assert [r.content for r in rows if r.role == "system"] == [ENDED]
+    (event,) = await events("agent_session.ended")
+    assert (event.actor_id, event.target_type, event.target_id) == (str(operator.id), "agent_session", session_id)
+    assert event.result_detail == {
+        "reason": "ended_by_person",
+        "input_tokens": 11,
+        "output_tokens": 7,
+        "cost_microusd": 40,
+    }
+    assert await turns() == pushed
+
+
+async def test_an_owed_turn_keeps_a_session_from_ending(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        ended = await client.post(f"{SESSIONS}/{session_id}/end")
+        read = await client.get(f"{SESSIONS}/{session_id}")
+
+    assert (ended.status_code, ended.json()) == (409, {"detail": "turn_in_progress"})
+    assert read.json()["ended_at"] is None
+    assert [r.role for r in await rows_of(session_id)] == ["user"]
+    assert await events("agent_session.ended") == []
+    assert await turns() == [session_id]
+
+
+async def test_only_its_person_ends_a_session(api, clock):
+    profile = await make_profile()
+    async with operator_of_a_group(api, clock, "op@example.com") as (_, operator):
+        session_id = (await operator.post(SESSIONS, json=start_body(profile))).json()["id"]
+    await add_row(session_id, "assistant", REPLY)
+    answers = []
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, owner):
+        answers.append(await owner.post(f"{SESSIONS}/{session_id}/end"))
+    async with signed_in(api, clock, "auditor@example.com", "auditor") as (_, auditor):
+        answers.append(await auditor.post(f"{SESSIONS}/{session_id}/end"))
+    async with operator_of_a_group(api, clock, "other@example.com") as (_, other):
+        answers.append(await other.post(f"{SESSIONS}/{session_id}/end"))
+        answers.append(await other.post(f"{SESSIONS}/{uuid4()}/end"))
+
+    assert [(a.status_code, a.json()) for a in answers] == [(404, {"detail": "not_found"})] * 4
+    assert [r.role for r in await rows_of(session_id)] == ["user", "assistant"]
+    assert await events("agent_session.ended") == []
+
+
+# The secret scan
+
+SECRET_LIKE = "the password=hunter2hunter2 for web-1"
+REFUSED = {"detail": {"reason": "secret_like", "findings": [{"kind": "assignment", "start": 13, "end": 27}]}}
+OVERRIDDEN = {"overridden": True, "kinds": ["assignment"], "count": 1}
+
+
+async def test_a_secret_like_message_starts_no_session(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, SECRET_LIKE))
+
+    assert (started.status_code, started.json()) == (422, REFUSED)
+    assert "hunter2hunter2" not in started.text
+    async with owner_session() as session:
+        assert (await session.scalars(select(AgentSession))).all() == []
+        assert (await session.scalars(select(AgentMessage))).all() == []
+    assert await events("agent_session.started") == []
+    assert await turns() == []
+
+
+async def test_a_secret_like_message_is_not_sent(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        await add_row(session_id, "assistant", REPLY)
+        sent = await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": SECRET_LIKE})
+
+    assert (sent.status_code, sent.json()) == (422, REFUSED)
+    assert "hunter2hunter2" not in sent.text
+    assert [r.role for r in await rows_of(session_id)] == ["user", "assistant"]
+    assert await events("agent_session.message_sent") == []
+    assert await turns() == [session_id]
+
+
+async def test_a_secret_like_message_the_person_overrides_is_stored_as_typed(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, SECRET_LIKE) | {"allow_secret_like": True})
+        session_id = started.json()["id"]
+        await add_row(session_id, "assistant", REPLY)
+        body = {"message": SECRET_LIKE, "allow_secret_like": True}
+        sent = await client.post(f"{SESSIONS}/{session_id}/messages", json=body)
+
+    assert started.status_code == 200, started.text
+    assert sent.status_code == 200, sent.text
+    rows = await rows_of(session_id)
+    assert [r.content["text"] for r in rows if r.role == "user"] == [SECRET_LIKE, SECRET_LIKE]
+    (start_event,) = await events("agent_session.started")
+    (sent_event,) = await events("agent_session.message_sent")
+    assert start_event.result_detail["secret_like"] == OVERRIDDEN
+    assert sent_event.result_detail == {"seq": rows[2].seq, "secret_like": OVERRIDDEN}
+    for event in (start_event, sent_event):
+        assert "hunter2hunter2" not in json.dumps([event.result_detail, event.change])
+    assert await turns() == [session_id, session_id]
+
+
+async def test_findings_count_from_the_text_as_sent_with_its_leading_whitespace(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, "\n  " + SECRET_LIKE))
+
+    assert started.status_code == 422, started.text
+    ((place,),) = [started.json()["detail"]["findings"]]
+    assert (place["start"], place["end"]) == (16, 30)
+    assert ("\n  " + SECRET_LIKE)[place["start"] : place["end"]] == "hunter2hunter2"
+
+
+async def test_an_overridden_message_leaves_no_secret_like_text_in_the_title(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, SECRET_LIKE) | {"allow_secret_like": True})
+
+    assert started.status_code == 200, started.text
+    assert started.json()["title"] == "the password=[SECRET-LIKE] for web-1"
+    (event,) = await events("agent_session.started")
+    assert event.target_name == "the password=[SECRET-LIKE] for web-1"
+
+
+async def test_a_blank_message_is_refused(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, " \n\t "))
+
+    assert started.status_code == 422, started.text
+    assert await turns() == []
+
+
+async def test_a_message_without_secret_like_text_records_no_secret_like(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile) | {"allow_secret_like": True})
+        session_id = started.json()["id"]
+        await add_row(session_id, "assistant", REPLY)
+        await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": "And the memory?"})
+
+    (start_event,) = await events("agent_session.started")
+    (sent_event,) = await events("agent_session.message_sent")
+    assert "secret_like" not in start_event.result_detail
+    assert "secret_like" not in sent_event.result_detail
+
+
+async def test_a_message_too_long_is_refused_without_its_text_as_it_may_hold_a_secret(api, clock, turns):
+    profile = await make_profile()
+    message = "hunter2hunter2 " * 1093  # 16,395 characters
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, message))
+
+    assert started.status_code == 422, started.text
+    assert "hunter2hunter2" not in started.text
+    assert await turns() == []
+
+
+# The live channel
+
+
+@pytest.fixture
+async def notes():
+    """Listens on every session's live channel; `published()` answers the (channel, message) pairs sent so far."""
+    client = valkey_client()
+    pubsub = client.pubsub()
+    await pubsub.psubscribe(f"{live.PREFIX}*")
+    await pubsub.get_message(timeout=1.0)  # the subscribe confirmation
+
+    async def published() -> list[tuple[str, dict]]:
+        found = []
+        while (message := await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.3)) is not None:
+            found.append((message["channel"].decode(), json.loads(message["data"])))
+        return found
+
+    yield published
+    await pubsub.aclose()
+    await client.aclose()
+
+
+async def test_start_send_stop_and_end_each_say_changed_on_the_sessions_channel(api, clock, notes):
+    profile = await make_profile()
+    changed = {"v": 1, "type": "changed"}
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        channel = live.channel(UUID(session_id))
+        assert await notes() == [(channel, changed)]
+        assert (await client.post(f"{SESSIONS}/{session_id}/stop")).status_code == 200
+        assert await notes() == [(channel, changed)]
+        await add_row(session_id, "system", {"event": "turn_stopped"})
+        assert (await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": "And?"})).status_code == 200
+        assert await notes() == [(channel, changed)]
+        await add_row(session_id, "assistant", REPLY)
+        assert (await client.post(f"{SESSIONS}/{session_id}/end")).status_code == 200
+        assert await notes() == [(channel, changed)]
+        assert (await client.post(f"{SESSIONS}/{session_id}/end")).status_code == 409
+        assert await notes() == []

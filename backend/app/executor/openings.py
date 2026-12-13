@@ -17,11 +17,14 @@ from app.auth.models import User
 from app.decision.models import DecisionModelSettings
 from app.desktop.models import DesktopAccount
 from app.executor import audit
+from app.inventory.models import Server
 from app.notify.models import NotificationChannel, NotificationEmail
 from app.remote.models import RemoteSession
 from app.vault import crypto
-from app.vault.crypto import MasterKey, ValueUndecryptable
-from app.vault.models import PlatformSshKey, VaultOpening
+from app.vault.backend import DatabaseSecretBackend
+from app.vault.crypto import MasterKey, ValueUndecryptable, VaultError
+from app.vault.models import PlatformSshKey, Secret, SecretGrant, VaultOpening
+from app.vault.redactor import Redactor
 from app.vault.sealing import DECISION_MODEL_ROW, EMAIL_ROW
 
 logger = logging.getLogger("app.executor.vault")
@@ -29,9 +32,11 @@ logger = logging.getLogger("app.executor.vault")
 KINDS = frozenset(
     {"ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key", "model-key", "agent-key"}
 )
+# A redaction opens the values of every secret allowed on a server, not one blob: it is not one of KINDS.
+REDACTION = "redaction"
 ALLOWED: dict[str, frozenset[str]] = {
     # totp-check and command-account-check open no value: they are checks only the backend may ask for.
-    "backend": frozenset(KINDS | {"totp-check", "command-account-check"}),
+    "backend": frozenset(KINDS | {"totp-check", "command-account-check", REDACTION}),
     "collector": frozenset({"ssh-key"}),
     "logs": frozenset({"ssh-key"}),
     "gateway": frozenset({"model-key"}),
@@ -129,6 +134,42 @@ class Openings:
         step = totp.verify(secret.decode(), code, last_step, clock.now())
         logger.info("vault door: %s %s %s", caller, kind, "checked")
         return step
+
+    async def redact(self, caller: str, server_id: UUID, texts: list[str]) -> tuple[list[str], list[int]]:
+        """Each text with every form of the secrets allowed on the server replaced by its marker, and the number of
+        markers written in each. The opening is committed before any value is opened; a server without allowed
+        secrets opens nothing and records nothing."""
+        try:
+            async with self._sessions() as session:
+                if await session.scalar(select(Server.id).where(Server.id == server_id)) is None:
+                    raise self._failed(caller, REDACTION, 404, "not_found")
+                query = (
+                    select(Secret.id, Secret.name)
+                    .join(SecretGrant, SecretGrant.secret_id == Secret.id)
+                    .where(SecretGrant.server_id == server_id)
+                    .order_by(Secret.name)
+                )
+                secrets = list(await session.execute(query))
+                if secrets:
+                    await record_opening(session, caller, REDACTION, server_id)
+        except (SQLAlchemyError, OSError):
+            logger.exception("vault door: %s %s %s", caller, REDACTION, "database_unavailable")
+            raise OpeningFailed(503, "database_unavailable") from None
+        if not secrets:
+            return list(texts), [0] * len(texts)
+        try:
+            async with self._sessions() as session:
+                backend = DatabaseSecretBackend(session, self._master_key)
+                redactor = Redactor({name: await backend.get(secret_id) for secret_id, name in secrets})
+        except (SQLAlchemyError, OSError):
+            logger.exception("vault door: %s %s %s", caller, REDACTION, "database_unavailable")
+            raise OpeningFailed(503, "database_unavailable") from None
+        except VaultError:
+            # ValueTooShort and SecretNotFound are VaultErrors too: neither says anything of a value.
+            raise self._failed(caller, REDACTION, 409, "undecryptable") from None
+        redacted = [redactor.redact_counted(text) for text in texts]
+        logger.info("vault door: %s %s %s", caller, REDACTION, "redacted")
+        return [text for text, _ in redacted], [markers for _, markers in redacted]
 
     def _checked(self, caller: str, kind: str, found: tuple[str, bytes | None] | None) -> tuple[str, bytes]:
         """The row the blob is bound to and the blob: 404 not_found for no row or no value, 409 not_resealed for a

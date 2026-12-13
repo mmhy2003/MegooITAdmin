@@ -104,6 +104,28 @@ def test_two_secrets_with_the_same_value_give_one_marker():
         "t=hunter2-canary") == "t=[REDACTED:a_token]"
 
 
+@pytest.mark.parametrize(
+    ("text", "markers"),
+    [
+        ("nothing to see: hunter2 canary", 0),
+        ("a hunter2-canary b hunter2-canary", 2),
+        ("x hunter2-canary" + VALUE.hex() + " y", 1),
+        ("x abcdefghijkl y", 2),
+    ],
+    ids=["no-find", "two-finds", "two-forms-touching", "one-stretch-two-secrets"],
+)
+def test_a_counted_redaction_answers_the_same_text_and_the_markers_it_wrote(text: str, markers: int):
+    redactor = secrets(CANARY=VALUE, A=b"abcdefgh", B=b"efghijkl")
+    assert redactor.redact_counted(text) == (redactor.redact(text), markers)
+
+
+def test_a_counted_redaction_without_secrets_writes_no_marker():
+    text = "hunter2-canary"
+    redacted, markers = Redactor({}).redact_counted(text)
+    assert redacted is text
+    assert markers == 0
+
+
 def test_a_value_under_eight_bytes_is_refused():
     assert MIN_VALUE_SIZE == 8
     assert issubclass(ValueTooShort, VaultError)

@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 
 from app.decision.schemas import ApiBase, _blank_is_none
 
@@ -82,16 +82,52 @@ class GroupRuleOut(BaseModel):
     profiles: list[GroupRuleProfile]
 
 
-Message = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16384)]
+def _not_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("the message is blank")
+    return value
+
+
+# Kept as sent: the secret scan's places count from the browser's text. The stored text is stripped.
+Message = Annotated[str, StringConstraints(min_length=1, max_length=16384), AfterValidator(_not_blank)]
+
+
+EvidenceText = Annotated[str, Field(min_length=1, max_length=262_144)]
+
+
+class TerminalEvidenceIn(BaseModel):
+    """Text the person selected in a terminal of theirs."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["terminal"]
+    remote_session_id: UUID
+    text: EvidenceText
+
+
+class LogsEvidenceIn(BaseModel):
+    """Log lines of one server, with the label the browser shows for them."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["logs"]
+    server_id: UUID
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    text: EvidenceText
+
+
+EvidenceIn = Annotated[TerminalEvidenceIn | LogsEvidenceIn, Field(discriminator="kind")]
 
 
 class StartIn(BaseModel):
     agent_profile_id: UUID
     message: Message
+    evidence: Annotated[list[EvidenceIn], Field(max_length=5)] = []
+    allow_secret_like: bool = False  # the person says the message's secret-like text holds no secret
 
 
 class MessageIn(BaseModel):
     message: Message
+    evidence: Annotated[list[EvidenceIn], Field(max_length=5)] = []
+    allow_secret_like: bool = False
 
 
 class PickableProfile(BaseModel):
@@ -103,7 +139,7 @@ class PickableProfile(BaseModel):
 
 
 class TranscriptRowOut(BaseModel):
-    """One transcript row. A tool row's content leaves out its nonce."""
+    """One transcript row. A tool row's content, and each piece of evidence of a user row, leaves out its nonce."""
 
     seq: int
     role: str
@@ -133,3 +169,26 @@ class AgentSessionOut(BaseModel):
     output_tokens: int
     cost_microusd: int | None
     messages: list[TranscriptRowOut]
+
+
+SessionState = Literal["working", "waiting_approval", "idle", "ended"]
+
+
+class AgentSessionItem(BaseModel):
+    """A session in its person's list: last_message_at is its newest row's time, or started_at without rows."""
+
+    id: UUID
+    title: str | None
+    profile_name: str
+    model: str | None
+    started_at: datetime
+    ended_at: datetime | None
+    last_message_at: datetime
+    state: SessionState
+
+
+class AgentSessionPage(BaseModel):
+    """A page of the list; next_before is the last item's last_message_at when the page is full, else None."""
+
+    items: list[AgentSessionItem]
+    next_before: datetime | None

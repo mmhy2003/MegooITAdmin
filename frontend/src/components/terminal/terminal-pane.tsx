@@ -2,13 +2,14 @@
 
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { SendToAssistant } from "@/components/assistant/send-to-assistant";
 import { FilesPanel } from "@/components/terminal/files-panel";
 import { useTerminalStore } from "@/components/terminal/terminal-provider";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { countdown, idleLeft, WARN_BEFORE_IDLE } from "@/lib/terminal/policy";
 import { endedText, failedText, refusedText } from "@/lib/terminal/protocol";
-import type { SessionSnapshot } from "@/lib/terminal/session";
+import { lineCount, type SessionSnapshot } from "@/lib/terminal/session";
 
 /** The time, re-read every second while `ticking`. */
 function useNow(ticking: boolean): number {
@@ -25,7 +26,8 @@ function useNow(ticking: boolean): number {
  * One terminal of the Sessions page: the info bar, the idle warning, whether an Owner watches, the terminal itself
  * and, once it is not connected, what happened. The terminal is attached while the pane is shown and detached, not
  * disposed, when it goes, and takes the keyboard while its pane is the focused one. When its group allows file
- * transfer, the Files button opens the Files panel beside the terminal (below it on a narrow screen).
+ * transfer, the Files button opens the Files panel beside the terminal (below it on a narrow screen). "Send to
+ * assistant" attaches the selected text to a chat as evidence.
  */
 export function TerminalPane({ snapshot, focused }: { snapshot: SessionSnapshot; focused: boolean }) {
   const store = useTerminalStore();
@@ -63,6 +65,20 @@ export function TerminalPane({ snapshot, focused }: { snapshot: SessionSnapshot;
       : null;
   const openFor = snapshot.openedAt === null ? 0 : Math.max(0, Math.floor((now - snapshot.openedAt) / 1000));
 
+  const selected = () => {
+    const text = store.terminal(id)?.selection() ?? "";
+    if (text === "") return [];
+    return [{
+      kind: "terminal" as const,
+      remoteSessionId: snapshot.sessionId,
+      serverId: info.serverId,
+      serverName: info.serverName,
+      label: `Terminal as ${info.account}`,
+      text,
+      lines: lineCount(text),
+    }];
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <section aria-label="Session" className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-lg border bg-card px-4 py-2 text-sm">
@@ -78,6 +94,10 @@ export function TerminalPane({ snapshot, focused }: { snapshot: SessionSnapshot;
           )}
         </dl>
         {connected && <Badge variant="outline">Recorded</Badge>}
+        <SendToAssistant
+          pieces={selected}
+          disabledReason={snapshot.selectedLines === 0 ? "Select text in the terminal first" : null}
+        />
         {snapshot.fileTransfer && (
           <Button variant="outline" size="sm" aria-pressed={filesOpen} onClick={() => setFilesOpen((open) => !open)}>
             Files

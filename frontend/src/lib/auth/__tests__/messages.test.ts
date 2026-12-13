@@ -25,6 +25,11 @@ describe("messageFor", () => {
     ["turn_in_progress", "The agent is still answering. Wait for its reply, or stop it."],
     ["session_ended", "This agent session has ended. Start a new one."],
     ["no_turn", "The agent is not answering anything right now."],
+    [
+      "redaction_unavailable",
+      "The evidence cannot be redacted right now: the vault is not answering. Try again, or send without it.",
+    ],
+    ["too_large", "A piece of evidence is too large. Select at most 200 lines or 64 KiB."],
     ["own_account", "You cannot change your own account here."],
     ["last_owner", "At least one enabled Owner must remain."],
     ["invalid_invite", "This invite link does not work. Ask the Owner for a new one."],

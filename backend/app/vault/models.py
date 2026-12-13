@@ -148,6 +148,7 @@ OPENING_KINDS = (
     "recording-key",
     "model-key",
     "agent-key",
+    "redaction",
 )
 OPENING_CALLERS = ("backend", "collector", "logs", "gateway", "agent")
 

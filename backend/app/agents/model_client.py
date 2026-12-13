@@ -1,8 +1,10 @@
 """The agents' one model call, through LiteLLM: a chat completion with the gateway's tools, read into the answer's text,
-its tool calls, its usage and its cost. Nothing here logs the messages, the key or an exception's text."""
+its tool calls, its usage and its cost. With `on_text` the call streams, and each piece of the text is passed on as it
+comes. Nothing here logs the messages, the key or an exception's text."""
 
 import asyncio
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -50,22 +52,25 @@ async def complete(
     *,
     retries: int = RETRIES,
     tool_choice: str | None = None,
+    on_text: Callable[[str], None] | None = None,
 ) -> ModelAnswer:
-    """The model's answer to `messages`, or ModelFailed(reason). LiteLLM retries a failed request `retries` times."""
+    """The model's answer to `messages`, or ModelFailed(reason). LiteLLM retries a failed request `retries` times; a
+    stream that fails after its first piece fails the call."""
+    request = {
+        "model": model,
+        "messages": messages,
+        "tools": tools or None,
+        "tool_choice": tool_choice,
+        "api_key": key or None,
+        "api_base": api_base or None,
+        "timeout": timeout,
+        "num_retries": retries,
+    }
+    call = litellm.acompletion(**request) if on_text is None else _streamed(request, on_text)
     try:
-        response = await asyncio.wait_for(
-            litellm.acompletion(
-                model=model,
-                messages=messages,
-                tools=tools or None,
-                tool_choice=tool_choice,
-                api_key=key or None,
-                api_base=api_base or None,
-                timeout=timeout,
-                num_retries=retries,
-            ),
-            timeout * (retries + 1),
-        )
+        response = await asyncio.wait_for(call, timeout * (retries + 1))
+    except ModelFailed:
+        raise
     except (TimeoutError, litellm.Timeout):
         raise ModelFailed("too_slow") from None
     except litellm.ContextWindowExceededError:  # a BadRequestError: before it
@@ -90,6 +95,22 @@ async def complete(
         output_tokens=getattr(usage, "completion_tokens", None) or 0,
         cost_microusd=_cost(response, model),
     )
+
+
+async def _streamed(request: dict[str, Any], on_text: Callable[[str], None]) -> Any:
+    """The streamed completion of `request`, rebuilt whole, after each piece of its text went to `on_text`."""
+    stream = await litellm.acompletion(**request, stream=True, stream_options={"include_usage": True})
+    chunks = []
+    async for chunk in stream:
+        chunks.append(chunk)
+        choices = getattr(chunk, "choices", None) or []
+        text = getattr(choices[0].delta, "content", None) if choices else None
+        if text:
+            on_text(text)
+    response = litellm.stream_chunk_builder(chunks, messages=request["messages"])
+    if response is None:  # a stream without a chunk
+        raise ModelFailed("provider_error")
+    return response
 
 
 def _never_connected(error: BaseException) -> bool:

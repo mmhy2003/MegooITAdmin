@@ -10,6 +10,7 @@ import os
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from urllib.parse import quote
 
 import asyncssh
 import pyotp
@@ -17,6 +18,7 @@ import pytest
 from alerts_helpers import make_channel
 from auth_helpers import make_group, make_server, make_user
 from conftest import owner_session
+from executor_helpers import stored_secret
 from security.test_secret_leak import assert_no_form
 from sqlalchemy import func, text
 from sqlalchemy.exc import OperationalError
@@ -279,7 +281,7 @@ def test_the_allow_list():
         "agent-key",
     }
     assert openings.ALLOWED == {
-        "backend": openings.KINDS | {"totp-check", "command-account-check"},
+        "backend": openings.KINDS | {"totp-check", "command-account-check", "redaction"},
         "collector": {"ssh-key"},
         "logs": {"ssh-key"},
         "gateway": {"model-key"},
@@ -687,4 +689,112 @@ async def test_not_found_for_a_missing_row_or_null_value(door, vault_rows, kind,
     response = await door.post(OPENINGS[kind][0], json=_body(kind, target_id), headers=bearer())
 
     assert (response.status_code, response.json()) == (404, {"detail": "not_found"})
+    assert await opening_rows() == []
+
+
+REDACTIONS = "/internal/redactions"
+DB_PASS = b"hunter2/hunter2"
+API_TOKEN = b"tok-0123456789abcdefg"
+OTHER_KEY = b"other-server-value"
+
+
+@pytest.fixture
+async def redaction_server(executor) -> uuid.UUID:
+    """A server allowed DB_PASS and API_TOKEN, and a server of the same group allowed OTHER_KEY."""
+    group = await make_group("redactions")
+    server = await make_server(group.id, "redact-1")
+    other = await make_server(group.id, "redact-2")
+    await stored_secret("DB_PASS", DB_PASS, server_id=server.id, group_id=group.id)
+    await stored_secret("API_TOKEN", API_TOKEN, server_id=server.id, group_id=group.id)
+    await stored_secret("OTHER_KEY", OTHER_KEY, server_id=other.id, group_id=group.id)
+    return server.id
+
+
+def _redaction(server_id, texts: list[str]) -> dict:
+    return {"server_id": str(server_id), "texts": texts}
+
+
+async def test_the_backend_redacts_each_form_of_the_servers_secrets(door, redaction_server, caplog):
+    texts = [
+        f"pw={DB_PASS.decode()} token={API_TOKEN.decode()}",
+        f"hex {DB_PASS.hex()}",
+        f"b64 {base64.b64encode(API_TOKEN).decode()}",
+        f"url ?p={quote(DB_PASS.decode(), safe='')}",
+        f"other {OTHER_KEY.decode()}",
+    ]
+
+    with caplog.at_level(logging.DEBUG):
+        response = await door.post(REDACTIONS, json=_redaction(redaction_server, texts), headers=bearer())
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "texts": [
+            "pw=[REDACTED:DB_PASS] token=[REDACTED:API_TOKEN]",
+            "hex [REDACTED:DB_PASS]",
+            "b64 [REDACTED:API_TOKEN]",
+            "url ?p=[REDACTED:DB_PASS]",
+            f"other {OTHER_KEY.decode()}",
+        ],
+        "markers": [2, 1, 1, 1, 0],
+    }
+    assert [tuple(row) for row in await opening_rows()] == [("redaction", redaction_server, "backend")]
+    assert "vault door: backend redaction redacted" in caplog.text
+    logged = caplog.text + "".join(str(record.args) for record in caplog.records)
+    for value in (DB_PASS, API_TOKEN, OTHER_KEY):
+        assert_no_form(value, logged, "a value is in a log record")
+
+
+@pytest.mark.parametrize("caller", ["collector", "logs", "gateway", "agent"])
+async def test_only_the_backend_may_ask_a_redaction(door, redaction_server, caller):
+    token = {**TOKENS, "gateway": GATEWAY_TOKEN, "agent": AGENT_TOKEN}[caller]
+
+    response = await door.post(REDACTIONS, json=_redaction(redaction_server, [DB_PASS.decode()]), headers=bearer(token))
+
+    assert (response.status_code, response.json()) == (403, {"detail": "not_allowed"})
+    assert_no_form(DB_PASS, response.text, "the refused answer holds the value")
+    [denied] = await denied_rows()
+    assert denied.result_detail == {"caller": caller, "kind": "redaction"}
+    assert await opening_rows() == []
+
+
+async def test_a_redaction_for_an_unknown_server_gives_404(door, redaction_server):
+    response = await door.post(REDACTIONS, json=_redaction(uuid.uuid4(), ["text"]), headers=bearer())
+
+    assert (response.status_code, response.json()) == (404, {"detail": "not_found"})
+    assert await opening_rows() == []
+
+
+async def test_a_redaction_for_a_server_without_allowed_secrets_answers_the_texts_unchanged(door, redaction_server):
+    group = await make_group("no secrets")
+    bare = await make_server(group.id, "redact-bare")
+    texts = [f"pw={DB_PASS.decode()}", "nothing here"]
+
+    response = await door.post(REDACTIONS, json=_redaction(bare.id, texts), headers=bearer())
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {"texts": texts, "markers": [0, 0]}
+    assert await opening_rows() == []
+
+
+async def test_a_redaction_of_a_secret_that_does_not_open_gives_409_undecryptable(door, redaction_server):
+    async with owner_session() as session:
+        await session.execute(text("UPDATE secret_values SET ciphertext = decode(repeat('00ff', 16), 'hex')"))
+        await session.commit()
+
+    response = await door.post(REDACTIONS, json=_redaction(redaction_server, [DB_PASS.decode()]), headers=bearer())
+
+    assert (response.status_code, response.json()) == (409, {"detail": "undecryptable"})
+    assert_no_form(DB_PASS, response.text, "the refused answer holds the value")
+
+
+@pytest.mark.parametrize(
+    "texts",
+    [[], ["x"] * 6, ["x" * 65_537]],
+    ids=["no-text", "six-texts", "long-text"],
+)
+async def test_a_redaction_that_does_not_fit_gives_422(door, redaction_server, texts):
+    response = await door.post(REDACTIONS, json=_redaction(redaction_server, texts), headers=bearer())
+
+    assert response.status_code == 422, response.text
     assert await opening_rows() == []

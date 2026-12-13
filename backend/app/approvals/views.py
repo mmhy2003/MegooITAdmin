@@ -10,12 +10,13 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, case, exists, or_, select, true
+from sqlalchemy import ColumnElement, and_, case, exists, func, or_, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.permissions import Access, GroupRole
 from app.agents.models import AgentSession, ToolCall
 from app.approvals.models import Approval, Execution
+from app.approvals.policy import ApprovalRule, approval_rule
 from app.approvals.schemas import (
     ExecutionOut,
     FileWriteOut,
@@ -24,17 +25,22 @@ from app.approvals.schemas import (
     ProposalPage,
     ProposalState,
     ProposalSummary,
+    ReaderOut,
+    SecretRef,
     ServerApprovalOut,
     StepOut,
 )
 from app.auth.models import User
 from app.inventory.models import Server, ServerGroup
+from app.vault.models import Secret
 
 PAGE = 50
 PAGE_MAX = 100
 # A tool call that ended before a decision: its caller went away, or the gateway restarted.
 WITHDRAWN = ("caller_gone", "interrupted")
 LIVE = Approval.state != "replaced"
+# A server's group: its ID, name, destructive_approval and own_session_approvals.
+_Group = tuple[UUID, str, str, bool]
 
 
 def _has_approval(*conditions: ColumnElement[bool]) -> ColumnElement[bool]:
@@ -130,6 +136,7 @@ async def read_proposal(db: AsyncSession, access: Access, proposal_id: UUID) -> 
         return None
     call, session_user_id = found
     loaded = await _Loaded.of(db, [call])
+    live = loaded.rows[call.id]
     arguments = call.arguments if isinstance(call.arguments, dict) else {}
     return ProposalOut(
         **loaded.summary(call).model_dump(),
@@ -139,6 +146,45 @@ async def read_proposal(db: AsyncSession, access: Access, proposal_id: UUID) -> 
         undo=_text(arguments.get("undo")),
         agent_session_id=call.session_id,
         own_session=session_user_id == access.user_id,
+        expires_at=min((row.expires_at for row in live), default=None),
+        reader=_reader(access, call, session_user_id, live, loaded.group(call)),
+    )
+
+
+def _reader(
+    access: Access, call: ToolCall, session_user_id: UUID, live: Sequence[Approval], group: _Group | None
+) -> ReaderOut:
+    """What the reader may do with the proposal now. The same rule as service.approve; expiry is not looked at (the
+    card reads expires_at)."""
+    own = session_user_id == access.user_id
+    waiting = call.state == "pending" and bool(live) and all(row.state == "pending" for row in live)
+    removed = group is None or any(row.server_id is None for row in live)
+    approver = access.is_owner or (group is not None and access.manages(group[0]))
+    first_approver = live[0].approver_id if live else None
+    if group is None:
+        rule = ApprovalRule(1, False, 0 if first_approver is None else 1, None)
+    else:
+        rule = approval_rule(
+            risk_classes=[row.risk_class for row in live],
+            destructive_approval=group[2],
+            own_session_approvals=group[3],
+            own_session=own,
+            first_approver_id=first_approver,
+            reader_id=access.user_id,
+        )
+    blocked_by = None
+    if waiting:
+        blocked_by = "server_removed" if removed else "not_an_approver" if not approver else rule.refusal
+    return ReaderOut(
+        may_approve=waiting and blocked_by is None,
+        may_edit=waiting and not removed and approver and call.tool == "run_command",
+        may_reject=call.state == "pending"
+        and any(row.state == "pending" for row in live)
+        and (access.is_owner or own or approver),
+        blocked_by=blocked_by,
+        approvals_needed=rule.needed,
+        approvals_given=rule.given,
+        code_needed=rule.with_code,
     )
 
 
@@ -157,7 +203,8 @@ class _Loaded:
         self.rows: dict[UUID, list[Approval]] = defaultdict(list)
         self.by_id: dict[UUID, Approval] = {}
         self.names: dict[UUID, str] = {}
-        self.groups: dict[UUID, tuple[UUID, str]] = {}  # server ID -> its group's ID and name
+        self.groups: dict[UUID, _Group] = {}  # server ID -> its group
+        self.env_vars: dict[str, str | None] = {}  # a live row's secret name, lower-cased -> its secret's env_var
         self.executions: dict[UUID, Execution] = {}
 
     @classmethod
@@ -185,11 +232,23 @@ class _Loaded:
         servers = {row.server_id for row in everyone if row.server_id is not None}
         if servers:
             found = await db.execute(
-                select(Server.id, ServerGroup.id, ServerGroup.name)
+                select(
+                    Server.id,
+                    ServerGroup.id,
+                    ServerGroup.name,
+                    ServerGroup.destructive_approval,
+                    ServerGroup.own_session_approvals,
+                )
                 .join(ServerGroup, ServerGroup.id == Server.server_group_id)
                 .where(Server.id.in_(servers))
             )
-            loaded.groups = {server_id: (group_id, name) for server_id, group_id, name in found}
+            loaded.groups = {server_id: (group_id, name, rule, own) for server_id, group_id, name, rule, own in found}
+        secret_names = {name.lower() for live in loaded.rows.values() for row in live for name in row.secret_names}
+        if secret_names:
+            found_secrets = await db.execute(
+                select(Secret.name, Secret.env_var).where(func.lower(Secret.name).in_(secret_names))
+            )
+            loaded.env_vars = {name.lower(): env_var for name, env_var in found_secrets}
         live_ids = [row.id for live in loaded.rows.values() for row in live]
         found_executions = await db.scalars(select(Execution).where(Execution.approval_id.in_(live_ids)))
         loaded.executions = {execution.approval_id: execution for execution in found_executions}
@@ -198,9 +257,13 @@ class _Loaded:
     def _name(self, user_id: UUID | None) -> str | None:
         return None if user_id is None else self.names.get(user_id)
 
+    def group(self, call: ToolCall) -> _Group | None:
+        """The group of the call's live rows' servers; None once every one of them was removed."""
+        return next((self.groups[row.server_id] for row in self.rows[call.id] if row.server_id in self.groups), None)
+
     def summary(self, call: ToolCall) -> ProposalSummary:
         live = self.rows[call.id]
-        group = next((self.groups[row.server_id] for row in live if row.server_id in self.groups), None)
+        group = self.group(call)
         servers = list(dict.fromkeys(row.server_name for row in sorted(live, key=lambda row: _run_order(row)[1:])))
         approvers = [self._name(person) for row in live for person in (row.approver_id, row.second_approver_id)]
         return ProposalSummary(
@@ -225,6 +288,7 @@ class _Loaded:
             first = rows[0]
             pending = call.state == "pending" and all(row.state == "pending" for row in rows)
             editable = call.tool == "run_command" and pending
+            secrets = [SecretRef(name=name, env_var=self.env_vars.get(name.lower())) for name in first.secret_names]
             out.append(
                 StepOut(
                     number=number,
@@ -235,6 +299,7 @@ class _Loaded:
                     classification=first.classification,
                     flags=list(first.flags),
                     secret_names=list(first.secret_names),
+                    secrets=secrets,
                     editable=editable,
                     servers=[self._server(row) for row in rows],
                 )
