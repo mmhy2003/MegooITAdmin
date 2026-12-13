@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.deps import FORBIDDEN, NOT_FOUND, deny
 from app.access.permissions import Access
-from app.agents import actions, queue
+from app.agents import actions, live, queue
 from app.agents.models import AgentMessage, AgentProfile, AgentSession, ToolCall
 from app.agents.schemas import (
     AgentSessionItem,
@@ -173,6 +173,7 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
     )
     await db.commit()
     await queue.push(session.id)
+    await live.changed(session.id)
     return out
 
 
@@ -251,6 +252,7 @@ async def send(db: AsyncSession, request: Request, user: User, session_id: UUID,
     )
     await db.commit()
     await queue.push(session.id)
+    await live.changed(session.id)
     return out
 
 
@@ -273,12 +275,14 @@ async def stop(db: AsyncSession, request: Request, user: User, access: Access, s
     )
     await db.commit()
     await queue.push(session.id)
+    await live.changed(session.id)
     return out
 
 
 async def end(db: AsyncSession, request: Request, user: User, session_id: UUID) -> AgentSessionOut:
     """Its person ends the session, which then takes no message. 409 session_ended when it has ended, and
-    turn_in_progress while it is owed its turn. Nothing is pushed: the worker has no turn to take."""
+    turn_in_progress while it is owed its turn. Nothing is pushed, as the worker has no turn to take; the live channel
+    says changed."""
     session = await _locked_session(db, session_id)
     if session is None or session.user_id != user.id:
         raise HTTPException(404, NOT_FOUND)
@@ -312,4 +316,5 @@ async def end(db: AsyncSession, request: Request, user: User, session_id: UUID) 
         ),
     )
     await db.commit()
+    await live.changed(session.id)
     return out

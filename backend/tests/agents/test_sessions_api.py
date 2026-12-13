@@ -11,7 +11,7 @@ from auth_helpers import add_grant, events, make_group, signed_in
 from conftest import owner_session
 from sqlalchemy import select
 
-from app.agents import queue
+from app.agents import live, queue
 from app.agents.models import AgentMessage, AgentSession
 from app.core.config import get_settings
 from app.core.valkey import valkey_client
@@ -442,3 +442,44 @@ async def test_a_message_too_long_is_refused_without_its_text_as_it_may_hold_a_s
     assert started.status_code == 422, started.text
     assert "hunter2hunter2" not in started.text
     assert await turns() == []
+
+
+# The live channel
+
+
+@pytest.fixture
+async def notes():
+    """Listens on every session's live channel; `published()` answers the (channel, message) pairs sent so far."""
+    client = valkey_client()
+    pubsub = client.pubsub()
+    await pubsub.psubscribe(f"{live.PREFIX}*")
+    await pubsub.get_message(timeout=1.0)  # the subscribe confirmation
+
+    async def published() -> list[tuple[str, dict]]:
+        found = []
+        while (message := await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.3)) is not None:
+            found.append((message["channel"].decode(), json.loads(message["data"])))
+        return found
+
+    yield published
+    await pubsub.aclose()
+    await client.aclose()
+
+
+async def test_start_send_stop_and_end_each_say_changed_on_the_sessions_channel(api, clock, notes):
+    profile = await make_profile()
+    changed = {"v": 1, "type": "changed"}
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        channel = live.channel(UUID(session_id))
+        assert await notes() == [(channel, changed)]
+        assert (await client.post(f"{SESSIONS}/{session_id}/stop")).status_code == 200
+        assert await notes() == [(channel, changed)]
+        await add_row(session_id, "system", {"event": "turn_stopped"})
+        assert (await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": "And?"})).status_code == 200
+        assert await notes() == [(channel, changed)]
+        await add_row(session_id, "assistant", REPLY)
+        assert (await client.post(f"{SESSIONS}/{session_id}/end")).status_code == 200
+        assert await notes() == [(channel, changed)]
+        assert (await client.post(f"{SESSIONS}/{session_id}/end")).status_code == 409
+        assert await notes() == []
