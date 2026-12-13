@@ -44,5 +44,8 @@ markers = [
     "stack: checks the whole Compose stack through Caddy; run with megoocolab-runner services run stack -- uv run pytest -m stack",
 ]
 addopts = "-m 'not docker and not stack'"
-# As app/decision/client.py does: pydantic warns about each ReadOnly item of LiteLLM's types.
-filterwarnings = ["ignore:.*using the `ReadOnly` qualifier:UserWarning"]
+# As app/core/litellm_quiet.py does: pydantic warns about LiteLLM's types and its rebuilding of a streamed answer.
+filterwarnings = [
+    "ignore:.*using the `ReadOnly` qualifier:UserWarning",
+    "ignore:Accessing the 'model_(computed_)?fields' attribute on the instance",
+]

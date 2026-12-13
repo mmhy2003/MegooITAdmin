@@ -9,6 +9,8 @@ import warnings
 os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")  # no download of the price list at import
 # LiteLLM's types load lazily, at the first call, and pydantic warns about each of its ReadOnly items.
 warnings.filterwarnings("ignore", message=r".*using the `ReadOnly` qualifier", category=UserWarning)
+# Rebuilding a streamed answer reads pydantic's model fields on an instance, which pydantic 2.11 deprecates.
+warnings.filterwarnings("ignore", message=r"Accessing the 'model_(computed_)?fields' attribute on the instance")
 import litellm  # noqa: E402
 
 litellm.telemetry = False
