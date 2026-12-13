@@ -1,6 +1,7 @@
-"""The routes under /api/agent-sessions: a person picks a profile, starts a session, writes to it and stops its turn;
-its person, the Owner and an Auditor read it. The service checks who may call each route."""
+"""The routes under /api/agent-sessions: a person picks a profile, starts a session, writes to it, stops its turn and
+lists their own; its person, the Owner and an Auditor read it. The service checks who may call each route."""
 
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -8,12 +9,23 @@ from fastapi import APIRouter, Query, Request
 
 from app.access.deps import CurrentAccess
 from app.agents import actions, sessions_service
-from app.agents.schemas import AgentSessionOut, MessageIn, PickableProfile, StartIn
+from app.agents.schemas import AgentSessionOut, AgentSessionPage, MessageIn, PickableProfile, StartIn
 from app.audit import audited
 from app.auth.deps import CurrentUser
 from app.core.db import DbSession
 
 router = APIRouter(prefix="/agent-sessions")
+
+
+@router.get("")
+async def list_own_sessions(
+    db: DbSession,
+    user: CurrentUser,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    before: datetime | None = None,
+) -> AgentSessionPage:
+    """The person's own sessions, the newest message first. Not audited: it only reads."""
+    return await sessions_service.list_own(db, user, before, limit)
 
 
 @router.get("/profiles")

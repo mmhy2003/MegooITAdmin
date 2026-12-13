@@ -1,20 +1,31 @@
-"""Agent sessions between the routes and the tables: a person starts one, writes to it and stops its turn; its person,
-the Owner and an Auditor read it. Each write is committed before the session's ID is pushed to the worker, so the worker
-never pops a turn it cannot see. No event holds a message's text."""
+"""Agent sessions between the routes and the tables: a person starts one, writes to it, stops its turn and lists their
+own; its person, the Owner and an Auditor read it. Each write is committed before the session's ID is pushed to the
+worker, so the worker never pops a turn it cannot see. No event holds a message's text."""
 
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, Request
-from sqlalchemy import func, select, text
+from sqlalchemy import exists, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.deps import FORBIDDEN, NOT_FOUND, deny
 from app.access.permissions import Access
 from app.agents import actions, queue
-from app.agents.models import AgentMessage, AgentProfile, AgentSession
-from app.agents.schemas import AgentSessionOut, MessageIn, PickableProfile, StartIn, TranscriptRowOut
-from app.agents.transcript import totals, turn_state
+from app.agents.models import AgentMessage, AgentProfile, AgentSession, ToolCall
+from app.agents.schemas import (
+    AgentSessionItem,
+    AgentSessionOut,
+    AgentSessionPage,
+    MessageIn,
+    PickableProfile,
+    SessionState,
+    StartIn,
+    TranscriptRowOut,
+)
+from app.agents.transcript import owed_condition, totals, turn_state
+from app.approvals.models import Approval
 from app.audit import Target, record
 from app.auth.models import User
 from app.auth.service import actor_of, auth_event
@@ -146,6 +157,43 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
     await db.commit()
     await queue.push(session.id)
     return out
+
+
+def _list_state(session: AgentSession, owed: bool, waiting: bool) -> SessionState:
+    if session.ended_at is not None:
+        return "ended"
+    if owed:
+        return "waiting_approval" if waiting else "working"
+    return "idle"
+
+
+async def list_own(db: AsyncSession, user: User, before: datetime | None, limit: int) -> AgentSessionPage:
+    """The person's own sessions, the Owner's too, the newest message first, `limit` of them before `before`."""
+    newest = select(func.max(AgentMessage.created_at)).where(AgentMessage.session_id == AgentSession.id)
+    last_at = func.coalesce(newest.scalar_subquery(), AgentSession.started_at)
+    pending_approval = exists().where(Approval.tool_call_id == ToolCall.id, Approval.state == "pending")
+    waiting = exists().where(ToolCall.session_id == AgentSession.id, ToolCall.state == "pending", pending_approval)
+    query = select(
+        AgentSession, last_at.label("last_at"), owed_condition(AgentSession.id).label("owed"), waiting.label("waiting")
+    ).where(AgentSession.user_id == user.id)
+    if before is not None:
+        query = query.where(last_at < before)
+    query = query.order_by(last_at.desc(), AgentSession.id.desc()).limit(limit)
+    items = [
+        AgentSessionItem(
+            id=session.id,
+            title=session.title,
+            profile_name=session.profile_name,
+            model=session.model,
+            started_at=session.started_at,
+            ended_at=session.ended_at,
+            last_message_at=last,
+            state=_list_state(session, owed, waiting),
+        )
+        for session, last, owed, waiting in (await db.execute(query)).all()
+    ]
+    next_before = items[-1].last_message_at if len(items) == limit else None
+    return AgentSessionPage(items=items, next_before=next_before)
 
 
 async def read(db: AsyncSession, access: Access, session_id: UUID, after: int) -> AgentSessionOut:

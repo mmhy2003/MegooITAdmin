@@ -133,3 +133,26 @@ class AgentSessionOut(BaseModel):
     output_tokens: int
     cost_microusd: int | None
     messages: list[TranscriptRowOut]
+
+
+SessionState = Literal["working", "waiting_approval", "idle", "ended"]
+
+
+class AgentSessionItem(BaseModel):
+    """A session in its person's list: last_message_at is its newest row's time, or started_at without rows."""
+
+    id: UUID
+    title: str | None
+    profile_name: str
+    model: str | None
+    started_at: datetime
+    ended_at: datetime | None
+    last_message_at: datetime
+    state: SessionState
+
+
+class AgentSessionPage(BaseModel):
+    """A page of the list; next_before is the last item's last_message_at when the page is full, else None."""
+
+    items: list[AgentSessionItem]
+    next_before: datetime | None
