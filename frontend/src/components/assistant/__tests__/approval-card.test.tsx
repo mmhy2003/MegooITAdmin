@@ -342,6 +342,19 @@ describe("ApprovalCard, steps", () => {
     expect(within(diff).getByText("uptime").closest("[data-kind]")).toHaveAttribute("data-kind", "del");
     expect(within(diff).getByText("uptime -p").closest("[data-kind]")).toHaveAttribute("data-kind", "add");
   });
+
+  it("compares an edited command with the agent's own, the oldest of the history", () => {
+    // The API gives the history newest first.
+    const history = [
+      { approval_id: "a1", command: "uptime -s", edited_by: "Ada", created_at: "2026-12-13T10:01:00Z" },
+      { approval_id: "a0", command: "uptime", edited_by: null, created_at: "2026-12-13T10:00:00Z" },
+    ];
+    const edited = step({ command: "uptime -p", servers: [server({ edited_by: "Grace", history })] });
+    renderCard(proposal({ steps: [edited] }));
+    const diff = screen.getByTestId("edit-diff");
+    expect(within(diff).getByText("uptime").closest("[data-kind]")).toHaveAttribute("data-kind", "del");
+    expect(within(diff).queryByText("uptime -s")).toBeNull();
+  });
 });
 
 describe("ApprovalCard, decided", () => {

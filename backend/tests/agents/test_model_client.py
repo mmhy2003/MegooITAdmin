@@ -238,3 +238,19 @@ async def test_without_on_text_the_call_does_not_stream():
         stub.script = [{"text": "Two servers."}]
         await complete(MODEL, stub.url, KEY, MESSAGES, TOOLS, TIMEOUT)
     assert "stream" not in stub.requests[0]["body"]
+
+
+async def test_an_empty_stream_is_a_provider_error(monkeypatch):
+    async def no_chunks():
+        return
+        yield
+
+    async def acompletion(**request):
+        return no_chunks()
+
+    monkeypatch.setattr("app.agents.model_client.litellm.acompletion", acompletion)
+    pieces: list[str] = []
+    with pytest.raises(ModelFailed) as raised:
+        await complete(MODEL, "http://127.0.0.1:9", KEY, MESSAGES, TOOLS, TIMEOUT, on_text=pieces.append)
+    assert raised.value.reason == "provider_error"
+    assert pieces == []

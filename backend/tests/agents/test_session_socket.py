@@ -17,7 +17,7 @@ from socket_helpers import close_code, connect, serving
 from sqlalchemy import text
 from websockets.exceptions import InvalidStatus
 
-from app.agents import live
+from app.agents import live, sessions_service
 from app.approvals.sweeper import sweep
 from app.auth.sessions import COOKIE
 from app.core.config import get_settings
@@ -116,6 +116,40 @@ async def test_another_person_is_refused_not_found(api, clock, socket_base):
             async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
                 assert await watch(ws, session_id) == {"type": "refused", "reason": "not_found"}
                 assert await watch(ws, UUID(int=1)) == {"type": "refused", "reason": "not_found"}
+
+
+async def test_a_refused_watch_gets_no_text_and_leaves_the_channel(api, clock, socket_base, monkeypatch):
+    # The read that checks access is slow, and the session's text is published while it runs.
+    read = sessions_service.read
+
+    async def slow_read(*args):
+        await asyncio.sleep(0.5)
+        return await read(*args)
+
+    monkeypatch.setattr(sessions_service, "read", slow_read)
+    async with signed_in(api, clock, "sam@example.com") as (sam, _):
+        session_id = await make_session(sam.id, None, ASK)
+        client = valkey_client()
+        try:
+            async with signed_in(api, clock, "otto@example.com") as (_, browser):
+                async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
+
+                    async def publish():
+                        while True:
+                            await live.Live(client).text(session_id, "secret reply ")
+                            await asyncio.sleep(0.05)
+
+                    publisher = asyncio.create_task(publish())
+                    try:
+                        await ws.send(json.dumps({"type": "watch", "session_id": str(session_id), "after": 0}))
+                        received = await nothing_for(ws, 1.5)
+                    finally:
+                        publisher.cancel()
+                    subscribers = dict(await client.pubsub_numsub(live.channel(session_id)))
+        finally:
+            await client.aclose()
+    assert [message["type"] for message in received] == ["refused"]
+    assert subscribers[live.channel(session_id).encode()] == 0
 
 
 async def test_without_valkey_a_row_added_during_a_turn_arrives_on_a_tick(api, clock, socket_base, monkeypatch):

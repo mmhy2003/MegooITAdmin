@@ -91,6 +91,9 @@ class TextGatherer:
         # Every timer task until it is done, which keeps it from being collected and lets flush() wait for a publish
         # under way, so the batches go out in order.
         self._tasks: set[asyncio.Task[None]] = set()
+        # One publish at a time, each taking the pieces once it holds the lock: a slow publish never lets a later
+        # batch overtake it.
+        self._publishing = asyncio.Lock()
 
     async def add(self, text: str) -> None:
         if self._live is None or not text:
@@ -116,10 +119,13 @@ class TextGatherer:
         await self._publish()
 
     async def _publish(self) -> None:
-        if self._live is None or not self._pieces:
+        if self._live is None:
             return
-        text, self._pieces = "".join(self._pieces), []
-        await self._live.text(self._session_id, text)
+        async with self._publishing:
+            if not self._pieces:
+                return
+            text, self._pieces = "".join(self._pieces), []
+            await self._live.text(self._session_id, text)
 
     async def _stop_timer(self) -> None:
         if self._timer is not None:

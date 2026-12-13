@@ -69,6 +69,8 @@ async def complete(
     call = litellm.acompletion(**request) if on_text is None else _streamed(request, on_text)
     try:
         response = await asyncio.wait_for(call, timeout * (retries + 1))
+    except ModelFailed:
+        raise
     except (TimeoutError, litellm.Timeout):
         raise ModelFailed("too_slow") from None
     except litellm.ContextWindowExceededError:  # a BadRequestError: before it
@@ -105,7 +107,10 @@ async def _streamed(request: dict[str, Any], on_text: Callable[[str], None]) -> 
         text = getattr(choices[0].delta, "content", None) if choices else None
         if text:
             on_text(text)
-    return litellm.stream_chunk_builder(chunks, messages=request["messages"])
+    response = litellm.stream_chunk_builder(chunks, messages=request["messages"])
+    if response is None:  # a stream without a chunk
+        raise ModelFailed("provider_error")
+    return response
 
 
 def _never_connected(error: BaseException) -> bool:

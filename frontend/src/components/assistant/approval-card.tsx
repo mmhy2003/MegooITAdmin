@@ -118,7 +118,8 @@ function StepView({ step, numbered, editor }: { step: Step; numbered: boolean; e
       {edited !== undefined && step.command !== null && (
         <div className="flex flex-col gap-1">
           <p className="text-xs text-muted-foreground">Edited by {edited.edited_by}</p>
-          <DiffLines testId="edit-diff" lines={lineDiff(edited.history[0].command, step.command)} />
+          {/* The history is newest first: its last entry is the agent's own command. */}
+          <DiffLines testId="edit-diff" lines={lineDiff(edited.history.at(-1)!.command, step.command)} />
         </div>
       )}
       {step.secret_names.length > 0 && (

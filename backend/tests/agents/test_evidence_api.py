@@ -158,13 +158,23 @@ async def test_a_logs_piece_from_a_server_the_person_may_view_logs_of_is_sent(ap
     assert "evidence" not in started.result_detail
 
 
-@pytest.mark.parametrize("case", ["no_view_logs", "others_terminal", "rdp_session", "unknown_server"])
+@pytest.mark.parametrize(
+    "case", ["no_view_logs", "others_terminal", "rdp_session", "unknown_server", "no_connect_ssh_any_more"]
+)
 async def test_evidence_the_person_may_not_send_is_not_found(api, clock, place, case):
     group, server, profile = place
     other, _ = await make_user(email="other@example.com", name="other")
     async with signed_in(api, clock, "op@example.com") as (user, client):
-        await add_grant(user.id, group.id, role="operator", view_logs=case != "no_view_logs")
-        if case == "others_terminal":
+        await add_grant(
+            user.id,
+            group.id,
+            role="operator",
+            view_logs=case != "no_view_logs",
+            connect_ssh=case != "no_connect_ssh_any_more",
+        )
+        if case == "no_connect_ssh_any_more":
+            evidence = terminal(await terminal_session(user.id, server))
+        elif case == "others_terminal":
             evidence = terminal(await terminal_session(other.id, server))
         elif case == "rdp_session":
             evidence = terminal(await terminal_session(user.id, server, protocol="rdp"))
@@ -175,6 +185,35 @@ async def test_evidence_the_person_may_not_send_is_not_found(api, clock, place, 
     assert (started.status_code, started.json()) == (404, {"detail": "not_found"})
     assert await stored_sessions() == []
     assert await events("agent_session.started") == []
+
+
+async def test_a_logs_label_is_masked_where_it_looks_like_a_secret(api, clock, place):
+    group, server, profile = place
+    async with signed_in(api, clock, "op@example.com") as (user, client):
+        await add_grant(user.id, group.id, role="operator")
+        piece = logs(server.id) | {"label": "web-1 password=hunter2hunter2"}
+        started = await client.post(SESSIONS, json=start_body(profile, [piece]))
+
+    assert started.status_code == 200, started.text
+    (row,) = await user_rows(started.json()["id"])
+    (stored,) = row.content["evidence"]
+    assert stored["label"] == "web-1 password=[SECRET-LIKE]"
+    assert stored["masked"] == 2
+
+
+async def test_five_pieces_of_one_server_are_all_redacted(api, clock, place):
+    group, server, profile = place
+    async with signed_in(api, clock, "op@example.com") as (user, client):
+        await add_grant(user.id, group.id, role="operator")
+        pieces = [logs(server.id) | {"label": f"part {n} {VALUE}"} for n in range(5)]
+        started = await client.post(SESSIONS, json=start_body(profile, pieces))
+
+    assert started.status_code == 200, started.text
+    (row,) = await user_rows(started.json()["id"])
+    stored = row.content["evidence"]
+    assert [piece["label"] for piece in stored] == [f"part {n} [REDACTED:DB_PASS]" for n in range(5)]
+    assert all(piece["text"] == "login ok [REDACTED:DB_PASS]\npassword=[SECRET-LIKE]\n" for piece in stored)
+    assert VALUE not in json.dumps(row.content)
 
 
 async def test_a_terminal_session_whose_server_is_gone_is_not_found(api, clock, place):

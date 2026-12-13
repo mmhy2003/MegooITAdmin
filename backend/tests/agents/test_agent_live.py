@@ -104,6 +104,31 @@ async def test_a_gatherer_without_a_live_publishes_nothing_and_raises_nothing():
     await gatherer.close()
 
 
+class SlowFirstClient:
+    """Its first publish takes long; it records each publish as it ends."""
+
+    def __init__(self) -> None:
+        self.published: list[str] = []
+
+    async def publish(self, channel, data):
+        if not self.published and not getattr(self, "_slow", False):
+            self._slow = True
+            await asyncio.sleep(0.3)
+        self.published.append(live.decode(data).text)
+
+
+async def test_batches_go_out_in_order_when_a_publish_is_slow():
+    client = SlowFirstClient()
+    gatherer = live.TextGatherer(live.Live(client), uuid4(), every=0.01)
+    await gatherer.add("The disk ")
+    await asyncio.sleep(0.05)  # the first batch's publish is under way
+    await gatherer.add("is ")
+    await asyncio.sleep(0.05)  # the second batch's timer has fired and waits for the first publish
+    await gatherer.add("fine.")
+    await gatherer.flush()
+    assert client.published == ["The disk ", "is fine."]
+
+
 class FailingClient:
     async def publish(self, channel, data):
         raise ValkeyError("valkey://user:hunter2@valkey:6379/0 is down; text The disk")

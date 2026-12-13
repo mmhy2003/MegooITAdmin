@@ -91,6 +91,8 @@ class _Watched:
 
     session_id: UUID
     after: int  # the last seq sent
+    # The person may read it: its first read passed. Until then no text is passed on.
+    admitted: bool = False
     turn_in_progress: bool = False
     totals: dict | None = None
     ended_at: datetime | None = None
@@ -129,6 +131,16 @@ class _Channel:
             self.fail(error)
         finally:
             self._waiting.pop(name, None)
+
+    async def leave(self) -> None:
+        """Unsubscribes from the channel, for a watch that was refused."""
+        if self.failed or self.name is None:
+            return
+        old, self.name = self.name, None
+        try:
+            await self.pubsub.unsubscribe(old)
+        except (ValkeyError, OSError) as error:
+            self.fail(error)
 
     def confirmed(self, name: str) -> None:
         waiting = self._waiting.get(name)
@@ -188,6 +200,8 @@ async def _read(socket: _Socket, first: bool = False) -> None:
                 if error.status_code != 404:
                     raise
                 socket.watched = None
+                if socket.channel is not None:
+                    await socket.channel.leave()
                 socket.enqueue(NOT_FOUND)
                 return
             page = await views.list_proposals(db, access, None, None, watched.session_id, PROPOSAL_LIMIT, None)
@@ -240,12 +254,15 @@ async def _read(socket: _Socket, first: bool = False) -> None:
             if watched.sent.get(proposal_id) != as_json:
                 socket.enqueue({"type": "proposal", "proposal": proposal.model_dump(mode="json")})
                 watched.sent[proposal_id] = as_json
+    watched.admitted = True
     if session.messages:
         watched.after = session.messages[-1].seq
     watched.turn_in_progress, watched.totals, watched.ended_at = session.turn_in_progress, totals, session.ended_at
 
 
 async def _watch(socket: _Socket, asked: WatchIn) -> None:
+    """Subscribes before the first read, so no text falls between them; the pump passes text on only once that read
+    admitted the watch."""
     async with socket.lock:
         socket.watched = _Watched(session_id=asked.session_id, after=asked.after)
         if socket.channel is not None:
@@ -292,7 +309,7 @@ async def _pump(socket: _Socket, channel: _Channel) -> None:
                 continue
             if decoded.type == "changed":
                 socket.wake.set()
-            elif socket.watched is not None:
+            elif socket.watched is not None and socket.watched.admitted:
                 socket.enqueue({"type": "text", "text": decoded.text})
     except (ValkeyError, OSError) as error:
         channel.fail(error)

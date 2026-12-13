@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 
 from app.decision.schemas import ApiBase, _blank_is_none
 
@@ -82,7 +82,14 @@ class GroupRuleOut(BaseModel):
     profiles: list[GroupRuleProfile]
 
 
-Message = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16384)]
+def _not_blank(value: str) -> str:
+    if not value.strip():
+        raise ValueError("the message is blank")
+    return value
+
+
+# Kept as sent: the secret scan's places count from the browser's text. The stored text is stripped.
+Message = Annotated[str, StringConstraints(min_length=1, max_length=16384), AfterValidator(_not_blank)]
 
 
 EvidenceText = Annotated[str, Field(min_length=1, max_length=262_144)]

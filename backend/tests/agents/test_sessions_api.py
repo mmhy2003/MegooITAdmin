@@ -419,6 +419,37 @@ async def test_a_secret_like_message_the_person_overrides_is_stored_as_typed(api
     assert await turns() == [session_id, session_id]
 
 
+async def test_findings_count_from_the_text_as_sent_with_its_leading_whitespace(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, "\n  " + SECRET_LIKE))
+
+    assert started.status_code == 422, started.text
+    ((place,),) = [started.json()["detail"]["findings"]]
+    assert (place["start"], place["end"]) == (16, 30)
+    assert ("\n  " + SECRET_LIKE)[place["start"] : place["end"]] == "hunter2hunter2"
+
+
+async def test_an_overridden_message_leaves_no_secret_like_text_in_the_title(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, SECRET_LIKE) | {"allow_secret_like": True})
+
+    assert started.status_code == 200, started.text
+    assert started.json()["title"] == "the password=[SECRET-LIKE] for web-1"
+    (event,) = await events("agent_session.started")
+    assert event.target_name == "the password=[SECRET-LIKE] for web-1"
+
+
+async def test_a_blank_message_is_refused(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, " \n\t "))
+
+    assert started.status_code == 422, started.text
+    assert await turns() == []
+
+
 async def test_a_message_without_secret_like_text_records_no_secret_like(api, clock, turns):
     profile = await make_profile()
     async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):

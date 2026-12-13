@@ -47,7 +47,8 @@ async def _check_may_start(request: Request, user: User, access: Access) -> None
 
 
 def _title(message: str) -> str:
-    return " ".join(message.split())[:TITLE_LENGTH]
+    """The message's start, its secret-like text masked: the title is shown in lists and audit events."""
+    return " ".join(secret_scan.mask(message)[0].split())[:TITLE_LENGTH]
 
 
 def _scanned(message: str, allow: bool) -> dict | None:
@@ -93,7 +94,7 @@ async def _checked(db: AsyncSession, user: User, access: Access, body: StartIn |
     the words are scanned, never redacted."""
     pieces = await evidence.resolve(db, user, access, body.evidence)
     secret_like = _scanned(body.message, body.allow_secret_like)
-    content: dict[str, Any] = {"text": body.message}
+    content: dict[str, Any] = {"text": body.message.strip()}
     detail: dict[str, Any] = {}
     if pieces:
         content["evidence"], detail["evidence"] = await evidence.redact(pieces)
