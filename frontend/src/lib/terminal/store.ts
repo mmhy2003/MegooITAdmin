@@ -1,3 +1,4 @@
+import { ChatTab, type ChatTabSnapshot, type ChatTabTarget } from "@/lib/assistant/tab";
 import {
   DesktopSession,
   type DesktopInfo,
@@ -20,12 +21,14 @@ import { createXterm } from "@/lib/terminal/xterm";
 export const MAX_TERMINALS = 10;
 /** The most log tabs a browser tab keeps; they are counted apart from terminals and desktops. */
 export const MAX_LOG_TABS = 5;
+/** The most chat tabs a browser tab keeps; they are counted apart from the others, as log tabs are. */
+export const MAX_CHAT_TABS = 5;
 
 /** The most tabs shown side by side. */
 const MAX_SHOWN = 3;
 
-export type TabSession = TerminalSession | DesktopSession | LogTab;
-export type TabSnapshot = SessionSnapshot | DesktopSnapshot | LogTabSnapshot;
+export type TabSession = TerminalSession | DesktopSession | LogTab | ChatTab;
+export type TabSnapshot = SessionSnapshot | DesktopSnapshot | LogTabSnapshot | ChatTabSnapshot;
 /**
  * `shownIds` are the tabs shown side by side, in tab-strip order, with one fraction of the width each in `sizes`;
  * `activeId` is the focused one of them, or null when no tab is open.
@@ -52,7 +55,7 @@ export type TerminalStoreOptions = {
 };
 
 /**
- * The open terminals, desktops and log streams of this browser tab, as tabs, kept outside React so they outlive page changes.
+ * The open terminals, desktops, log streams and chats of this browser tab, as tabs, kept outside React so they outlive page changes.
  * `snapshot()` is the same object until something changes, as `useSyncExternalStore` needs.
  */
 export class TerminalStore {
@@ -107,6 +110,19 @@ export class TerminalStore {
       return { ok: false, detail: "too_many_log_tabs" };
     }
     const tab = new LogTab(this.#newId(), view, { onChange: () => this.#changed() });
+    this.#sessions = [...this.#sessions, tab];
+    this.#place(tab.id, options);
+    this.#changed();
+    return { ok: true, id: tab.id };
+  }
+
+  /**
+   * Open a chat as the focused tab, placed as `open` places a terminal: on an agent session (`sessionId`), or a new
+   * one about a server (`about`). It follows its session until it is closed, shown or not.
+   */
+  openChat(target: ChatTabTarget, options: OpenOptions = {}): OpenResult {
+    if (this.chatTabs().length >= MAX_CHAT_TABS) return { ok: false, detail: "too_many_chat_tabs" };
+    const tab = new ChatTab(this.#newId(), target, { onChange: () => this.#changed(), location: this.#location });
     this.#sessions = [...this.#sessions, tab];
     this.#place(tab.id, options);
     this.#changed();
@@ -172,7 +188,7 @@ export class TerminalStore {
     const index = this.#sessions.findIndex((s) => s.id === id);
     if (index < 0) return { ok: false, detail: "not_found" };
     const old = this.#sessions[index];
-    if (old instanceof LogTab) return { ok: false, detail: "not_found" };
+    if (old instanceof LogTab || old instanceof ChatTab) return { ok: false, detail: "not_found" };
     let session: TabSession;
     let start: () => Promise<StartResult>;
     if (old instanceof DesktopSession) {
@@ -210,6 +226,17 @@ export class TerminalStore {
     return session instanceof LogTab ? session : undefined;
   }
 
+  /** The tab's chat when it is a chat tab. */
+  chatTab(id: string): ChatTab | undefined {
+    const session = this.session(id);
+    return session instanceof ChatTab ? session : undefined;
+  }
+
+  /** The open chat tabs, in tab-strip order. */
+  chatTabs(): ChatTab[] {
+    return this.#sessions.filter((s): s is ChatTab => s instanceof ChatTab);
+  }
+
   /** Give a log tab a new view: its sources are followed, its settings kept. */
   setLogView(id: string, view: ViewState): void {
     this.logTab(id)?.setView(view);
@@ -235,9 +262,11 @@ export class TerminalStore {
     this.#sizes = [];
   }
 
-  /** The terminals and desktops, without log tabs. */
+  /** The terminals and desktops, without log and chat tabs. */
   #remotes(): (TerminalSession | DesktopSession)[] {
-    return this.#sessions.filter((s): s is TerminalSession | DesktopSession => !(s instanceof LogTab));
+    return this.#sessions.filter(
+      (s): s is TerminalSession | DesktopSession => !(s instanceof LogTab) && !(s instanceof ChatTab),
+    );
   }
 
   async #open<S extends TerminalSession | DesktopSession>(

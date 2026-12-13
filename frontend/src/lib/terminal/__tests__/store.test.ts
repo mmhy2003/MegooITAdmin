@@ -4,7 +4,7 @@ import { stubGuacFactory } from "@/__tests__/helpers/stub-guacamole";
 import type { DesktopInfo, DesktopSession } from "@/lib/desktop/session";
 import { DEFAULT_SETTINGS, type LogSource, type ViewState } from "@/lib/logs/sources";
 import type { TerminalInfo } from "@/lib/terminal/session";
-import { MAX_LOG_TABS, MAX_TERMINALS, TerminalStore, type OpenOptions } from "@/lib/terminal/store";
+import { MAX_CHAT_TABS, MAX_LOG_TABS, MAX_TERMINALS, TerminalStore, type OpenOptions } from "@/lib/terminal/store";
 import { stubFactory } from "@/lib/terminal/__tests__/stub-terminal";
 
 const LOCATION = { protocol: "http:", host: "localhost:3000" };
@@ -51,7 +51,7 @@ async function openDesktop(name: string, options?: OpenOptions): Promise<string>
 }
 
 function names(): string[] {
-  return store.snapshot().sessions.map((s) => (s.kind === "logs" ? s.id : s.info.serverName));
+  return store.snapshot().sessions.map((s) => (s.kind === "logs" || s.kind === "chat" ? s.id : s.info.serverName));
 }
 
 function layout(): { shownIds: string[]; activeId: string | null; sizes: number[] } {
@@ -518,5 +518,99 @@ describe("TerminalStore log tabs", () => {
     ws.open();
     store.dispose();
     expect(ws.closedByClient).toBe(true);
+  });
+});
+
+describe("TerminalStore chat tabs", () => {
+  const ABOUT = { serverId: "srv1", serverName: "web-1" };
+  const chatSockets = () => FakeWebSocket.instances.filter((ws) => ws.url.endsWith("/api/ws/agent-session"));
+
+  function openChat(target: { sessionId?: string; about?: typeof ABOUT } = {}, options?: OpenOptions): string {
+    const result = store.openChat(target, options);
+    if (!result.ok) throw new Error(result.detail);
+    return result.id;
+  }
+
+  it("openChat about a server adds a shown chat tab", async () => {
+    await openOne("a");
+    const id = openChat({ about: ABOUT }, { beside: true });
+    expect(store.snapshot().sessions.find((s) => s.id === id)).toEqual({
+      kind: "chat",
+      id,
+      sessionId: null,
+      title: "About web-1",
+      state: "new",
+      about: ABOUT,
+    });
+    expect(layout()).toEqual({ shownIds: ["t1", id], activeId: id, sizes: [0.5, 0.5] });
+    expect(store.chatTab(id)?.chat.snapshot().draft.about).toEqual(ABOUT);
+  });
+
+  it("openChat on a session watches it, shown alone", async () => {
+    await openOne("a");
+    const id = openChat({ sessionId: "s1" });
+    expect(store.snapshot().sessions.find((s) => s.id === id)).toMatchObject({ kind: "chat", sessionId: "s1" });
+    expect(layout()).toEqual({ shownIds: [id], activeId: id, sizes: [1] });
+    const [ws] = chatSockets();
+    ws.open();
+    expect(ws.sent).toEqual([{ type: "watch", session_id: "s1", after: 0 }]);
+  });
+
+  it("a sixth chat tab is refused", () => {
+    for (let i = 0; i < MAX_CHAT_TABS; i++) openChat();
+    const before = store.snapshot();
+    expect(store.openChat({})).toEqual({ ok: false, detail: "too_many_chat_tabs" });
+    expect(store.snapshot()).toBe(before);
+  });
+
+  it("chat tabs count neither towards ten sessions nor the connected ones", async () => {
+    for (let i = 0; i < MAX_CHAT_TABS; i++) openChat({ sessionId: `s${i}` });
+    for (const ws of chatSockets()) ws.open();
+    for (let i = 0; i < MAX_TERMINALS; i++) await openOne(`web-${i}`);
+    expect(store.snapshot().sessions).toHaveLength(MAX_TERMINALS + MAX_CHAT_TABS);
+    expect(store.connectedCount()).toBe(MAX_TERMINALS);
+    expect(await store.open(info("one-more"))).toEqual({ ok: false, detail: "too_many_sessions" });
+  });
+
+  it("chatTab answers chat tabs only, and chatTabs lists them in strip order", async () => {
+    const terminal = await openOne("a");
+    const first = openChat({ about: ABOUT });
+    const second = openChat({ sessionId: "s1" });
+    expect(store.chatTab(terminal)).toBeUndefined();
+    expect(store.chatTab(first)?.id).toBe(first);
+    expect(store.chatTabs().map((tab) => tab.id)).toEqual([first, second]);
+  });
+
+  it("a chat tab's change reaches the store's snapshot", () => {
+    const id = openChat({ sessionId: "s1" });
+    const [ws] = chatSockets();
+    ws.open();
+    ws.receive({
+      type: "session",
+      session: {
+        id: "s1", user_id: "u1", agent_profile_id: "p1", profile_name: "Ops", backend: "litellm", model: null,
+        title: "Disk", started_at: "2026-12-13T10:00:00Z", ended_at: null, turn_in_progress: true, input_tokens: 0,
+        output_tokens: 0, cost_microusd: null,
+      },
+      rows: [],
+      proposals: [],
+      open: [],
+    });
+    expect(store.snapshot().sessions.find((s) => s.id === id)).toMatchObject({ title: "Disk", state: "working" });
+  });
+
+  it("reconnect of a chat tab is refused", async () => {
+    const id = openChat();
+    expect(await store.reconnect(id)).toEqual({ ok: false, detail: "not_found" });
+    expect(store.chatTab(id)).toBeDefined();
+  });
+
+  it("closing a chat tab closes its socket", () => {
+    const id = openChat({ sessionId: "s1" });
+    const [ws] = chatSockets();
+    ws.open();
+    store.close(id);
+    expect(ws.closedByClient).toBe(true);
+    expect(store.chatTab(id)).toBeUndefined();
   });
 });
