@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.deps import FORBIDDEN, NOT_FOUND, deny
 from app.access.permissions import Access
-from app.agents import actions, live, queue
+from app.agents import actions, evidence, live, queue
 from app.agents.models import AgentMessage, AgentProfile, AgentSession, ToolCall
 from app.agents.schemas import (
     AgentSessionItem,
@@ -75,10 +75,31 @@ def _state(rows: list[AgentMessage]):
     return turn_state([(row.seq, row.role, row.content) for row in rows])
 
 
+def _without_nonce(content: dict) -> dict:
+    return {key: value for key, value in content.items() if key != "nonce"}
+
+
 def _content(row: AgentMessage) -> Any:
     if row.role == "tool" and isinstance(row.content, dict):
-        return {key: value for key, value in row.content.items() if key != "nonce"}
+        return _without_nonce(row.content)
+    if row.role == "user" and isinstance(row.content, dict) and "evidence" in row.content:
+        return {**row.content, "evidence": [_without_nonce(piece) for piece in row.content["evidence"]]}
     return row.content
+
+
+async def _checked(db: AsyncSession, user: User, access: Access, body: StartIn | MessageIn) -> tuple[dict, dict]:
+    """The user row's content and the event's detail of a message, checked in this order: the evidence's limits and
+    rights, the scan of the person's words, then the redaction of the evidence. Every refusal comes before any write;
+    the words are scanned, never redacted."""
+    pieces = await evidence.resolve(db, user, access, body.evidence)
+    secret_like = _scanned(body.message, body.allow_secret_like)
+    content: dict[str, Any] = {"text": body.message}
+    detail: dict[str, Any] = {}
+    if pieces:
+        content["evidence"], detail["evidence"] = await evidence.redact(pieces)
+    if secret_like is not None:
+        detail["secret_like"] = secret_like
+    return content, detail
 
 
 def _out(session: AgentSession, rows: list[AgentMessage], after: int = 0) -> AgentSessionOut:
@@ -140,7 +161,7 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
     profile = await db.get(AgentProfile, body.agent_profile_id)
     if profile is None:
         raise HTTPException(404, NOT_FOUND)
-    secret_like = _scanned(body.message, body.allow_secret_like)
+    content, checked = await _checked(db, user, access, body)
     session = AgentSession(
         id=uuid4(),
         user_id=user.id,
@@ -152,13 +173,11 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
     )
     db.add(session)
     await db.flush()
-    asked = AgentMessage(session_id=session.id, role="user", content={"text": body.message}, author_id=user.id)
+    asked = AgentMessage(session_id=session.id, role="user", content=content, author_id=user.id)
     await _added(db, asked)
     await db.refresh(session)
     out = _out(session, await _rows(db, session.id))
-    detail = {"agent_profile_id": str(profile.id), "profile": profile.name, "model": profile.model}
-    if secret_like is not None:
-        detail["secret_like"] = secret_like
+    detail = {"agent_profile_id": str(profile.id), "profile": profile.name, "model": profile.model, **checked}
     # record() last: it holds the audit chain lock until the commit.
     await record(
         db,
@@ -222,7 +241,9 @@ async def read(db: AsyncSession, access: Access, session_id: UUID, after: int) -
     return _out(session, await _rows(db, session.id), after)
 
 
-async def send(db: AsyncSession, request: Request, user: User, session_id: UUID, body: MessageIn) -> AgentSessionOut:
+async def send(
+    db: AsyncSession, request: Request, user: User, access: Access, session_id: UUID, body: MessageIn
+) -> AgentSessionOut:
     """Its person only. 409 session_ended, or turn_in_progress while the last message is still owed its turn."""
     session = await _locked_session(db, session_id)
     if session is None or session.user_id != user.id:
@@ -231,14 +252,10 @@ async def send(db: AsyncSession, request: Request, user: User, session_id: UUID,
         raise HTTPException(409, "session_ended")
     if _state(await _rows(db, session.id)).owed:
         raise HTTPException(409, "turn_in_progress")
-    secret_like = _scanned(body.message, body.allow_secret_like)
-    row = await _added(
-        db, AgentMessage(session_id=session.id, role="user", content={"text": body.message}, author_id=user.id)
-    )
+    content, checked = await _checked(db, user, access, body)
+    row = await _added(db, AgentMessage(session_id=session.id, role="user", content=content, author_id=user.id))
     out = _out(session, await _rows(db, session.id))
-    detail = {"seq": row.seq}
-    if secret_like is not None:
-        detail["secret_like"] = secret_like
+    detail = {"seq": row.seq, **checked}
     await record(
         db,
         auth_event(

@@ -55,9 +55,9 @@ async def read_session(
 
 @router.post("/{session_id}/messages", dependencies=[audited(actions.AGENT_SESSION_MESSAGE_SENT)])
 async def send_message(
-    session_id: UUID, body: MessageIn, request: Request, db: DbSession, user: CurrentUser
+    session_id: UUID, body: MessageIn, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
 ) -> AgentSessionOut:
-    return await sessions_service.send(db, request, user, session_id, body)
+    return await sessions_service.send(db, request, user, access, session_id, body)
 
 
 @router.post("/{session_id}/stop", dependencies=[audited(actions.AGENT_SESSION_STOP_REQUESTED)])

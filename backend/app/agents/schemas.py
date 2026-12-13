@@ -5,7 +5,7 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 
 from app.decision.schemas import ApiBase, _blank_is_none
 
@@ -85,14 +85,41 @@ class GroupRuleOut(BaseModel):
 Message = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=16384)]
 
 
+EvidenceText = Annotated[str, Field(min_length=1, max_length=262_144)]
+
+
+class TerminalEvidenceIn(BaseModel):
+    """Text the person selected in a terminal of theirs."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["terminal"]
+    remote_session_id: UUID
+    text: EvidenceText
+
+
+class LogsEvidenceIn(BaseModel):
+    """Log lines of one server, with the label the browser shows for them."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["logs"]
+    server_id: UUID
+    label: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+    text: EvidenceText
+
+
+EvidenceIn = Annotated[TerminalEvidenceIn | LogsEvidenceIn, Field(discriminator="kind")]
+
+
 class StartIn(BaseModel):
     agent_profile_id: UUID
     message: Message
+    evidence: Annotated[list[EvidenceIn], Field(max_length=5)] = []
     allow_secret_like: bool = False  # the person says the message's secret-like text holds no secret
 
 
 class MessageIn(BaseModel):
     message: Message
+    evidence: Annotated[list[EvidenceIn], Field(max_length=5)] = []
     allow_secret_like: bool = False
 
 
@@ -105,7 +132,7 @@ class PickableProfile(BaseModel):
 
 
 class TranscriptRowOut(BaseModel):
-    """One transcript row. A tool row's content leaves out its nonce."""
+    """One transcript row. A tool row's content, and each piece of evidence of a user row, leaves out its nonce."""
 
     seq: int
     role: str
