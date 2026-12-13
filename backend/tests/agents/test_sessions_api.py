@@ -292,3 +292,71 @@ async def test_the_owner_stops_a_turn_of_another_person_and_an_admin_may_not(api
     assert (by_admin.status_code, by_admin.json()) == (404, {"detail": "not_found"})
     assert by_owner.status_code == 200, by_owner.text
     assert by_owner.json()["messages"][-1]["content"] == {"event": "stop_requested", "by": str(owner.id)}
+
+
+# End
+
+ENDED = {"event": "session_ended", "reason": "ended_by_person"}
+
+
+async def test_its_person_ends_a_session_once_and_it_takes_no_message_after(api, clock, turns):
+    profile = await make_profile()
+    async with operator_of_a_group(api, clock, "op@example.com") as (operator, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        await add_row(session_id, "assistant", REPLY, input_tokens=11, output_tokens=7, cost_microusd=40)
+        pushed = await turns()
+        ended = await client.post(f"{SESSIONS}/{session_id}/end")
+        again = await client.post(f"{SESSIONS}/{session_id}/end")
+        late = await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": "Still there?"})
+
+    assert ended.status_code == 200, ended.text
+    body = ended.json()
+    assert body["ended_at"] is not None
+    assert body["messages"][-1]["role"] == "system"
+    assert body["messages"][-1]["content"] == ENDED
+    assert (again.status_code, again.json()) == (409, {"detail": "session_ended"})
+    assert (late.status_code, late.json()) == (409, {"detail": "session_ended"})
+    rows = await rows_of(session_id)
+    assert [r.content for r in rows if r.role == "system"] == [ENDED]
+    (event,) = await events("agent_session.ended")
+    assert (event.actor_id, event.target_type, event.target_id) == (str(operator.id), "agent_session", session_id)
+    assert event.result_detail == {
+        "reason": "ended_by_person",
+        "input_tokens": 11,
+        "output_tokens": 7,
+        "cost_microusd": 40,
+    }
+    assert await turns() == pushed
+
+
+async def test_an_owed_turn_keeps_a_session_from_ending(api, clock, turns):
+    profile = await make_profile()
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        session_id = (await client.post(SESSIONS, json=start_body(profile))).json()["id"]
+        ended = await client.post(f"{SESSIONS}/{session_id}/end")
+        read = await client.get(f"{SESSIONS}/{session_id}")
+
+    assert (ended.status_code, ended.json()) == (409, {"detail": "turn_in_progress"})
+    assert read.json()["ended_at"] is None
+    assert [r.role for r in await rows_of(session_id)] == ["user"]
+    assert await events("agent_session.ended") == []
+    assert await turns() == [session_id]
+
+
+async def test_only_its_person_ends_a_session(api, clock):
+    profile = await make_profile()
+    async with operator_of_a_group(api, clock, "op@example.com") as (_, operator):
+        session_id = (await operator.post(SESSIONS, json=start_body(profile))).json()["id"]
+    await add_row(session_id, "assistant", REPLY)
+    answers = []
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, owner):
+        answers.append(await owner.post(f"{SESSIONS}/{session_id}/end"))
+    async with signed_in(api, clock, "auditor@example.com", "auditor") as (_, auditor):
+        answers.append(await auditor.post(f"{SESSIONS}/{session_id}/end"))
+    async with operator_of_a_group(api, clock, "other@example.com") as (_, other):
+        answers.append(await other.post(f"{SESSIONS}/{session_id}/end"))
+        answers.append(await other.post(f"{SESSIONS}/{uuid4()}/end"))
+
+    assert [(a.status_code, a.json()) for a in answers] == [(404, {"detail": "not_found"})] * 4
+    assert [r.role for r in await rows_of(session_id)] == ["user", "assistant"]
+    assert await events("agent_session.ended") == []

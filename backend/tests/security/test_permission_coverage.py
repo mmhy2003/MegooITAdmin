@@ -52,6 +52,7 @@ ANY_SIGNED_IN: dict[str, str] = {
         "the service lets only its own person, the Owner or an Auditor in"
     ),
     "POST /api/agent-sessions/{session_id}/stop": "the service lets only its own person, the Owner or an Auditor in",
+    "POST /api/agent-sessions/{session_id}/end": "the service lets only its own person in",
 }
 
 

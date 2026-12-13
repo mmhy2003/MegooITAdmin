@@ -1,5 +1,5 @@
-"""The routes under /api/agent-sessions: a person picks a profile, starts a session, writes to it, stops its turn and
-lists their own; its person, the Owner and an Auditor read it. The service checks who may call each route."""
+"""The routes under /api/agent-sessions: a person picks a profile, starts a session, writes to it, stops its turn, ends
+it and lists their own; its person, the Owner and an Auditor read it. The service checks who may call each route."""
 
 from datetime import datetime
 from typing import Annotated
@@ -63,3 +63,8 @@ async def stop_turn(
     session_id: UUID, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
 ) -> AgentSessionOut:
     return await sessions_service.stop(db, request, user, access, session_id)
+
+
+@router.post("/{session_id}/end", dependencies=[audited(actions.AGENT_SESSION_ENDED)])
+async def end_session(session_id: UUID, request: Request, db: DbSession, user: CurrentUser) -> AgentSessionOut:
+    return await sessions_service.end(db, request, user, session_id)

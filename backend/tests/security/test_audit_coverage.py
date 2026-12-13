@@ -218,6 +218,15 @@ def test_the_workload_action_routes_declare_their_events():
     }
 
 
+def test_the_agent_session_end_route_declares_its_event():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("POST", "/api/agent-sessions/{session_id}/end")] == {"agent_session.ended"}
+
+
 def sample_app() -> FastAPI:
     app = FastAPI()
 

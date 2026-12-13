@@ -1,6 +1,6 @@
-"""Agent sessions between the routes and the tables: a person starts one, writes to it, stops its turn and lists their
-own; its person, the Owner and an Auditor read it. Each write is committed before the session's ID is pushed to the
-worker, so the worker never pops a turn it cannot see. No event holds a message's text."""
+"""Agent sessions between the routes and the tables: a person starts one, writes to it, stops its turn, ends it and
+lists their own; its person, the Owner and an Auditor read it. Each write is committed before the session's ID is
+pushed to the worker, so the worker never pops a turn it cannot see. No event holds a message's text."""
 
 from datetime import datetime
 from typing import Any
@@ -252,4 +252,43 @@ async def stop(db: AsyncSession, request: Request, user: User, access: Access, s
     )
     await db.commit()
     await queue.push(session.id)
+    return out
+
+
+async def end(db: AsyncSession, request: Request, user: User, session_id: UUID) -> AgentSessionOut:
+    """Its person ends the session, which then takes no message. 409 session_ended when it has ended, and
+    turn_in_progress while it is owed its turn. Nothing is pushed: the worker has no turn to take."""
+    session = await _locked_session(db, session_id)
+    if session is None or session.user_id != user.id:
+        raise HTTPException(404, NOT_FOUND)
+    if session.ended_at is not None:
+        raise HTTPException(409, "session_ended")
+    if _state(await _rows(db, session.id)).owed:
+        raise HTTPException(409, "turn_in_progress")
+    note = {"event": "session_ended", "reason": "ended_by_person"}
+    await _added(db, AgentMessage(session_id=session.id, role="system", content=note))
+    session.ended_at = func.now()
+    await db.flush()
+    await db.refresh(session)
+    rows = await _rows(db, session.id)
+    out = _out(session, rows)
+    input_tokens, output_tokens, cost = totals(rows)
+    detail = {
+        "reason": "ended_by_person",
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cost_microusd": cost,
+    }
+    await record(
+        db,
+        auth_event(
+            request,
+            actions.AGENT_SESSION_ENDED,
+            actor_of(user),
+            mfa=True,
+            target=_target(session),
+            detail=detail,
+        ),
+    )
+    await db.commit()
     return out
