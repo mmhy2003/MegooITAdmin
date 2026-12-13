@@ -30,7 +30,7 @@ type Props = {
   onReject: Decide<[reason: string]>;
 };
 
-const STATE_LABELS: Record<ProposalState, string> = {
+export const STATE_LABELS: Record<ProposalState, string> = {
   waiting: "Waiting",
   approved: "Approved",
   run: "Run",

@@ -13,6 +13,8 @@ export type SecretDialogContext = {
   groups: { id: string; name: string }[];
   platform: boolean;
   servers: Server[];
+  /** The dialog opens: the caller may read the servers now. */
+  onOpen?: () => void;
 };
 
 type Props = {
@@ -50,7 +52,14 @@ export function FindingsPanel({ text, findings, canStore, dialog, onStored, onRe
             <code className="font-mono text-muted-foreground">{maskedPreview(text, f)}</code>
             <span className="ml-auto flex items-center gap-2">
               {canStore ? (
-                <Button type="button" size="sm" onClick={() => setStoring(index)}>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    dialog.onOpen?.();
+                    setStoring(index);
+                  }}
+                >
                   Store in vault
                 </Button>
               ) : (
