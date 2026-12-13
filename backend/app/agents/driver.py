@@ -42,6 +42,13 @@ class Turn:
 
 
 @dataclass(frozen=True)
+class AgentWriting:
+    """A piece of the answer being written: shown, never stored."""
+
+    text: str
+
+
+@dataclass(frozen=True)
 class AgentSaid:
     """The model's answer: it becomes an assistant row."""
 
@@ -73,7 +80,7 @@ class TurnEnded:
     end_session: bool = False
 
 
-TurnEvent = AgentSaid | ToolAnswered | TurnEnded
+TurnEvent = AgentWriting | AgentSaid | ToolAnswered | TurnEnded
 
 
 class AgentDriver(Protocol):

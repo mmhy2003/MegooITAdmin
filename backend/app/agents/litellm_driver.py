@@ -2,18 +2,20 @@
 the answers back.
 
 Each answer's tool calls run in order. A proposal waits for a person, and that wait is not active time; a read tool
-gets what is left of it. The turn ends on a reply with no tool call, on a limit or on a failure. Nothing here logs the
+gets what is left of it. The model's text comes in pieces as it is written, ahead of the
+whole answer. The turn ends on a reply with no tool call, on a limit or on a failure. Nothing here logs the
 messages, the answers or the key: one info line per turn end names the session, the outcome and the reason."""
 
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from typing import Any, Literal
 
 from app.agents import gateway_client, model_client, prompt
-from app.agents.driver import AgentSaid, ToolAnswered, Turn, TurnEnded, TurnEvent
+from app.agents.driver import AgentSaid, AgentWriting, ProfileNow, ToolAnswered, Turn, TurnEnded, TurnEvent
 from app.agents.limits import TurnBudget
-from app.agents.model_client import ModelFailed, ToolCallAsked
+from app.agents.model_client import ModelAnswer, ModelFailed, ToolCallAsked
 from app.agents.models import PROPOSAL_TOOLS
 
 logger = logging.getLogger(__name__)
@@ -58,14 +60,12 @@ async def _loop(
             return
         timeout = turn.model_timeout if remaining is None else min(turn.model_timeout, remaining)
         try:
-            answer = await model_client.complete(
-                profile.model or "",
-                profile.api_base,
-                key,
-                prompt.build(profile.system_instructions, history),
-                tools,
-                timeout,
-            )
+            async with aclosing(_answer(profile, key, history, tools, timeout)) as items:
+                async for item in items:
+                    if isinstance(item, AgentWriting):
+                        yield item
+                    else:
+                        answer = item
         except ModelFailed as failed:
             if failed.reason == "too_slow" and remaining is not None and remaining <= turn.model_timeout:
                 yield _ended(turn, "limit_reached", "timeout")
@@ -129,6 +129,46 @@ async def _loop(
                     },
                 )
             )
+
+
+async def _answer(
+    profile: ProfileNow,
+    key: str | None,
+    history: list[tuple[int, str, Any]],
+    tools: list[dict[str, Any]],
+    timeout: float,
+) -> AsyncIterator[AgentWriting | ModelAnswer]:
+    """The pieces of the model's text as they come, then its whole answer; raises ModelFailed. Closing it early cancels
+    the call."""
+    pieces: asyncio.Queue[str] = asyncio.Queue()
+    call = asyncio.ensure_future(
+        model_client.complete(
+            profile.model or "",
+            profile.api_base,
+            key,
+            prompt.build(profile.system_instructions, history),
+            tools,
+            timeout,
+            on_text=pieces.put_nowait,
+        )
+    )
+    getter: asyncio.Future[str] | None = None
+    try:
+        while True:
+            getter = asyncio.ensure_future(pieces.get())
+            done, _ = await asyncio.wait({getter, call}, return_when=asyncio.FIRST_COMPLETED)
+            if getter in done:
+                yield AgentWriting(getter.result())
+                continue
+            getter.cancel()
+            while not pieces.empty():
+                yield AgentWriting(pieces.get_nowait())
+            yield call.result()
+            return
+    finally:
+        if getter is not None:
+            getter.cancel()
+        call.cancel()
 
 
 def _asked(call: ToolCallAsked) -> dict[str, Any]:

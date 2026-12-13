@@ -14,12 +14,13 @@ from gateway_helpers import fake_server_in, gateway_with_executor, make_inventor
 from model_stub import ModelStub
 from sqlalchemy import select
 
-from app.agents.driver import AgentSaid, ToolAnswered, TurnEnded
+from app.agents.driver import AgentSaid, AgentWriting, ToolAnswered, TurnEnded
 from app.agents.litellm_driver import LiteLlmDriver
 from app.agents.models import ToolCall
 from app.approvals.models import Approval
 from app.approvals.sweeper import sweep
 
+LIST_SERVERS = {"tool_calls": [{"name": "list_servers", "arguments": {}}]}
 ASKED = {"reason": "Check the box", "expected_effect": "Nothing changes", "undo": "Nothing to undo"}
 USER = ((1, "user", {"text": "How are the servers?"}),)
 
@@ -38,6 +39,11 @@ def turn(world, model: str = "openai/megoo-stub", **profile):
 
 
 async def run(turn) -> list:
+    """The turn's events without the pieces of the answers being written."""
+    return [event for event in await run_all(turn) if not isinstance(event, AgentWriting)]
+
+
+async def run_all(turn) -> list:
     return [event async for event in LiteLlmDriver().run_turn(turn)]
 
 
@@ -300,3 +306,66 @@ async def test_arguments_that_are_not_json_answer_invalid_arguments_without_the_
     assert answered.tool_call_id is None
     assert await tool_calls() == []
     assert replied.text == "Sorry."
+
+
+async def test_a_text_reply_is_written_in_pieces_before_it_is_said(world):
+    stub = world[0]
+    stub.script = [{"text": "The disk is fine."}]
+
+    events = await run_all(turn(world))
+
+    *pieces, said = events
+    assert len(pieces) > 1
+    assert all(isinstance(piece, AgentWriting) for piece in pieces)
+    assert "".join(piece.text for piece in pieces) == said.text == "The disk is fine."
+
+
+async def test_a_tool_call_answer_is_not_written_in_pieces(world):
+    stub = world[0]
+    stub.script = [LIST_SERVERS, {"text": "Done.", "pieces": ["Done."]}]
+
+    events = await run_all(turn(world))
+
+    assert [type(event) for event in events] == [AgentSaid, ToolAnswered, AgentWriting, AgentSaid]
+
+
+async def test_a_stream_that_fails_midway_ends_the_turn_after_its_first_piece(world):
+    stub = world[0]
+    stub.script = [{"text": "The disk is fine.", "fail_after": 1}]
+
+    events = await run_all(turn(world))
+
+    piece, ended = events
+    assert piece == AgentWriting("The ")
+    assert isinstance(ended, TurnEnded) and ended.event == "turn_failed"
+
+
+async def test_cancelling_the_turn_while_it_is_written_cancels_the_model_call(world):
+    # A stop cancels the task that runs the turn.
+    stub = world[0]
+    stub.script = [{"text": "The disk is fine.", "piece_delay": 2}]  # the call would take 8 s
+    before = asyncio.all_tasks()
+    events: list = []
+    first = asyncio.Event()
+
+    async def running():
+        async for event in LiteLlmDriver().run_turn(turn(world)):
+            events.append(event)
+            first.set()
+
+    task = asyncio.create_task(running())
+    await asyncio.wait_for(first.wait(), 10)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert events == [AgentWriting("The ")]
+    deadline = time.monotonic() + 1
+    while (left := [t for t in asyncio.all_tasks() - before if not _the_stubs(t)]) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+    assert left == []
+
+
+def _the_stubs(task: asyncio.Task) -> bool:
+    """The stub's own handler, which sleeps before its next piece whatever the caller does."""
+    return "ModelStub" in task.get_coro().__qualname__

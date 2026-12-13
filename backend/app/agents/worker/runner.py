@@ -1,7 +1,8 @@
 """The runner: one owed turn of an agent session at a time per session, under its advisory lock, so a second worker
 leaves it alone. It checks the session, its person and its profile, opens the provider key through the vault door, runs
 the driver of the profile's backend and writes each event to the transcript with its audit event. A check that fails,
-a stop, a limit or an error ends the turn with a note. Nothing here logs a message, an answer or a key."""
+a stop, a limit or an error ends the turn with a note. With a live channel, the answer being written is published in
+pieces, and "changed" after each row or note. Nothing here logs a message, an answer or a key."""
 
 import asyncio
 import logging
@@ -11,7 +12,18 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.agents.driver import AgentDriver, AgentSaid, ProfileNow, ToolAnswered, Turn, TurnEnded, TurnEvent, driver_for
+from app.agents.driver import (
+    AgentDriver,
+    AgentSaid,
+    AgentWriting,
+    ProfileNow,
+    ToolAnswered,
+    Turn,
+    TurnEnded,
+    TurnEvent,
+    driver_for,
+)
+from app.agents.live import Live, TextGatherer
 from app.agents.transcript import turn_state
 from app.agents.worker import store
 from app.agents.worker.store import SessionNow
@@ -34,11 +46,13 @@ class Runner:
         *,
         vault: Callable[[], VaultDoor] = door,
         drivers: Callable[[str], AgentDriver | None] = driver_for,
+        live: Live | None = None,
     ) -> None:
         self.sessions = sessions
         self.settings = settings
         self._vault = vault
         self._drivers = drivers
+        self._live = live
         self._slots = asyncio.Semaphore(settings.agent_max_turns)
         self._stopped: set[UUID] = set()
         self.running: dict[UUID, asyncio.Task] = {}
@@ -154,10 +168,19 @@ class Runner:
             tokens_used=tokens_used,
             model_timeout=float(self.settings.agent_model_timeout_seconds),
         )
-        async for event in driver.run_turn(turn):
-            await self._write(s, event)
+        gatherer = TextGatherer(self._live, s.id)
+        try:
+            async for event in driver.run_turn(turn):
+                await self._write(s, event, gatherer)
+        finally:
+            await gatherer.close()
 
-    async def _write(self, s: SessionNow, event: TurnEvent) -> None:
+    async def _write(self, s: SessionNow, event: TurnEvent, gatherer: TextGatherer) -> None:
+        """A piece of the answer is published, never stored; any other event first publishes the pieces that wait."""
+        if isinstance(event, AgentWriting):
+            await gatherer.add(event.text)
+            return
+        await gatherer.flush()
         if isinstance(event, TurnEnded):
             await self._note(s, event.event, event.reason, end_session=event.end_session)
             return
@@ -166,7 +189,13 @@ class Runner:
                 await store.write_said(db, s, event)
             elif isinstance(event, ToolAnswered):
                 await store.write_answered(db, s, event)
+        await self._changed(s)
 
     async def _note(self, s: SessionNow, event: str, reason: str | None = None, *, end_session: bool = False) -> None:
         async with self.sessions() as db:
             await store.write_note(db, s, event, reason, end_session=end_session)
+        await self._changed(s)
+
+    async def _changed(self, s: SessionNow) -> None:
+        if self._live is not None:
+            await self._live.changed(s.id)
