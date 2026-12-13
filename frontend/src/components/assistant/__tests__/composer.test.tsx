@@ -60,7 +60,7 @@ function latest(): FakeWebSocket {
 
 let chat: Chat | null = null;
 
-function Harness({ onNewChat, profiles = PROFILES }: { onNewChat: () => void; profiles?: PickableProfile[] }) {
+function Harness({ onNewChat, profiles = PROFILES }: { onNewChat?: () => void; profiles?: PickableProfile[] }) {
   const current = chat as Chat;
   const snapshot = useSyncExternalStore(
     (listener) => current.subscribe(listener),
@@ -283,5 +283,23 @@ describe("Composer", () => {
     await user.click(screen.getByRole("button", { name: "New chat" }));
 
     expect(onNewChat).toHaveBeenCalled();
+  });
+
+  it("offers no New chat for an ended session when it is given no way to start one", async () => {
+    chat = new Chat({ sessionId: "s1" });
+    render(<Harness />);
+    const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    await act(async () => {
+      ws.open();
+      ws.receive({
+        type: "session",
+        session: { ...HEADER, ended_at: "2026-12-13T11:00:00Z" },
+        rows: [],
+        proposals: [],
+        open: [],
+      });
+    });
+    expect(screen.getByText("This agent session has ended")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "New chat" })).not.toBeInTheDocument();
   });
 });

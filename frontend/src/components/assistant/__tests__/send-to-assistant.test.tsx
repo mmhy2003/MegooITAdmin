@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
+import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { EVIDENCE_LIMIT_TEXT, SendToAssistant } from "@/components/assistant/send-to-assistant";
 import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import type { EvidenceDraft } from "@/lib/assistant/chat";
@@ -62,6 +62,41 @@ function openChats(...servers: string[]): string[] {
   return ids;
 }
 
+/** Opens a chat tab on agent session `id` and has its socket say the session has ended. */
+function openEnded(id: string): string {
+  let tabId = "";
+  act(() => {
+    const result = store.openChat({ sessionId: id });
+    if (result.ok) tabId = result.id;
+  });
+  const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+  act(() => {
+    ws.open();
+    ws.receive({
+      type: "session",
+      session: {
+        id,
+        user_id: "u1",
+        agent_profile_id: "p1",
+        profile_name: "Ops",
+        backend: "litellm",
+        model: "gpt-x",
+        title: `Ended ${id}`,
+        started_at: "2026-12-13T10:00:00Z",
+        ended_at: "2026-12-13T11:00:00Z",
+        turn_in_progress: false,
+        input_tokens: 0,
+        output_tokens: 0,
+        cost_microusd: null,
+      },
+      rows: [],
+      proposals: [],
+      open: [],
+    });
+  });
+  return tabId;
+}
+
 beforeEach(() => {
   installFakeWebSocket();
   vi.mocked(usePathname).mockReturnValue("/sessions");
@@ -109,6 +144,32 @@ describe("SendToAssistant", () => {
     expect(evidenceOf(second)).toHaveLength(1);
     expect(evidenceOf(first)).toEqual([]);
     expect(store.snapshot().activeId).toBe(second);
+  });
+
+  it("opens a new chat tab when the only open chat has ended, and leaves the ended one alone", async () => {
+    const user = renderButton();
+    const ended = openEnded("s1");
+    expect(chats().map((c) => c.state)).toEqual(["ended"]);
+    await user.click(screen.getByRole("button", { name: "Send to assistant" }));
+
+    expect(chats()).toHaveLength(2);
+    const fresh = chats()[1];
+    expect(evidenceOf(fresh.id)).toEqual([{ ...PIECE, id: "e1" }]);
+    expect(evidenceOf(ended)).toEqual([]);
+    expect(store.snapshot().activeId).toBe(fresh.id);
+  });
+
+  it("does not offer ended chats", async () => {
+    const user = renderButton();
+    openEnded("s1");
+    const [first, second] = openChats("web-1", "db-1");
+    await user.click(screen.getByRole("button", { name: "Send to assistant" }));
+
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["About web-1", "About db-1"]);
+    await user.click(screen.getByRole("menuitem", { name: "About web-1" }));
+    expect(evidenceOf(first)).toHaveLength(1);
+    expect(evidenceOf(second)).toEqual([]);
   });
 
   it("is disabled over 200 lines", () => {

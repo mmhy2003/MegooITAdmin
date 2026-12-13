@@ -18,8 +18,8 @@ type Props = {
   /** Whether the person may store a finding in the vault. */
   canStore: boolean;
   dialog: SecretDialogContext;
-  /** Leave an ended session for a new chat. */
-  onNewChat: () => void;
+  /** Leave an ended session for a new chat; without it the button is not drawn. */
+  onNewChat?: () => void;
 };
 
 /** The `Input` look, for the multi-line box the kit has no component for. */
@@ -72,9 +72,11 @@ export function Composer({ chat, snapshot, profiles, canStore, dialog, onNewChat
     return (
       <div className="flex items-center justify-between gap-3 border-t border-line p-3 text-sm">
         <span className="text-muted-foreground">This agent session has ended</span>
-        <Button type="button" size="sm" onClick={onNewChat}>
-          New chat
-        </Button>
+        {onNewChat && (
+          <Button type="button" size="sm" onClick={onNewChat}>
+            New chat
+          </Button>
+        )}
       </div>
     );
   }

@@ -311,7 +311,7 @@ export function Conversation({ chat, place, readOnly, onOpenInSessions, onNewCha
           profiles={profiles}
           canStore={canStore}
           dialog={dialog}
-          onNewChat={onNewChat ?? (() => {})}
+          onNewChat={onNewChat}
         />
       )}
       <Dialog open={ending} onOpenChange={setEnding}>

@@ -328,6 +328,19 @@ describe("the socket's messages", () => {
     expect(s.partial).toBeNull();
   });
 
+  it("keeps a full proposal over a reconnect's summary of the same state, and not after a change", () => {
+    chat = watching();
+    const run = { ...PROPOSAL, state: "run" as const };
+    latest().receive({ type: "session", session: HEADER, rows: [], proposals: [], open: [] });
+    latest().receive({ type: "proposal", proposal: run });
+    const summary = { ...SUMMARY, state: "run" as const };
+    latest().receive({ type: "session", session: HEADER, rows: [], proposals: [summary], open: [] });
+    expect(chat.snapshot().proposals.c1).toEqual(run);
+    const rejected = { ...SUMMARY, state: "rejected" as const };
+    latest().receive({ type: "session", session: HEADER, rows: [], proposals: [rejected], open: [] });
+    expect(chat.snapshot().proposals.c1).toEqual(rejected);
+  });
+
   it("appends rows without duplicates, ends the partial reply and updates the header", () => {
     chat = watching();
     latest().receive({ type: "session", session: HEADER, rows: [userRow(1, "Hi")], proposals: [], open: [] });

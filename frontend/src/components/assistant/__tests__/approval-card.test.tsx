@@ -1,6 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApprovalCard } from "@/components/assistant/approval-card";
 import type { Proposal, Reader, ServerApproval, Step } from "@/lib/assistant/api";
 import { ApiError } from "@/lib/api";
@@ -93,6 +93,17 @@ function callbacks() {
     onReject: vi.fn<(id: string, reason: string) => Promise<unknown | null>>().mockResolvedValue(null),
   };
 }
+
+// Five minutes after the proposals here were made, ten before they expire; only the clock is fake.
+const NOW = new Date("2026-12-13T10:05:00Z");
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function renderCard(p: Proposal, calls = callbacks()) {
   render(<ApprovalCard proposal={p} {...calls} />);
@@ -193,6 +204,29 @@ describe("ApprovalCard, a waiting change", () => {
     renderCard(proposal(), calls);
     await userEvent.click(screen.getByRole("button", { name: "Approve" }));
     expect(screen.getByRole("alert")).toHaveTextContent("This proposal expired.");
+  });
+
+  it("says when it expires", () => {
+    renderCard(proposal());
+    const at = screen.getByTestId("approval-card").querySelector("time");
+    expect(at).toHaveAttribute("datetime", "2026-12-13T10:15:00Z");
+    expect(at?.parentElement).toHaveTextContent(/^Expires at /);
+  });
+
+  it("drops its buttons and says it expired once the deadline passes", () => {
+    vi.useFakeTimers({ now: NOW });
+    renderCard(proposal());
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(10 * 60_000));
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByTestId("approval-card")).toHaveTextContent("This proposal expired.");
+    expect(screen.getByTestId("approval-card")).toHaveTextContent("Expired");
+  });
+
+  it("is expired at once when drawn after its deadline", () => {
+    renderCard(proposal({ expires_at: "2026-12-13T10:00:00Z" }));
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.getByTestId("approval-card")).toHaveTextContent("This proposal expired.");
   });
 
   it("shows the detail of a refusal it has no text for", async () => {

@@ -284,7 +284,12 @@ export class Chat {
       case "session": {
         if (message.session.id !== state.sessionId) return;
         const proposals: ChatSnapshot["proposals"] = {};
-        for (const summary of message.proposals) proposals[summary.id] = summary;
+        for (const summary of message.proposals) {
+          // A full proposal the chat holds already (a run card with its output open) stays while its state holds.
+          const held = state.proposals[summary.id];
+          const keep = held !== undefined && "steps" in held && held.state === summary.state;
+          proposals[summary.id] = keep ? held : summary;
+        }
         for (const proposal of message.open) proposals[proposal.id] = proposal;
         // A reconnect watches from the last row, so the rows it brings add to those the chat has.
         const rows = mergeRows(state.rows, message.rows);

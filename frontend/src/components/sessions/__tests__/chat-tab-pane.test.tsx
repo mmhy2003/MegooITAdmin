@@ -7,9 +7,12 @@ import { TerminalProvider, useTerminals, useTerminalStore } from "@/components/t
 import { apiFetch } from "@/lib/api";
 import type { SessionHeader } from "@/lib/assistant/api";
 import type { ChatTabSnapshot, ChatTabTarget } from "@/lib/assistant/tab";
+import type { TerminalStore } from "@/lib/terminal/store";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 vi.mock("@/lib/auth/navigate");
+
+let store: TerminalStore;
 
 const HEADER: SessionHeader = {
   id: "s1",
@@ -32,6 +35,7 @@ function Workspace({ target }: { target: ChatTabTarget }) {
   const current = useTerminalStore();
   const { sessions } = useTerminals();
   useEffect(() => {
+    store = current;
     if (current.snapshot().sessions.length === 0) current.openChat(target);
   }, [current, target]);
   const tab = sessions.find((s): s is ChatTabSnapshot => s.kind === "chat");
@@ -68,6 +72,29 @@ describe("ChatTabPane", () => {
     });
     expect(screen.getByRole("link", { name: "Open in Assistant" })).toHaveAttribute("href", "/assistant?session=s1");
     expect(screen.queryByRole("button", { name: "Open in Sessions" })).not.toBeInTheDocument();
+  });
+
+  it("New chat of an ended session opens a new chat tab about the same server", async () => {
+    await renderPane({ sessionId: "s1", about: { serverId: "srv1", serverName: "web-1" } });
+    const ws = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    await act(async () => {
+      ws.open();
+      ws.receive({
+        type: "session",
+        session: { ...HEADER, ended_at: "2026-12-13T11:00:00Z" },
+        rows: [],
+        proposals: [],
+        open: [],
+      });
+    });
+    expect(screen.getByText("This agent session has ended")).toBeInTheDocument();
+    await act(async () => screen.getByRole("button", { name: "New chat" }).click());
+    const tabs = store.snapshot().sessions.filter((s): s is ChatTabSnapshot => s.kind === "chat");
+    expect(tabs.map((t) => [t.sessionId, t.about?.serverName])).toEqual([
+      ["s1", "web-1"],
+      [null, "web-1"],
+    ]);
+    expect(store.snapshot().activeId).toBe(tabs[1].id);
   });
 
   it("draws nothing when its tab is gone", () => {

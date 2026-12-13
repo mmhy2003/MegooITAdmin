@@ -301,6 +301,8 @@ describe("AssistantPage", () => {
     await act(async () => {});
     expect(screen.queryByRole("textbox", { name: "Message" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "End" })).not.toBeInTheDocument();
+    // A tab of Sessions would offer the input and End, which the API refuses: the session stays on this page.
+    expect(screen.queryByRole("button", { name: "Open in Sessions" })).not.toBeInTheDocument();
   });
 
   it("Open in Sessions opens the chat as a tab and goes to Sessions", async () => {

@@ -62,6 +62,9 @@ const MESSAGES: Record<string, string> = {
   turn_in_progress: "The agent is still answering. Wait for its reply, or stop it.",
   session_ended: "This agent session has ended. Start a new one.",
   no_turn: "The agent is not answering anything right now.",
+  redaction_unavailable:
+    "The evidence cannot be redacted right now: the vault is not answering. Try again, or send without it.",
+  too_large: "A piece of evidence is too large. Select at most 200 lines or 64 KiB.",
   vault_unavailable:
     "Your code cannot be checked right now: the vault is not answering. Try again in a moment, or use a recovery code.",
 };

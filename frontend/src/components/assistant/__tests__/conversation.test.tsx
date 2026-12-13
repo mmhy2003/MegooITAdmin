@@ -178,6 +178,8 @@ function latest(): FakeWebSocket {
 let chat: Chat | null = null;
 
 beforeEach(() => {
+  // Before the proposals here expire, as cards count down to their expiry; only the clock is fake.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-13T10:05:00Z") });
   installFakeWebSocket();
   routes = [];
   route("GET", "/auth/me", ME);
@@ -195,6 +197,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   chat?.dispose();
   chat = null;
   fetchMock.mockReset();

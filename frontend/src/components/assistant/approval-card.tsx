@@ -1,7 +1,7 @@
 "use client";
 
 import { KeyRound } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   ApprovalActions,
   CODE_REFUSALS,
@@ -138,9 +138,35 @@ function StepView({ step, numbered, editor }: { step: Step; numbered: boolean; e
   );
 }
 
+const TIME_FORMAT = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
+
+/** The longest wait `setTimeout` keeps: a later deadline is looked at again then. */
+const MAX_WAIT = 2 ** 31 - 1;
+
+/**
+ * Whether a waiting proposal's deadline has passed. The card changes at the deadline itself: the sweeper that marks
+ * the rows expired may come later, and an approval by then is refused anyway.
+ */
+function useLapsed(waiting: boolean, expiresAt: string | null): boolean {
+  const deadline = expiresAt === null ? null : Date.parse(expiresAt);
+  const [lapsed, setLapsed] = useState<number | null>(null);
+  useEffect(() => {
+    if (!waiting || deadline === null) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const check = () => {
+      const left = deadline - Date.now();
+      if (left <= 0) setLapsed(deadline);
+      else timer = setTimeout(check, Math.min(left, MAX_WAIT));
+    };
+    check();
+    return () => clearTimeout(timer);
+  }, [waiting, deadline]);
+  return waiting && deadline !== null && lapsed === deadline;
+}
+
 /** What became of a decided proposal, in one line. */
-function outcome(proposal: Proposal, group: string): string | null {
-  switch (proposal.state) {
+function outcome(proposal: Proposal, state: ProposalState, group: string): string | null {
+  switch (state) {
     case "approved":
       return `Approved by ${proposal.approvers.join(", ")}, running`;
     case "rejected": {
@@ -171,10 +197,12 @@ export function ApprovalCard({ proposal, onApprove, onEdit, onReject }: Props) {
   const { id, reader } = proposal;
   const group = proposal.server_group_name ?? "this group";
   const risk = riskOf(proposal.risk_class);
-  const waiting = proposal.state === "waiting";
+  const lapsed = useLapsed(proposal.state === "waiting", proposal.expires_at);
+  const state: ProposalState = lapsed ? "expired" : proposal.state;
+  const waiting = state === "waiting";
   const editable = reader.may_edit ? proposal.steps.filter((s) => s.editable && s.command !== null) : [];
   const isEditing = waiting && editing !== null;
-  const line = outcome(proposal, group);
+  const line = outcome(proposal, state, group);
 
   async function call(decide: () => Promise<unknown | null>): Promise<unknown | null> {
     setBusy(true);
@@ -256,9 +284,14 @@ export function ApprovalCard({ proposal, onApprove, onEdit, onReject }: Props) {
           {proposal.server_group_name && <> in {proposal.server_group_name}</>}
         </span>
         <Badge variant="outline" className="ml-auto">
-          {STATE_LABELS[proposal.state]}
+          {STATE_LABELS[state]}
         </Badge>
       </header>
+      {waiting && proposal.expires_at !== null && (
+        <p className="text-xs text-muted-foreground">
+          Expires at <time dateTime={proposal.expires_at}>{TIME_FORMAT.format(new Date(proposal.expires_at))}</time>
+        </p>
+      )}
       {(proposal.reason || proposal.expected_effect || proposal.undo) && (
         <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
           {proposal.reason && (

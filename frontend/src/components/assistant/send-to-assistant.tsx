@@ -25,9 +25,9 @@ function tooLarge(piece: Piece): boolean {
 }
 
 /**
- * "Send to assistant": attaches `pieces` to the draft of a chat tab. With no chat tab open it opens one, with one it
- * uses it, with several it asks which. The chat is shown and, outside Sessions, the browser goes there. `pieces` is
- * read when drawn and when sent; `disabledReason` says why there is nothing to send.
+ * "Send to assistant": attaches `pieces` to the draft of a chat tab. With no chat tab open (ended ones aside) it opens
+ * one, with one it uses it, with several it asks which. The chat is shown and, outside Sessions, the browser goes
+ * there. `pieces` is read when drawn and when sent; `disabledReason` says why there is nothing to send.
  */
 export function SendToAssistant({ pieces, disabledReason }: {
   pieces: () => Piece[];
@@ -39,7 +39,8 @@ export function SendToAssistant({ pieces, disabledReason }: {
   const router = useRouter();
   const [notice, setNotice] = useState<string | null>(null);
 
-  const chats = sessions.filter((s): s is ChatTabSnapshot => s.kind === "chat");
+  // An ended chat's input is gone, so evidence added to its draft could never be sent.
+  const chats = sessions.filter((s): s is ChatTabSnapshot => s.kind === "chat" && s.state !== "ended");
   const overLimit = disabledReason === null && pieces().some(tooLarge);
   const reason = disabledReason ?? (overLimit ? EVIDENCE_LIMIT_TEXT : null);
   const onSessions = pathname === "/sessions";

@@ -143,10 +143,15 @@ export function AssistantPage() {
             chat={chat}
             place="page"
             readOnly={readOnly}
-            onOpenInSessions={() => {
-              const { sessionId } = chat.snapshot();
-              if (sessionId !== null) openInSessions(sessionId);
-            }}
+            // A tab is never read-only: someone else's session stays on this page.
+            onOpenInSessions={
+              readOnly
+                ? undefined
+                : () => {
+                    const { sessionId } = chat.snapshot();
+                    if (sessionId !== null) openInSessions(sessionId);
+                  }
+            }
             onNewChat={starting === "yes" ? startNew : undefined}
           />
         ) : (
