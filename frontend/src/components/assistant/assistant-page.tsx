@@ -43,6 +43,8 @@ export function AssistantPage() {
   const [fresh, setFresh] = useState(0);
   const [chat, setChat] = useState<Chat | null>(null);
   const chatRef = useRef<Chat | null>(null);
+  // The New chat press the page has made a chat for: the plain address after it shows no chat.
+  const usedFresh = useRef(0);
   const [reload, setReload] = useState(0);
   const [starting, setStarting] = useState<Starting>(null);
   const [meId, setMeId] = useState<string | null>(null);
@@ -64,13 +66,16 @@ export function AssistantPage() {
     };
   }, []);
 
-  // One chat per selection: kept when the address only catches up with a new chat's session, else replaced.
+  // One chat per selection: kept when the address only catches up with a new chat's session, else replaced. The plain
+  // address shows a new chat only for a New chat press not yet used, and otherwise none.
   useEffect(() => {
     const current = chatRef.current;
     if (current !== null && selected !== null && current.snapshot().sessionId === selected) return;
-    if (current !== null && selected === null && fresh === 0) return;
+    const asked = selected === null && fresh > usedFresh.current;
+    if (current === null && selected === null && !asked) return;
     current?.dispose();
-    const next = selected !== null ? new Chat({ sessionId: selected }) : fresh > 0 ? new Chat() : null;
+    if (asked) usedFresh.current = fresh;
+    const next = selected !== null ? new Chat({ sessionId: selected }) : asked ? new Chat() : null;
     chatRef.current = next;
     setChat(next);
   }, [selected, fresh]);
@@ -86,12 +91,16 @@ export function AssistantPage() {
   // A new chat's first message gives it a session: the address and the list follow.
   useEffect(() => {
     if (chat === null || chat.snapshot().sessionId !== null) return;
-    return chat.subscribe(() => {
+    // Once only: the chat changes on every piece of the reply after that.
+    const off = chat.subscribe(() => {
       const { sessionId } = chat.snapshot();
-      if (sessionId === null || chatRef.current !== chat) return;
+      if (sessionId === null) return;
+      off();
+      if (chatRef.current !== chat) return;
       router.replace(`/assistant?session=${sessionId}`);
       setReload((n) => n + 1);
     });
+    return off;
   }, [chat, router]);
 
   function select(id: string) {

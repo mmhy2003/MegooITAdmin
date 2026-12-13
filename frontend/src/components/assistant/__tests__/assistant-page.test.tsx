@@ -216,6 +216,68 @@ describe("AssistantPage", () => {
     expect(sockets()).toHaveLength(before);
   });
 
+  it("a new chat moves the address once, not on every piece of the reply", async () => {
+    route("POST", "/agent-sessions", { ...HEADER, id: "s9", messages: [] });
+    const { user } = renderPage();
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+    await user.type(await screen.findByRole("textbox", { name: "Message" }), "Check disk");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/assistant?session=s9"));
+    await act(async () => {});
+    const replaces = replace.mock.calls.length;
+    const lists = calls("GET", "/agent-sessions").length;
+    const ws = sockets().at(-1)!;
+    act(() => {
+      ws.open();
+      ws.receive({ type: "session", session: { ...HEADER, id: "s9", turn_in_progress: true }, rows: [], proposals: [], open: [] });
+      for (const piece of ["Look", "ing ", "now"]) ws.receive({ type: "text", text: piece });
+    });
+    await act(async () => {});
+    expect(replace.mock.calls.length).toBe(replaces);
+    expect(calls("GET", "/agent-sessions")).toHaveLength(lists);
+  });
+
+  it("the plain address after a session shows no chat", async () => {
+    query("session=s1");
+    const { rerender } = renderPage();
+    const [ws] = sockets();
+    act(() => ws.open());
+    show();
+    expect(await screen.findByRole("heading", { name: "Disk on web-1" })).toBeInTheDocument();
+    query("");
+    rerender(
+      <TerminalProvider>
+        <StoreProbe />
+        <AssistantPage />
+      </TerminalProvider>,
+    );
+    expect(ws.closedByClient).toBe(true);
+    expect(screen.queryByRole("heading", { name: "Disk on web-1" })).not.toBeInTheDocument();
+  });
+
+  it("the plain address after a new chat got its session shows no chat", async () => {
+    route("POST", "/agent-sessions", { ...HEADER, id: "s9", messages: [] });
+    const { user, rerender } = renderPage();
+    await user.click(await screen.findByRole("button", { name: "New chat" }));
+    await user.type(await screen.findByRole("textbox", { name: "Message" }), "Check disk");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/assistant?session=s9"));
+    const page = () => (
+      <TerminalProvider>
+        <StoreProbe />
+        <AssistantPage />
+      </TerminalProvider>
+    );
+    query("session=s9");
+    rerender(page());
+    query("");
+    rerender(page());
+    expect(screen.queryByRole("textbox", { name: "Message" })).not.toBeInTheDocument();
+    expect(screen.getByText("Pick an agent session, or start a new chat.")).toBeInTheDocument();
+  });
+
   it("says when there is no agent profile", async () => {
     route("GET", "/agent-sessions/profiles", []);
     renderPage();
