@@ -1,13 +1,19 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ComponentProps } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockElementSize } from "@/__tests__/helpers/element-size";
+import { installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
+import { EVIDENCE_LIMIT_TEXT } from "@/components/assistant/send-to-assistant";
 import { LogPane, REASONS } from "@/components/logs/log-pane";
+import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
+import type { ChatTabSnapshot } from "@/lib/assistant/tab";
 import { downloadName, downloadText } from "@/lib/logs/download";
 import type { LogSource } from "@/lib/logs/sources";
 import { sourceLabel } from "@/lib/logs/sources";
 import type { LineRow, PaneState, Row, SourceEntry } from "@/lib/logs/store";
+import type { TerminalStore } from "@/lib/terminal/store";
 
 const SERVER = "6f1c2a8e-4b3d-4e5f-9a0b-1c2d3e4f5a6b";
 const T0 = Date.parse("2026-11-28T09:05:01.123Z");
@@ -34,14 +40,45 @@ function pane(props: Partial<Props> = {}) {
   const all: Props = {
     title: "web-01", entry: one, entries: one ? [one] : [], rows: [], socket: "live", utc: true, wrap: false,
     filter: null, merged: null, onRemove: vi.fn(), onRetryNow: vi.fn(), onReconnect: vi.fn(),
-    downloadParts: ["web-01", "nginx.service"], ...props,
+    downloadParts: ["web-01", "nginx.service"], selectedKeys: [], onSelect: vi.fn(), onClearSelection: vi.fn(),
+    serverOf: () => ({ id: SERVER, name: "web-01" }), ...props,
   };
-  return <LogPane {...all} />;
+  return (
+    <TerminalProvider>
+      <Grab />
+      <LogPane {...all} />
+    </TerminalProvider>
+  );
+}
+
+let store: TerminalStore;
+
+function Grab() {
+  const current = useTerminalStore();
+  useEffect(() => {
+    store = current;
+  }, [current]);
+  return null;
+}
+
+/** The evidence of the one chat tab, without its ids. */
+function evidence() {
+  const chats = store.snapshot().sessions.filter((s): s is ChatTabSnapshot => s.kind === "chat");
+  expect(chats).toHaveLength(1);
+  const pieces = store.chatTab(chats[0].id)!.chat.snapshot().draft.evidence;
+  return pieces.map((piece) => Object.fromEntries(Object.entries(piece).filter(([key]) => key !== "id")));
 }
 
 let restore: () => void;
+let push: ReturnType<typeof vi.fn>;
 beforeEach(() => {
   restore = mockElementSize();
+  installFakeWebSocket();
+  vi.mocked(usePathname).mockReturnValue("/sessions");
+  push = vi.fn();
+  vi.mocked(useRouter).mockReturnValue({ push, replace: vi.fn(), refresh: vi.fn() } as unknown as ReturnType<
+    typeof useRouter
+  >);
 });
 afterEach(() => {
   restore();
@@ -197,5 +234,96 @@ describe("LogPane", () => {
     expect(screen.getByText("web-01 · web: This source is not available on this server.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
     expect(onReconnect).toHaveBeenCalledWith("b");
+  });
+
+  describe("selection", () => {
+    const OTHER = "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a";
+    const send = () => screen.getByRole("button", { name: "Send to assistant" });
+
+    it("selects a line on a click and clears through Clear", async () => {
+      const onSelect = vi.fn();
+      const onClearSelection = vi.fn();
+      const rows = [line("a", 1), line("a", 2)];
+      const { rerender } = render(pane({ rows, onSelect, onClearSelection }));
+      expect(screen.queryByText(/lines? selected/)).not.toBeInTheDocument();
+      await userEvent.click(screen.getByText("line 2"));
+      expect(onSelect).toHaveBeenCalledWith("a:0:2", false);
+      rerender(pane({ rows, onSelect, onClearSelection, selectedKeys: ["a:0:2"] }));
+      expect(screen.getByText("1 line selected")).toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+      expect(onClearSelection).toHaveBeenCalled();
+    });
+
+    it("sends the selected lines in row order as one piece of its server", async () => {
+      const rows = [line("a", 1), line("a", 2), line("a", 3)];
+      render(pane({ rows, selectedKeys: ["a:0:3", "a:0:1"] }));
+      expect(screen.getByText("2 lines selected")).toBeInTheDocument();
+      await userEvent.click(send());
+      expect(evidence()).toEqual([{
+        kind: "logs", serverId: SERVER, serverName: "web-01", label: `web-01 · ${sourceLabel(JOURNAL)}`,
+        text: downloadText([rows[0], rows[2]], { utc: true, labels: null }), lines: 2, remoteSessionId: null,
+      }]);
+      expect(push).not.toHaveBeenCalled();
+    });
+
+    it("sends a merged selection over two servers as two pieces, with the labels", async () => {
+      const a = entry({ state: "live" }, { id: "a" });
+      const b = entry({ state: "live" }, { id: "b", source: { ...CONTAINER, server_id: OTHER } });
+      const rows: Row[] = [line("a", 1), line("b", 1), line("a", 2)];
+      const labels = new Map([["a", "web-01 · nginx.service"], ["b", "db-01 · web"]]);
+      const serverOf = (id: string) => (id === "a" ? { id: SERVER, name: "web-01" } : { id: OTHER, name: "db-01" });
+      render(pane({
+        entry: null, entries: [a, b], rows, merged: { labels, tags: new Map() }, serverOf,
+        selectedKeys: rows.map((r) => r.key), utc: false,
+      }));
+      expect(screen.getByText("3 lines selected")).toBeInTheDocument();
+      await userEvent.click(send());
+      expect(evidence()).toEqual([
+        {
+          kind: "logs", serverId: SERVER, serverName: "web-01", label: "web-01 · Merged",
+          text: downloadText([rows[0], rows[2]], { utc: false, labels }), lines: 2, remoteSessionId: null,
+        },
+        {
+          kind: "logs", serverId: OTHER, serverName: "db-01", label: "db-01 · Merged",
+          text: downloadText([rows[1]], { utc: false, labels }), lines: 1, remoteSessionId: null,
+        },
+      ]);
+    });
+
+    it("refuses lines of more than 5 servers", () => {
+      const ids = ["a", "b", "c", "d", "e", "f"];
+      const entries = ids.map((id) => entry({ state: "live" }, { id }));
+      const rows = ids.map((id) => line(id, 1));
+      const serverOf = (id: string) => ({ id: `server-${id}`, name: `web-${id}` });
+      render(pane({
+        entry: null, entries, rows, merged: { labels: new Map(), tags: new Map() }, serverOf,
+        selectedKeys: rows.map((r) => r.key),
+      }));
+      expect(send()).toBeDisabled();
+      expect(send()).toHaveAttribute("title", "Select lines of at most 5 servers");
+    });
+
+    it("refuses more than 200 lines", () => {
+      const rows = Array.from({ length: 201 }, (_, i) => line("a", i + 1));
+      render(pane({ rows, selectedKeys: rows.map((r) => r.key) }));
+      expect(send()).toBeDisabled();
+      expect(send()).toHaveAttribute("title", EVIDENCE_LIMIT_TEXT);
+    });
+
+    it("refuses more than 64 KiB", () => {
+      const rows = [line("a", 1, "x".repeat(64 * 1024))];
+      render(pane({ rows, selectedKeys: [rows[0].key] }));
+      expect(send()).toBeDisabled();
+      expect(send()).toHaveAttribute("title", EVIDENCE_LIMIT_TEXT);
+    });
+
+    it("goes to Sessions from the Logs page", async () => {
+      vi.mocked(usePathname).mockReturnValue("/logs");
+      const rows = [line("a", 1)];
+      render(pane({ rows, selectedKeys: [rows[0].key] }));
+      await userEvent.click(send());
+      expect(evidence()).toHaveLength(1);
+      expect(push).toHaveBeenCalledWith("/sessions");
+    });
   });
 });

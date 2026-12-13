@@ -40,13 +40,24 @@ function body(row: LineRow, filter: CompiledFilter | null): ReactNode[] {
   return nodes;
 }
 
-/** One row of a pane: a line with its time, tags and text, or a marker. */
-export const LogLine = memo(function LogLine({ row, utc, wrap, filter, tag }: {
+/** Whether a click ends a text selection, which the person made to copy, not to select rows. */
+function selectingText(): boolean {
+  const selection = window.getSelection();
+  return selection !== null && !selection.isCollapsed;
+}
+
+/**
+ * One row of a pane: a line with its time, tags and text, or a marker. With `onSelect`, a click on a line selects it
+ * and a shift-click extends the selection to it; a marker is never selected.
+ */
+export const LogLine = memo(function LogLine({ row, utc, wrap, filter, tag, selected = false, onSelect }: {
   row: Row;
   utc: boolean;
   wrap: boolean;
   filter: CompiledFilter | null;
   tag: Tag | null;
+  selected?: boolean;
+  onSelect?: (key: string, extend: boolean) => void;
 }) {
   const tagNode = tag && <span className={cn("shrink-0", `log-tag-${tag.tone}`)}>{tag.text}</span>;
   if (row.kind === "marker") {
@@ -61,7 +72,15 @@ export const LogLine = memo(function LogLine({ row, utc, wrap, filter, tag }: {
   return (
     <div
       data-log-line
-      className={cn("flex gap-2 px-3 font-mono text-xs leading-5", wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre")}
+      aria-selected={onSelect ? selected : undefined}
+      // A shift-click would extend the text selection too, and then read as the end of one.
+      onMouseDown={onSelect && ((e) => e.shiftKey && e.preventDefault())}
+      onClick={onSelect && ((e) => !selectingText() && onSelect(row.key, e.shiftKey))}
+      className={cn(
+        "flex gap-2 px-3 font-mono text-xs leading-5",
+        wrap ? "whitespace-pre-wrap break-all" : "whitespace-pre",
+        selected && "bg-primary/15",
+      )}
     >
       <span className="shrink-0 text-muted-foreground">{clock(row.ms, utc)}</span>
       {tagNode}

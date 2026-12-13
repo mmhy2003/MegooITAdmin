@@ -1,6 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import {
+  useCallback, useEffect, useMemo, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode,
+} from "react";
 import { LogPane } from "@/components/logs/log-pane";
 import { LogToolbar } from "@/components/logs/log-toolbar";
 import { SourceDialog } from "@/components/logs/source-dialog";
@@ -11,12 +13,27 @@ import { apiFetch } from "@/lib/api";
 import { LogFeed } from "@/lib/logs/feed";
 import { Merger } from "@/lib/logs/merge";
 import { encodeSource, sourceLabel, type LogSource, type ViewState } from "@/lib/logs/sources";
+import type { Row } from "@/lib/logs/store";
 import type { Server } from "@/lib/servers";
 
 /** The tag colours of a merged pane: `log-tag-0` to `log-tag-5`, by the source's index. */
 const TONES = 6;
 /** The title of a source whose server is not among those the person sees. */
 const UNKNOWN_SERVER = "Unknown server";
+const NONE: string[] = [];
+
+/** The selected rows of one pane: `pane` is the source's id, or "merged"; a shift-click extends from `anchor`. */
+type Selection = { pane: string; anchor: string; keys: string[] };
+
+/** A click on the row `key` of `pane`: it selects that row, or with `extend` the rows from the anchor to it. */
+function select(current: Selection | null, pane: string, rows: Row[], key: string, extend: boolean): Selection {
+  const from = extend && current?.pane === pane ? rows.findIndex((r) => r.key === current.anchor) : -1;
+  const to = rows.findIndex((r) => r.key === key);
+  if (from < 0 || to < 0) return { pane, anchor: key, keys: [key] };
+  const between = rows.slice(Math.min(from, to), Math.max(from, to) + 1);
+  const keys = between.filter((r) => r.kind === "line").map((r) => r.key);
+  return { pane, anchor: current!.anchor, keys };
+}
 
 /** The state and `onChange` of the latest render, for the viewer's own feed to say a swapped container through. */
 class Latest {
@@ -72,6 +89,7 @@ export function LogViewer({ state, onChange, servers, serverId, extra, feed: giv
   const [manages, setManages] = useState<ReadonlyMap<string, boolean>>(new Map());
   const [asked] = useState(() => new Set<string>());
   const [managing, setManaging] = useState<{ id: string; name: string } | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
 
   // Runs when the sources change, not on every new array of the same sources (a settings change).
   const sourcesKey = state.sources.map(encodeSource).join(" ");
@@ -105,6 +123,10 @@ export function LogViewer({ state, onChange, servers, serverId, extra, feed: giv
     const entry = entries.find((e) => e.id === sourceId);
     return entry && groupOf(entry.source.server_id);
   };
+  const sourceServer = (sourceId: string) => {
+    const id = entries.find((e) => e.id === sourceId)?.source.server_id ?? "";
+    return { id, name: serverName(id) };
+  };
   const managesPatterns = (sourceId: string) => {
     const server = serverOf(sourceId);
     return server !== undefined && manages.get(server.group_id) === true;
@@ -135,6 +157,7 @@ export function LogViewer({ state, onChange, servers, serverId, extra, feed: giv
   }
 
   const active = () => feed.active();
+  const clearSelection = () => setSelection(null);
   const pane = {
     socket: snapshot.socket,
     utc: settings.utc,
@@ -142,10 +165,23 @@ export function LogViewer({ state, onChange, servers, serverId, extra, feed: giv
     filter: filtered.filter,
     onRetryNow: (id: string) => store.retryNow(id),
     onReconnect: (id: string) => feed.reconnect(id),
+    onClearSelection: clearSelection,
+    serverOf: sourceServer,
   };
+  /** The selection props of the pane `id`, whose rows are `rows`. */
+  const selectable = (id: string, rows: Row[]) => ({
+    selectedKeys: selection?.pane === id ? selection.keys : NONE,
+    onSelect: (key: string, extend: boolean) => setSelection((current) => select(current, id, rows, key, extend)),
+  });
+
+  function onKeyDown(e: KeyboardEvent) {
+    active();
+    // A dialog's Escape reaches here through its portal: it closes the dialog, and leaves the selection.
+    if (e.key === "Escape" && e.currentTarget.contains(e.target as Node)) clearSelection();
+  }
 
   return (
-    <div className="flex flex-col gap-4" onPointerDown={active} onKeyDown={active} onWheel={active}
+    <div className="flex flex-col gap-4" onPointerDown={active} onKeyDown={onKeyDown} onWheel={active}
       onScrollCapture={active}>
       <LogToolbar settings={settings} onSettings={(next) => onChange({ ...state, settings: next })}
         matched={filtered.matched} total={filtered.total} onAddSource={() => setAdding(true)} extra={extra} />
@@ -158,9 +194,9 @@ export function LogViewer({ state, onChange, servers, serverId, extra, feed: giv
       {merged ? (
         // No remove button: a merged pane has no one source to remove. Side by side, each pane has its own.
         entries.length > 0 && (
-          <LogPane {...pane} title="Merged" entry={null} entries={entries} rows={filtered.lists[0] ?? []}
-            merged={tagged} onManagePatterns={managePatterns} managesPatterns={managesPatterns}
-            downloadParts={["merged"]} />
+          <LogPane {...pane} {...selectable("merged", filtered.lists[0] ?? [])} title="Merged" entry={null}
+            entries={entries} rows={filtered.lists[0] ?? []} merged={tagged} onManagePatterns={managePatterns}
+            managesPatterns={managesPatterns} downloadParts={["merged"]} />
         )
       ) : (
         // The columns follow the viewer's own width, so it stacks in a narrow pane of the Sessions page.
@@ -168,9 +204,10 @@ export function LogViewer({ state, onChange, servers, serverId, extra, feed: giv
           <div className="grid gap-4 @3xl:grid-cols-2 @7xl:grid-cols-3">
             {entries.map((entry, i) => {
               const title = serverName(entry.source.server_id);
+              const rows = filtered.lists[i] ?? [];
               return (
-                <LogPane key={entry.id} {...pane} title={title} entry={entry} entries={[entry]}
-                  rows={filtered.lists[i] ?? []} merged={null} onRemove={remove}
+                <LogPane key={entry.id} {...pane} {...selectable(entry.id, rows)} title={title} entry={entry}
+                  entries={[entry]} rows={rows} merged={null} onRemove={remove}
                   onManagePatterns={managesPatterns(entry.id) ? managePatterns : undefined}
                   downloadParts={[title, sourceLabel(entry.source)]} />
               );

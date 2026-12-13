@@ -24,8 +24,16 @@ function marker(n: number, kind: MarkerRow["marker"], count = 0): MarkerRow {
   return { kind: "marker", key: `a:m${n}`, source: "a", ms: T0, marker: kind, count };
 }
 
-function list(rows: Row[], options: { wrap?: boolean; filter?: CompiledFilter | null } = {}) {
-  return <LogList rows={rows} utc wrap={options.wrap ?? false} filter={options.filter ?? null} tags={null} label="Journal" />;
+function list(rows: Row[], options: {
+  wrap?: boolean;
+  filter?: CompiledFilter | null;
+  selected?: ReadonlySet<string>;
+  onSelect?: (key: string, extend: boolean) => void;
+} = {}) {
+  return (
+    <LogList rows={rows} utc wrap={options.wrap ?? false} filter={options.filter ?? null} tags={null} label="Journal"
+      selected={options.selected} onSelect={options.onSelect} />
+  );
 }
 
 let restore: () => void;
@@ -121,5 +129,44 @@ describe("LogList", () => {
     const log = screen.getByRole("log");
     expect(log).toHaveAttribute("aria-live", "off");
     expect(log).toHaveAttribute("aria-label", "Journal");
+  });
+
+  it("selects a line on a click, and extends on a shift-click", async () => {
+    const onSelect = vi.fn();
+    render(list(lines(3), { onSelect }));
+    await userEvent.click(screen.getByText("line 2"));
+    expect(onSelect).toHaveBeenLastCalledWith("a:0:2", false);
+    fireEvent.click(screen.getByText("line 3"), { shiftKey: true });
+    expect(onSelect).toHaveBeenLastCalledWith("a:0:3", true);
+  });
+
+  it("marks the selected lines", () => {
+    render(list(lines(3), { selected: new Set(["a:0:2"]), onSelect: vi.fn() }));
+    const row = (text: string) => screen.getByText(text).closest("[data-log-line]");
+    expect(row("line 2")).toHaveAttribute("aria-selected", "true");
+    expect(row("line 2")).toHaveClass("bg-primary/15");
+    expect(row("line 1")).toHaveAttribute("aria-selected", "false");
+    expect(row("line 1")).not.toHaveClass("bg-primary/15");
+  });
+
+  it("does not select a marker", async () => {
+    const onSelect = vi.fn();
+    render(list([line(1), marker(1, "reconnected")], { onSelect }));
+    await userEvent.click(screen.getByText("Reconnected"));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(screen.getByText("Reconnected").closest("[data-log-line]")).not.toHaveAttribute("aria-selected");
+  });
+
+  it("does not select on a click that ends a text selection", () => {
+    const onSelect = vi.fn();
+    render(list(lines(2), { onSelect }));
+    const text = screen.getByText("line 1");
+    const range = document.createRange();
+    range.selectNodeContents(text);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    fireEvent.click(text);
+    expect(onSelect).not.toHaveBeenCalled();
+    window.getSelection()!.removeAllRanges();
   });
 });
