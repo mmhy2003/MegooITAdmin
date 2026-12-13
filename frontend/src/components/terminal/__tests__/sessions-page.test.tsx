@@ -10,6 +10,7 @@ import { server } from "@/components/dashboard/__tests__/fixtures";
 import { SessionsPage } from "@/components/terminal/sessions-page";
 import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { apiFetch } from "@/lib/api";
+import type { SessionHeader } from "@/lib/assistant/api";
 import { DEFAULT_SETTINGS, wire, type LogSource } from "@/lib/logs/sources";
 import { stubFactory, type StubTerminal } from "@/lib/terminal/__tests__/stub-terminal";
 import type { TerminalStore } from "@/lib/terminal/store";
@@ -20,7 +21,23 @@ vi.mock("@/lib/auth/navigate");
 const A = "6f1c2a8e-4b3d-4e5f-9a0b-1c2d3e4f5a6b";
 const WEB_01 = server("web-01", null, { id: A, can_view_logs: true });
 const JOURNAL: LogSource = { kind: "journal", server_id: A, unit: "nginx.service", priority: null, this_boot: false };
-const EMPTY_TEXT = "No terminals, desktops or log streams open. Open one from a server's page.";
+const EMPTY_TEXT = "No terminals, desktops, log streams or chats open. Open one from a server's page.";
+
+const CHAT_HEADER: SessionHeader = {
+  id: "s1",
+  user_id: "u1",
+  agent_profile_id: "p1",
+  profile_name: "Ops",
+  backend: "litellm",
+  model: "gpt-x",
+  title: "Disk on web-01",
+  started_at: "2026-12-13T10:00:00Z",
+  ended_at: null,
+  turn_in_progress: false,
+  input_tokens: 0,
+  output_tokens: 0,
+  cost_microusd: null,
+};
 
 let store: TerminalStore;
 let terminals: StubTerminal[];
@@ -152,9 +169,9 @@ afterEach(() => {
 });
 
 describe("SessionsPage", () => {
-  it("says how to open a terminal, a desktop or a log stream when none is open", () => {
+  it("says how to open a terminal, a desktop, a log stream or a chat when none is open", () => {
     renderPage();
-    expect(screen.getByText(/No terminals, desktops or log streams open/)).toHaveTextContent(EMPTY_TEXT);
+    expect(screen.getByText(/No terminals, desktops, log streams or chats open/)).toHaveTextContent(EMPTY_TEXT);
     expect(screen.getByRole("link", { name: /server's page/ })).toHaveAttribute("href", "/servers");
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   });
@@ -250,7 +267,7 @@ describe("SessionsPage", () => {
     expect(within(overlay).queryByRole("button", { name: "Reconnect" })).not.toBeInTheDocument();
     await user.click(within(overlay).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("tab")).not.toBeInTheDocument();
-    expect(screen.getByText(/No terminals, desktops or log streams open/)).toBeInTheDocument();
+    expect(screen.getByText(/No terminals, desktops, log streams or chats open/)).toBeInTheDocument();
   });
 
   it("keeps a terminal when another tab is shown, and attaches it again", async () => {
@@ -305,7 +322,7 @@ describe("SessionsPage", () => {
     await user.click(screen.getByRole("button", { name: "Close web-1 as ops" }));
     expect(ws.closedByClient).toBe(true);
     expect(terminals[0].disposed).toBe(true);
-    expect(screen.getByText(/No terminals, desktops or log streams open/)).toBeInTheDocument();
+    expect(screen.getByText(/No terminals, desktops, log streams or chats open/)).toBeInTheDocument();
   });
 
   it("closes an ended terminal from its overlay", async () => {
@@ -388,7 +405,35 @@ describe("SessionsPage", () => {
     const ws = FakeWebSocket.instances.find((w) => w.url.endsWith("/api/ws/logs"))!;
     await user.click(screen.getByRole("button", { name: "Close logs of web-01" }));
     expect(ws.closedByClient).toBe(true);
-    expect(screen.getByText(/No terminals, desktops or log streams open/)).toHaveTextContent(EMPTY_TEXT);
+    expect(screen.getByText(/No terminals, desktops, log streams or chats open/)).toHaveTextContent(EMPTY_TEXT);
+  });
+
+  it("titles a chat tab with its title and CHAT, and draws its chat", async () => {
+    renderPage();
+    act(() => void store.openChat({ sessionId: "s1" }));
+    await act(async () => {});
+    const ws = FakeWebSocket.instances.find((w) => w.url.endsWith("/api/ws/agent-session"))!;
+    await act(async () => {
+      ws.open();
+      ws.receive({ type: "session", session: CHAT_HEADER, rows: [], proposals: [], open: [] });
+    });
+
+    const tab = screen.getByRole("tab", { name: /Disk on web-01.*CHAT.*Idle/ });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(within(tab).getByText("CHAT")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Close chat Disk on web-01" })).toBeInTheDocument();
+    const panel = paneOf(/Disk on web-01/);
+    expect(within(panel).getByRole("link", { name: "Open in Assistant" })).toHaveAttribute(
+      "href",
+      "/assistant?session=s1",
+    );
+  });
+
+  it("titles a new chat about a server after it", async () => {
+    renderPage();
+    act(() => void store.openChat({ about: { serverId: A, serverName: "web-01" } }));
+    await act(async () => {});
+    expect(screen.getByRole("tab", { name: /About web-01.*CHAT.*New chat/ })).toBeInTheDocument();
   });
 
   describe("the + menu", () => {
@@ -423,7 +468,18 @@ describe("SessionsPage", () => {
       openLogs();
       await act(async () => {});
 
-      expect(await openPlus(user)).toEqual(["Logs", "Another server…"]);
+      expect(await openPlus(user)).toEqual(["Logs", "Assistant", "Another server…"]);
+      expect(screen.getByText("On web-01")).toBeInTheDocument();
+    });
+
+    it("uses the server a focused chat is about", async () => {
+      const user = userEvent.setup();
+      renderPage();
+      await connect("web-1");
+      act(() => void store.openChat({ about: { serverId: A, serverName: "web-01" } }));
+      await act(async () => {});
+
+      expect(await openPlus(user)).toEqual(["Logs", "Assistant", "Another server…"]);
       expect(screen.getByText("On web-01")).toBeInTheDocument();
     });
 

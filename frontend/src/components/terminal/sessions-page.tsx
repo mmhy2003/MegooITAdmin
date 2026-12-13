@@ -4,6 +4,7 @@ import { Columns2, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { DesktopPane } from "@/components/desktop/desktop-pane";
+import { ChatTabPane } from "@/components/sessions/chat-tab-pane";
 import { ConnectMenu } from "@/components/sessions/connect-menu";
 import { LogTabPane } from "@/components/sessions/log-tab-pane";
 import { SplitPanes } from "@/components/sessions/split-panes";
@@ -99,8 +100,8 @@ function besideBlocked(shown: boolean, shownCount: number): string | null {
 }
 
 /**
- * The Sessions page: this browser tab's terminals, desktops and log streams as tabs, opened from a server's page, with
- * up to three of them side by side on a wide screen and the focused one alone on a narrow one.
+ * The Sessions page: this browser tab's terminals, desktops, log streams and chats as tabs, opened from a server's
+ * page, with up to three of them side by side on a wide screen and the focused one alone on a narrow one.
  */
 export function SessionsPage() {
   const store = useTerminalStore();
@@ -129,7 +130,7 @@ export function SessionsPage() {
   if (!hasTabs) {
     return (
       <p className="text-muted-foreground">
-        No terminals, desktops or log streams open. Open one from a{" "}
+        No terminals, desktops, log streams or chats open. Open one from a{" "}
         <Link href="/servers" className="text-primary underline underline-offset-4">
           server&apos;s page
         </Link>
@@ -164,7 +165,9 @@ export function SessionsPage() {
           <DesktopPane snapshot={s} focused={focused} />
         ) : s.kind === "logs" ? (
           <LogTabPane snapshot={s} servers={servers ?? []} />
-        ) : null}
+        ) : (
+          <ChatTabPane snapshot={s} />
+        )}
       </div>
     );
   };

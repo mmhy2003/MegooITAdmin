@@ -8,6 +8,7 @@ import { server } from "@/components/dashboard/__tests__/fixtures";
 import { ConnectMenu } from "@/components/sessions/connect-menu";
 import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { apiFetch } from "@/lib/api";
+import { CHAT_TABS_FULL_TEXT, type ChatTabSnapshot } from "@/lib/assistant/tab";
 import { DEFAULT_SETTINGS } from "@/lib/logs/sources";
 import type { LogTabSnapshot } from "@/lib/logs/tab";
 import type { Server } from "@/lib/servers";
@@ -72,15 +73,15 @@ afterEach(() => {
 });
 
 describe("ConnectMenu", () => {
-  it("offers a terminal, the desktop and the logs the person may open", async () => {
+  it("offers a terminal, the desktop, the logs the person may open and the assistant", async () => {
     const user = renderMenu();
-    expect(await openMenu(user)).toEqual(["Terminal", "Desktop", "Logs"]);
+    expect(await openMenu(user)).toEqual(["Terminal", "Desktop", "Logs", "Assistant"]);
   });
 
   it.each<[string, Partial<Server>, string[]]>([
-    ["only a terminal", { can_view_logs: false, can_connect_desktop: false }, ["Terminal"]],
-    ["only the logs", { can_connect: false, can_connect_desktop: false }, ["Logs"]],
-    ["only the desktop", { can_connect: false, can_view_logs: false }, ["Desktop"]],
+    ["only a terminal", { can_view_logs: false, can_connect_desktop: false }, ["Terminal", "Assistant"]],
+    ["only the logs", { can_connect: false, can_connect_desktop: false }, ["Logs", "Assistant"]],
+    ["only the desktop", { can_connect: false, can_view_logs: false }, ["Desktop", "Assistant"]],
   ])("offers %s by the grants held", async (_name, extra, items) => {
     const user = renderMenu({ ...WEB_01, ...extra });
     expect(await openMenu(user)).toEqual(items);
@@ -155,6 +156,30 @@ describe("ConnectMenu", () => {
     expect(push).not.toHaveBeenCalled();
   });
 
+  it("opens a chat about the server from Assistant, then goes to Sessions", async () => {
+    const user = renderMenu();
+    await openMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Assistant" }));
+
+    const [tab] = store.snapshot().sessions as ChatTabSnapshot[];
+    expect(tab).toMatchObject({ kind: "chat", title: "About web-01", about: { serverId: A, serverName: "web-01" } });
+    expect(store.snapshot().shownIds).toEqual([tab.id]);
+    expect(push).toHaveBeenCalledWith("/sessions");
+  });
+
+  it("says so when five chat tabs are open already, and stays", async () => {
+    const user = renderMenu();
+    act(() => {
+      for (let i = 0; i < 5; i++) store.openChat({});
+    });
+    await openMenu(user);
+    await user.click(screen.getByRole("menuitem", { name: "Assistant" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(CHAT_TABS_FULL_TEXT);
+    expect(store.snapshot().sessions).toHaveLength(5);
+    expect(push).not.toHaveBeenCalled();
+  });
+
   it("shows no Connect button when nothing can be opened", () => {
     renderMenu({ ...WEB_01, can_connect: false, can_view_logs: false, can_connect_desktop: false });
     expect(screen.queryByRole("button", { name: "Connect" })).not.toBeInTheDocument();
@@ -178,7 +203,7 @@ describe("ConnectMenu", () => {
 
     it("offers what can be opened on the server, then another server", async () => {
       const user = renderPlus(WEB_01);
-      expect(await openPlus(user)).toEqual(["Terminal", "Desktop", "Logs", "Another server…"]);
+      expect(await openPlus(user)).toEqual(["Terminal", "Desktop", "Logs", "Assistant", "Another server…"]);
       expect(screen.getByText("On web-01")).toBeInTheDocument();
       expect(screen.getByRole("menuitem", { name: "Another server…" })).toHaveAttribute("href", "/servers");
     });
@@ -198,6 +223,18 @@ describe("ConnectMenu", () => {
 
       const { sessions, shownIds, activeId } = store.snapshot();
       expect(sessions).toHaveLength(2);
+      expect(shownIds).toEqual([sessions[0].id, sessions[1].id]);
+      expect(activeId).toBe(sessions[1].id);
+    });
+
+    it("opens a chat from Assistant beside the one shown", async () => {
+      const user = renderPlus(WEB_01);
+      act(() => void store.openLogs({ sources: [], settings: DEFAULT_SETTINGS }));
+      await openPlus(user);
+      await user.click(screen.getByRole("menuitem", { name: "Assistant" }));
+
+      const { sessions, shownIds, activeId } = store.snapshot();
+      expect(sessions.map((s) => s.kind)).toEqual(["logs", "chat"]);
       expect(shownIds).toEqual([sessions[0].id, sessions[1].id]);
       expect(activeId).toBe(sessions[1].id);
     });

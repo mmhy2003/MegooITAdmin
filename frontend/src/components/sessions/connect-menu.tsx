@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, Monitor, Plus, ScrollText, SquareTerminal } from "lucide-react";
+import { Bot, ChevronDown, Monitor, Plus, ScrollText, SquareTerminal } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { CHAT_TABS_FULL_TEXT } from "@/lib/assistant/tab";
 import { DEFAULT_SETTINGS, type LogSource } from "@/lib/logs/sources";
 import { LOG_TABS_FULL_TEXT } from "@/lib/logs/tab";
 import { connectOptions, type DesktopOption, type Server } from "@/lib/servers";
@@ -25,9 +26,9 @@ const DESKTOP_NEEDS: Record<Exclude<DesktopOption, "ready">, string> = {
 };
 
 /**
- * What can be opened on a server: a terminal, its desktop and its logs, each through its dialog, then shown on the
- * Sessions page. "connect" with nothing to open: no menu at all. "plus" is the tab strip's +: it opens the new tab
- * beside the shown ones, and always offers another server.
+ * What can be opened on a server: a terminal, its desktop and its logs, each through its dialog, and a chat about it,
+ * then shown on the Sessions page. "connect" with nothing to open: no menu at all. "plus" is the tab strip's +: it
+ * opens the new tab beside the shown ones, and always offers another server.
  */
 export function ConnectMenu({ server, variant, onOpenChange, onDialogChange }: {
   /** None: nothing to open on (the + still offers another server). */
@@ -40,7 +41,8 @@ export function ConnectMenu({ server, variant, onOpenChange, onDialogChange }: {
   const router = useRouter();
   const store = useTerminalStore();
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [full, setFull] = useState(false);
+  // The kind of tab that could not open because five of its kind are open.
+  const [full, setFull] = useState<"logs" | "chat" | null>(null);
   const beside = variant === "plus";
 
   const options = server === null ? null : connectOptions(server);
@@ -49,14 +51,20 @@ export function ConnectMenu({ server, variant, onOpenChange, onDialogChange }: {
 
   function show(to: Dialog | null) {
     setDialog(to);
-    if (to !== null) setFull(false);
+    if (to !== null) setFull(null);
     onDialogChange?.(to !== null);
   }
 
   function addLogs(added: LogSource[]) {
     const result = store.openLogs({ sources: added, settings: DEFAULT_SETTINGS }, { beside });
     if (result.ok) router.push("/sessions");
-    else setFull(true);
+    else setFull("logs");
+  }
+
+  function addChat(about: Server) {
+    const result = store.openChat({ about: { serverId: about.id, serverName: about.name } }, { beside });
+    if (result.ok) router.push("/sessions");
+    else setFull("chat");
   }
 
   const shown = (which: Dialog) => (open: boolean) => show(open ? which : null);
@@ -101,9 +109,15 @@ export function ConnectMenu({ server, variant, onOpenChange, onDialogChange }: {
               Logs
             </DropdownMenuItem>
           )}
+          {server !== null && (
+            <DropdownMenuItem onSelect={() => addChat(server)}>
+              <Bot aria-hidden />
+              Assistant
+            </DropdownMenuItem>
+          )}
           {beside && (
             <>
-              {any && <DropdownMenuSeparator />}
+              {server !== null && <DropdownMenuSeparator />}
               <DropdownMenuItem asChild>
                 <Link href="/servers">Another server…</Link>
               </DropdownMenuItem>
@@ -111,7 +125,11 @@ export function ConnectMenu({ server, variant, onOpenChange, onDialogChange }: {
           )}
         </DropdownMenuContent>
       </DropdownMenu>
-      {full && <p role="alert" className="text-sm text-destructive">{LOG_TABS_FULL_TEXT}</p>}
+      {full !== null && (
+        <p role="alert" className="text-sm text-destructive">
+          {full === "logs" ? LOG_TABS_FULL_TEXT : CHAT_TABS_FULL_TEXT}
+        </p>
+      )}
       {server !== null && options?.terminal && (
         <ConnectDialog server={server} open={dialog === "terminal"} onOpenChange={shown("terminal")} beside={beside} />
       )}
