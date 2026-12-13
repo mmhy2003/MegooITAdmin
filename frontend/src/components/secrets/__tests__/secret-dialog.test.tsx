@@ -284,6 +284,33 @@ describe("SecretDialog, new", () => {
 
     expect(screen.getByLabelText("Value")).toHaveValue("");
   });
+
+  it("starts with a given value and type", () => {
+    renderDialog({ initial: { value: "ghp_abcdefghijklmnop", type: "api_token" } });
+
+    expect(screen.getByRole("combobox", { name: "Type" })).toHaveTextContent("API token");
+    expect(screen.getByLabelText("Value")).toHaveValue("ghp_abcdefghijklmnop");
+  });
+
+  it("tells the caller the created secret before onSaved", async () => {
+    const order: string[] = [];
+    const onCreated = vi.fn(() => order.push("created"));
+    const { user, onSaved } = renderDialog({
+      initial: { value: "ghp_abcdefghijklmnop", type: "api_token" },
+      onCreated,
+    });
+    onSaved.mockImplementation(() => order.push("saved"));
+
+    await enter(user, screen.getByRole("textbox", { name: "Name" }), "github-token");
+    await user.click(screen.getByRole("button", { name: "Create secret" }));
+
+    expect(apiFetch).toHaveBeenCalledWith("/secrets", {
+      method: "POST",
+      body: expect.objectContaining({ name: "github-token", type: "api_token", value: "ghp_abcdefghijklmnop" }),
+    });
+    expect(onCreated).toHaveBeenCalledWith(SECRET);
+    expect(order).toEqual(["created", "saved"]);
+  });
 });
 
 describe("SecretDialog, edit", () => {
