@@ -35,9 +35,18 @@ describe("riskOf", () => {
     });
   });
 
-  it("falls back to muted for a class it does not know", () => {
+  it("colours a platform read muted, by its name", () => {
     expect(riskOf("platform_read")).toEqual({
-      label: "platform_read",
+      label: "Platform read",
+      text: "text-muted-foreground",
+      border: "border-line",
+      bg: "bg-muted",
+    });
+  });
+
+  it("falls back to muted for a class it does not know", () => {
+    expect(riskOf("cosmic")).toEqual({
+      label: "cosmic",
       text: "text-muted-foreground",
       border: "border-line",
       bg: "bg-muted",
