@@ -16,6 +16,7 @@ from app.approvals.allowlist_router import router as command_allowlist_router
 from app.approvals.inbox_socket import router as approvals_inbox_socket_router
 from app.approvals.router import router as approvals_router
 from app.approvals.sweeper import ApprovalSweeper
+from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.checks.router import router as checks_router
 from app.core.config import Settings, get_settings
@@ -160,6 +161,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(watch_router)
     api.include_router(desktop_socket_router)
     api.include_router(desktop_watch_router)
+    api.include_router(audit_router)
     app.include_router(api)
     # A refused unit or container action answers 409 with its protected member; its event is already recorded alone.
     app.add_exception_handler(ActionRefused, refused_response)
