@@ -137,16 +137,19 @@ async def test_create_list_patch_delete_with_their_events(api, clock):
 
     assert created.status_code == 200, created.text
     body = created.json()
-    assert {key: body[key] for key in ("name", "kind", "min_severity", "enabled", "hint", "last_delivery")} == {
+    keys = ("name", "kind", "min_severity", "proposal_notices", "enabled", "hint", "last_delivery")
+    assert {key: body[key] for key in keys} == {
         "name": "Ops Slack",
         "kind": "webhook_slack",
         "min_severity": "warning",
+        "proposal_notices": "off",
         "enabled": True,
         "hint": "hooks.slack.com",
         "last_delivery": None,
     }
     assert set(body) == {
-        "id", "name", "kind", "min_severity", "enabled", "hint", "created_at", "updated_at", "last_delivery"
+        "id", "name", "kind", "min_severity", "proposal_notices", "enabled", "hint", "created_at", "updated_at",
+        "last_delivery",
     }
     assert listed.json() == [body]
     assert renamed.status_code == 200, renamed.text
@@ -172,6 +175,7 @@ async def test_create_list_patch_delete_with_their_events(api, clock):
         "kind": {"before": None, "after": "webhook_slack"},
         "min_severity": {"before": None, "after": "warning"},
         "name": {"before": None, "after": "Ops Slack"},
+        "proposal_notices": {"before": None, "after": "off"},
         "secret": {"before": "[redacted]", "after": "[redacted]"},
     }
     assert first.change == {
@@ -184,6 +188,26 @@ async def test_create_list_patch_delete_with_their_events(api, clock):
     }
     assert gone.target_name == "Slack"
     assert gone.change["name"] == {"before": "Slack", "after": None}
+
+
+async def test_proposal_notices_on_create_and_patch(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        all_of_them = await client.post("/api/notification-channels", json=TELEGRAM | {"proposal_notices": "all"})
+        changed = await client.patch(
+            f"/api/notification-channels/{all_of_them.json()['id']}", json={"proposal_notices": "change"}
+        )
+        bad = await client.post("/api/notification-channels", json=SLACK | {"proposal_notices": "sometimes"})
+
+    assert all_of_them.status_code == 200, all_of_them.text
+    assert all_of_them.json()["proposal_notices"] == "all"
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["proposal_notices"] == "change"
+    assert [c.proposal_notices for c in await saved_channels()] == ["change"]
+    assert bad.status_code == 422
+    [made] = await events("notification_channel.created")
+    [patched] = await events("notification_channel.changed")
+    assert made.change["proposal_notices"] == {"before": None, "after": "all"}
+    assert patched.change == {"proposal_notices": {"before": "all", "after": "change"}}
 
 
 async def test_the_hint_is_the_url_host_or_the_chat(api, clock):

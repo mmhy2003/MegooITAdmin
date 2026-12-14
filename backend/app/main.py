@@ -34,6 +34,7 @@ from app.logs.socket import router as logs_socket_router
 from app.logs.views_router import router as log_views_router
 from app.metrics.router import router as metrics_router
 from app.metrics.socket import router as metrics_socket_router
+from app.notify.router import app_address_router as notification_app_address_router
 from app.notify.router import channels_router as notification_channels_router
 from app.notify.router import email_router as notification_email_router
 from app.notify.sender import Sender
@@ -143,6 +144,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(server_alerts_router)
     api.include_router(notification_email_router)
     api.include_router(notification_channels_router)
+    api.include_router(notification_app_address_router)
     api.include_router(decision_model_router)
     api.include_router(agent_profiles_router)
     api.include_router(group_rule_router)
