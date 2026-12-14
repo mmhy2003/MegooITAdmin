@@ -61,6 +61,10 @@ ANY_SIGNED_IN: dict[str, str] = {
     "GET /api/audit/approvals": "the reading filters itself by the person's scope",
     "GET /api/audit/approvals/{tool_call_id}": "the reading filters itself by the person's scope",
     "GET /api/audit/options": "the options are cut to the person's scope",
+    "GET /api/audit/views": "the list and the save filter and check by the person itself",
+    "POST /api/audit/views": "the list and the save filter and check by the person itself",
+    "PUT /api/audit/views/{view_id}": "the list and the save filter and check by the person itself",
+    "DELETE /api/audit/views/{view_id}": "the list and the save filter and check by the person itself",
 }
 
 

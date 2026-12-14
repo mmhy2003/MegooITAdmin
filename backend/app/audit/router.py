@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy import func, select, tuple_
@@ -15,7 +15,7 @@ from sqlalchemy import func, select, tuple_
 from app.access.deps import CurrentAccess, require_owner_or_auditor
 from app.agents.models import AgentMessage, AgentSession
 from app.approvals.models import Execution
-from app.audit import approval_stories, options, reading, tree
+from app.audit import actions, approval_stories, audited, options, reading, saved_views, tree
 from app.audit.events import ActorType, Result, RiskClass
 from app.audit.schemas import (
     AgentSessionPage,
@@ -25,6 +25,8 @@ from app.audit.schemas import (
     EventOut,
     EventPage,
     OutputOut,
+    SavedViewIn,
+    SavedViewOut,
     Story,
     StoryPage,
     chain_out,
@@ -235,3 +237,30 @@ async def list_agent_sessions(
         )
     await record_search(db, request, user, "agent_sessions", {}, None, len(items))
     return AgentSessionPage(items=items, next_before=next_before)
+
+
+@router.get("/views")
+async def list_views(db: DbSession, user: CurrentUser, access: CurrentAccess) -> list[SavedViewOut]:
+    return await saved_views.list_views(db, access, user)
+
+
+@router.post("/views", dependencies=[audited(actions.AUDIT_VIEW_CREATED)])
+async def create_view(
+    body: SavedViewIn, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
+) -> SavedViewOut:
+    return await saved_views.create_view(db, request, user, access, body)
+
+
+@router.put("/views/{view_id}", dependencies=[audited(actions.AUDIT_VIEW_UPDATED)])
+async def update_view(
+    view_id: UUID, body: SavedViewIn, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
+) -> SavedViewOut:
+    return await saved_views.update_view(db, request, user, access, view_id, body)
+
+
+@router.delete("/views/{view_id}", status_code=204, dependencies=[audited(actions.AUDIT_VIEW_DELETED)])
+async def delete_view(
+    view_id: UUID, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
+) -> Response:
+    await saved_views.delete_view(db, request, user, access, view_id)
+    return Response(status_code=204)

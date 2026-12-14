@@ -1,13 +1,17 @@
 """The answers of the /api/audit routes."""
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
+from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.audit.catalog import category_of
 from app.audit.models import AuditEvent
-from app.audit.tree import Chain, ChainNode
+from app.audit.reading import RELATIVE, Filters
+from app.audit.tree import Chain, ChainNode, Outcome
+
+MAX_VIEW_NAME = 80
 
 
 class ActorOut(BaseModel):
@@ -146,6 +150,56 @@ class ChainOut(BaseModel):
     first_time: datetime | None
     last_time: datetime | None
     truncated: bool
+
+
+class SavedViewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    shared: bool = False
+    view: Literal["timeline", "approvals", "human", "ai"]
+    filters: dict[str, Any]
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        """The name without surrounding blanks; empty or over MAX_VIEW_NAME characters answers 422."""
+        value = value.strip()
+        if not 1 <= len(value) <= MAX_VIEW_NAME:
+            raise ValueError(f"a name of 1 to {MAX_VIEW_NAME} characters")
+        return value
+
+    @field_validator("filters")
+    @classmethod
+    def _filters(cls, value: dict[str, Any]) -> dict[str, Any]:
+        """The filters of the event views plus the Approvals view's outcome, as stored: those set, and a relative
+        range by its name alone, without instants. One the views do not know answers 422."""
+        rest = dict(value)
+        outcome = rest.pop("outcome", None)
+        if outcome is not None and outcome not in get_args(Outcome):
+            raise ValueError("unknown outcome")
+        try:
+            stored = Filters.model_validate(rest).model_dump(by_alias=True, exclude_none=True, mode="json")
+        except ValidationError as exc:
+            raise ValueError(f"bad filters: {exc.errors(include_input=False, include_url=False)}") from None
+        if stored["range"] in RELATIVE:
+            stored.pop("since", None)
+            stored.pop("until", None)
+        return stored | ({"outcome": outcome} if outcome is not None else {})
+
+
+class SavedViewOut(BaseModel):
+    id: UUID
+    name: str
+    shared: bool
+    # The name of the person who saved it.
+    owner_name: str
+    is_mine: bool
+    # Whether the person replaces and deletes it: the one who saved it, or the Owner.
+    can_edit: bool
+    view: str
+    filters: dict[str, Any]
+    updated_at: datetime
 
 
 def event_out(e: AuditEvent) -> EventOut:
