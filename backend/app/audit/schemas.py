@@ -1,12 +1,13 @@
 """The answers of the /api/audit routes."""
 
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.audit.catalog import category_of
 from app.audit.models import AuditEvent
+from app.audit.tree import Chain, ChainNode
 
 
 class ActorOut(BaseModel):
@@ -46,6 +47,33 @@ class OutputOut(BaseModel):
     exit_status: int | None
 
 
+class EventItem(BaseModel):
+    type: Literal["event"] = "event"
+    event: EventOut
+
+
+class NodeItem(BaseModel):
+    type: Literal["node"] = "node"
+    node: "NodeOut"
+
+
+class NodeOut(BaseModel):
+    kind: str
+    id: str
+    title: str
+    status: str | None
+    risk_class: str | None
+    items: list[Annotated[EventItem | NodeItem, Field(discriminator="type")]]
+
+
+class ChainOut(BaseModel):
+    root: NodeOut | None
+    count: int
+    first_time: datetime | None
+    last_time: datetime | None
+    truncated: bool
+
+
 def event_out(e: AuditEvent) -> EventOut:
     """One event as the Audit page reads it: its columns grouped, its category, and its hashes in hex."""
     has_person = e.on_behalf_of_id is not None or e.on_behalf_of_name is not None
@@ -71,4 +99,24 @@ def event_out(e: AuditEvent) -> EventOut:
         risk_class=e.risk_class,
         hash=e.hash.hex(),
         prev_hash=e.prev_hash.hex(),
+    )
+
+
+def node_out(node: ChainNode) -> NodeOut:
+    items: list[EventItem | NodeItem] = [
+        NodeItem(node=node_out(item)) if isinstance(item, ChainNode) else EventItem(event=event_out(item))
+        for item in node.items
+    ]
+    return NodeOut(
+        kind=node.kind, id=node.id, title=node.title, status=node.status, risk_class=node.risk_class, items=items
+    )
+
+
+def chain_out(chain: Chain) -> ChainOut:
+    return ChainOut(
+        root=node_out(chain.root) if chain.root is not None else None,
+        count=chain.count,
+        first_time=chain.first_time,
+        last_time=chain.last_time,
+        truncated=chain.truncated,
     )

@@ -11,9 +11,9 @@ from pydantic import ValidationError
 
 from app.access.deps import CurrentAccess
 from app.approvals.models import Execution
-from app.audit import reading
+from app.audit import reading, tree
 from app.audit.events import ActorType, Result, RiskClass
-from app.audit.schemas import EventOut, EventPage, OutputOut, event_out
+from app.audit.schemas import ChainOut, EventOut, EventPage, OutputOut, chain_out, event_out
 from app.audit.searches import record_search
 from app.auth.deps import CurrentUser
 from app.core.db import DbSession
@@ -107,3 +107,12 @@ async def read_output(seq: int, db: DbSession, access: CurrentAccess) -> OutputO
     if execution is None:
         raise HTTPException(404, "not_found")
     return OutputOut(output=execution.output, truncated=bool(execution.truncated), exit_status=execution.exit_status)
+
+
+@router.get("/chain")
+async def read_chain(request: Request, event: int, db: DbSession, user: CurrentUser, access: CurrentAccess) -> ChainOut:
+    """Everything that came from the event, as the tree of its top ancestor, cut by the reader's scope."""
+    start = await reading.one(db, access, event)
+    chain = tree.build_chain(await reading.chain_events(db, access, start), start)
+    await record_search(db, request, user, "chain", {"event": event}, None, chain.count)
+    return chain_out(chain)

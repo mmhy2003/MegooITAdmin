@@ -19,6 +19,7 @@ from app.audit.catalog import CATEGORIES, OTHER, category_condition
 from app.audit.events import ActorType, Result, RiskClass
 from app.audit.models import AuditEvent
 from app.audit.search import search_condition
+from app.audit.tree import CHAIN_CAP, ids_of
 from app.inventory.models import ServerTag
 
 RELATIVE = {"1h": timedelta(hours=1), "7d": timedelta(days=7)}
@@ -196,3 +197,69 @@ async def one(db: AsyncSession, access: Access, seq: int) -> AuditEvent:
     if event is None:
         raise HTTPException(404, "not_found")
     return event
+
+
+async def chain_events(db: AsyncSession, access: Access, start: AuditEvent) -> list[AuditEvent]:
+    """The events the reader may see of `start`'s chain, in (time, seq) order: its alert's, the sessions a person
+    sent that alert to, each session's, the events of every tool call among them, and a remote session's. Each read
+    takes at most CHAIN_CAP + 1 rows; build_chain cuts the rest and says so."""
+    ids = ids_of(start)
+    if not ids:
+        return []
+    visible = scope(access)
+
+    async def read(condition: ColumnElement[bool], limit: int = CHAIN_CAP + 1) -> list[AuditEvent]:
+        query = select(AuditEvent).where(visible, condition).order_by(AuditEvent.time, AuditEvent.seq).limit(limit)
+        return list((await db.execute(query)).scalars())
+
+    session = ids.get("agent_session_id")
+    if session is None and "tool_call_id" in ids:
+        called = await read(
+            and_(
+                AuditEvent.context.contains({"tool_call_id": ids["tool_call_id"]}),
+                AuditEvent.context.has_key("agent_session_id"),
+            ),
+            limit=1,
+        )
+        session = called[0].context["agent_session_id"] if called else None
+    alert = ids.get("alert_id")
+    if alert is None and session is not None:
+        sent = await read(
+            and_(_target_id("agent_session", session), AuditEvent.context.has_key("alert_id")), limit=1
+        )
+        alert = sent[0].context["alert_id"] if sent else None
+
+    found = {start.seq: start}
+
+    def keep(rows: list[AuditEvent]) -> None:
+        found.update((e.seq, e) for e in rows)
+
+    sessions: list[str] = []
+    if alert is not None:
+        alerted = await read(or_(_target_id("alert", alert), AuditEvent.context.contains({"alert_id": alert})))
+        keep(alerted)
+        # The sessions a person sent the alert to.
+        sessions.extend(
+            e.target_id for e in alerted if e.actor_type == "human" and e.target_type == "agent_session" and e.target_id
+        )
+    if session is not None:
+        sessions.append(session)
+    for one_session in dict.fromkeys(sessions):
+        keep(
+            await read(
+                or_(
+                    AuditEvent.context.contains({"agent_session_id": one_session}),
+                    _target_id("agent_session", one_session),
+                )
+            )
+        )
+    calls = dict.fromkeys(e.context["tool_call_id"] for e in found.values() if e.context.get("tool_call_id"))
+    if calls:
+        keep(await read(or_(*[AuditEvent.context.contains({"tool_call_id": call}) for call in calls])))
+    if "remote_session" in ids:
+        keep(await read(AuditEvent.context.contains({"remote_session": ids["remote_session"]})))
+    return sorted(found.values(), key=lambda e: (e.time, e.seq))[: CHAIN_CAP + 1]
+
+
+def _target_id(kind: str, id: str) -> ColumnElement[bool]:
+    return and_(AuditEvent.target_type == kind, AuditEvent.target_id == id)

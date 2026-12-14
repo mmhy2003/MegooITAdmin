@@ -23,14 +23,17 @@ START = datetime(2026, 12, 1, 2, 0, tzinfo=UTC)
 
 
 class _Night:
-    """Builds the events of one night in order, one minute apart, numbered from 1."""
+    """Builds the events of one night in order, one minute apart, numbered from 1. `fields` keeps what each was
+    built from, so the night can also be recorded for real."""
 
     def __init__(self) -> None:
         self.events: list[AuditEvent] = []
+        self.fields: list[dict[str, Any]] = []
 
     def add(self, action: str, actor: Actor = AGENT, **fields: Any) -> AuditEvent:
         if actor.type.value == "agent":
             fields.setdefault("on_behalf_of", FOR_BOB)
+        self.fields.append({"action": action, "actor": actor, **fields})
         columns = Event(action=action, actor=actor, **fields).columns()
         seq = len(self.events) + 1
         row = AuditEvent(seq=seq, time=START + timedelta(minutes=seq), prev_hash=b"", hash=b"", **columns)
