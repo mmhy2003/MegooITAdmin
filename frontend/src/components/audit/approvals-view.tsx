@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ActorBadge } from "@/components/audit/actor-badge";
 import { EventPanel } from "@/components/audit/event-panel";
 import { FilterBar } from "@/components/audit/filter-bar";
+import { SavedViewsMenu } from "@/components/audit/views-menu";
 import { formatTime } from "@/components/profile/profile-page";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -270,6 +271,7 @@ export function ApprovalsView({ reader }: { reader: Reader }) {
   const address = params.toString();
   const filters = useMemo(() => filtersFrom(new URLSearchParams(address)), [address]);
   const proposal = new URLSearchParams(address).get("proposal") || null;
+  const saved = new URLSearchParams(address).get("saved") || null;
   const open = seqOf(new URLSearchParams(address).get("event"));
   const query = useMemo(() => {
     const q = apiQuery(filters, {});
@@ -317,6 +319,8 @@ export function ApprovalsView({ reader }: { reader: Reader }) {
 
   function go(nextFilters: AuditFilters, nextProposal: string | null, event: number | null) {
     const target = new URLSearchParams({ view: "approvals" });
+    // The saved view stays linked while its filters change, so the menu can show that they differ.
+    if (saved !== null) target.set("saved", saved);
     for (const [name, value] of addressOf(nextFilters)) target.set(name, value);
     if (nextProposal !== null) target.set("proposal", nextProposal);
     if (event !== null) target.set("event", String(event));
@@ -337,6 +341,7 @@ export function ApprovalsView({ reader }: { reader: Reader }) {
         onRefresh={() => setReloads((n) => n + 1)}
       >
         <OutcomeSelect value={filters.outcome} onValue={(outcome) => go({ ...filters, outcome }, proposal, open)} />
+        <SavedViewsMenu view="approvals" filters={filters} />
       </FilterBar>
       {current?.error && <Alert variant="destructive">{messageFor(current.error)}</Alert>}
       {current === null && <p className="text-sm text-muted-foreground">Loading…</p>}

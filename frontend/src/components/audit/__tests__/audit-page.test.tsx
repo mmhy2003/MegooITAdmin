@@ -84,6 +84,7 @@ function mockMe(platform_role: PlatformRole | null) {
     if (path.startsWith("/remote-sessions")) return EMPTY;
     if (path.startsWith("/audit/events")) return events;
     if (path === "/audit/options") return OPTIONS;
+    if (path === "/audit/views") return [];
     if (path.startsWith("/audit/agent-sessions")) return NO_AGENT_SESSIONS;
     if (path.startsWith("/audit/chain")) return CHAIN;
     if (path.startsWith("/audit/approvals")) return NO_STORIES;

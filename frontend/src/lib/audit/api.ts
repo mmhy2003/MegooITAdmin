@@ -103,6 +103,12 @@ export type AuditOptions = {
   tags: string[];
 };
 
+/** The longest name a saved view may have. */
+export const MAX_VIEW_NAME = 80;
+
+/** The views a saved view opens: the Sessions view has no filters to save. */
+export type SavableView = Exclude<AuditView, "sessions">;
+
 export type SavedView = {
   id: string;
   name: string;
@@ -111,7 +117,7 @@ export type SavedView = {
   is_mine: boolean;
   /** Whether the reader replaces and deletes it: the one who saved it, or the Owner. */
   can_edit: boolean;
-  view: string;
+  view: SavableView;
   filters: Record<string, string>;
   updated_at: string;
 };
@@ -119,7 +125,7 @@ export type SavedView = {
 export type SavedViewBody = {
   name: string;
   shared: boolean;
-  view: Exclude<AuditView, "sessions">;
+  view: SavableView;
   filters: Record<string, string>;
 };
 

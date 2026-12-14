@@ -5,15 +5,18 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { EventPanel } from "@/components/audit/event-panel";
 import { type ExtraColumn, EventRows } from "@/components/audit/event-rows";
 import { FilterBar } from "@/components/audit/filter-bar";
+import { SavedViewsMenu } from "@/components/audit/views-menu";
 import { Alert } from "@/components/ui/alert";
 import { useOnScreen } from "@/hooks/use-on-screen";
 import { ApiError } from "@/lib/api";
-import { type AuditEvent, type AuditOptions, listEvents, readOptions } from "@/lib/audit/api";
+import { type AuditEvent, type AuditOptions, type SavableView, listEvents, readOptions } from "@/lib/audit/api";
 import { type AuditFilters, addressOf, apiQuery, filtersFrom } from "@/lib/audit/filters";
 import type { Reader } from "@/lib/audit/links";
 import { messageFor } from "@/lib/auth/messages";
 
 const PAGE = "50";
+/** The views of the Audit page this component shows, each with its saved views. */
+const SAVABLE: readonly SavableView[] = ["timeline", "human", "ai"];
 
 /** The events read for one first page and the pages after it. */
 type Loaded = { key: string; events: AuditEvent[]; next: string | null; error: string | null };
@@ -49,6 +52,9 @@ export function EventTimeline({
   const address = params.toString();
   const filters = useMemo(() => filtersFrom(new URLSearchParams(address)), [address]);
   const open = seqOf(new URLSearchParams(address).get("event"));
+  /** Saved views belong to the Audit page, not to an Audit tab elsewhere. */
+  const savable = basePath === "/audit" ? (SAVABLE.find((v) => v === baseQuery.view) ?? null) : null;
+  const saved = savable !== null ? new URLSearchParams(address).get("saved") || null : null;
   const fixedKey = JSON.stringify(fixed);
   const query = useMemo(() => {
     const q = apiQuery(filters, JSON.parse(fixedKey) as Partial<AuditFilters>);
@@ -97,6 +103,8 @@ export function EventTimeline({
 
   function go(nextFilters: AuditFilters, event: number | null) {
     const target = new URLSearchParams(baseQuery);
+    // The saved view stays linked while its filters change, so the menu can show that they differ.
+    if (saved !== null) target.set("saved", saved);
     for (const [key, value] of addressOf(nextFilters)) target.set(key, value);
     if (event !== null) target.set("event", String(event));
     router.replace(`${basePath}?${target}`, { scroll: false });
@@ -121,7 +129,9 @@ export function EventTimeline({
         fixed={fixed}
         onChange={(changed) => go(changed, open)}
         onRefresh={() => setReloads((n) => n + 1)}
-      />
+      >
+        {savable !== null && <SavedViewsMenu view={savable} filters={filters} />}
+      </FilterBar>
       {current?.error && <Alert variant="destructive">{messageFor(current.error)}</Alert>}
       {current === null && <p className="text-sm text-muted-foreground">Loading…</p>}
       {current !== null && !current.error && current.events.length === 0 && (

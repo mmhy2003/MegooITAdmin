@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installIntersectionObserver } from "@/__tests__/helpers/intersection-observer";
 import { EventTimeline } from "@/components/audit/event-timeline";
 import { ApiError } from "@/lib/api";
-import type { AuditEvent, AuditOptions, EventPage, OutputOut } from "@/lib/audit/api";
+import type { AuditEvent, AuditOptions, EventPage, OutputOut, SavedView } from "@/lib/audit/api";
 import type { Reader } from "@/lib/audit/links";
 
 const api = vi.hoisted(() => ({
@@ -13,6 +13,7 @@ const api = vi.hoisted(() => ({
   readEvent: vi.fn<(seq: number) => Promise<AuditEvent>>(),
   readOutput: vi.fn<(seq: number) => Promise<OutputOut>>(),
   readOptions: vi.fn<() => Promise<AuditOptions>>(),
+  listSavedViews: vi.fn<() => Promise<SavedView[]>>(),
 }));
 
 vi.mock("@/lib/audit/api", async (importOriginal) => ({
@@ -54,6 +55,18 @@ function event(seq: number, extra: Partial<AuditEvent> = {}): AuditEvent {
   };
 }
 
+const SAVED: SavedView = {
+  id: "v1",
+  name: "Risky changes",
+  shared: false,
+  owner_name: "Ada",
+  is_mine: true,
+  can_edit: true,
+  view: "timeline",
+  filters: { range: "7d", risk: "change" },
+  updated_at: "2026-12-01T10:00:00Z",
+};
+
 const READER: Reader = { role: "auditor", userId: "u-aud" };
 let replace: ReturnType<typeof vi.fn>;
 
@@ -76,6 +89,7 @@ beforeEach(() => {
   api.readEvent.mockReset().mockImplementation((seq) => Promise.resolve(event(seq)));
   api.readOutput.mockReset();
   api.readOptions.mockReset().mockResolvedValue(OPTIONS);
+  api.listSavedViews.mockReset().mockResolvedValue([SAVED]);
   query("");
 });
 
@@ -222,5 +236,31 @@ describe("EventTimeline", () => {
     renderTimeline({ extraColumn: { title: "Cost", cell: (e) => `cost of ${e.seq}` } });
     expect(await screen.findByText("cost of 2")).toBeInTheDocument();
     expect(screen.getByRole("columnheader", { name: "Cost" })).toBeInTheDocument();
+  });
+
+  it("offers the saved views on the Audit page", async () => {
+    renderTimeline();
+    expect(await screen.findByRole("button", { name: "Views" })).toBeInTheDocument();
+    expect(api.listSavedViews).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not offer the saved views on an Audit tab elsewhere", async () => {
+    renderTimeline({ basePath: "/servers/s1", baseQuery: { tab: "audit" }, fixed: { server: "s1" } });
+    await screen.findByText("action.number_2");
+    expect(screen.queryByRole("button", { name: "Views" })).not.toBeInTheDocument();
+    expect(api.listSavedViews).not.toHaveBeenCalled();
+  });
+
+  it("keeps the open saved view when a filter changes, and shows that it changed", async () => {
+    const user = userEvent.setup();
+    query("view=timeline&saved=v1&risk=change");
+    const { rerender } = renderTimeline();
+    expect(await screen.findByText("Risky changes")).toBeInTheDocument();
+    expect(screen.queryByText("Changed")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove Risk: Change" }));
+    expect(replace).toHaveBeenCalledWith("/audit?view=timeline&saved=v1", { scroll: false });
+    query("view=timeline&saved=v1");
+    rerender(<EventTimeline basePath="/audit" baseQuery={{ view: "timeline" }} reader={READER} />);
+    expect(await screen.findByText("Changed")).toBeInTheDocument();
   });
 });

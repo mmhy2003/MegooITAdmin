@@ -4,7 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installIntersectionObserver } from "@/__tests__/helpers/intersection-observer";
 import { ApprovalsView } from "@/components/audit/approvals-view";
-import type { AuditEvent, AuditOptions, Story, StoryPage, StorySummary } from "@/lib/audit/api";
+import type { AuditEvent, AuditOptions, SavedView, Story, StoryPage, StorySummary } from "@/lib/audit/api";
 import type { Reader } from "@/lib/audit/links";
 
 const api = vi.hoisted(() => ({
@@ -12,6 +12,7 @@ const api = vi.hoisted(() => ({
   readStory: vi.fn<(id: string) => Promise<Story>>(),
   readEvent: vi.fn<(seq: number) => Promise<AuditEvent>>(),
   readOptions: vi.fn<() => Promise<AuditOptions>>(),
+  listSavedViews: vi.fn<() => Promise<SavedView[]>>(),
 }));
 
 vi.mock("@/lib/audit/api", async (importOriginal) => ({
@@ -97,6 +98,18 @@ const STORY: Story = {
   next: event(9, "agent.message_sent", { actor: AGENT, time: "2026-12-01T09:12:00Z" }),
 };
 
+const SAVED: SavedView = {
+  id: "v1",
+  name: "Ran approvals",
+  shared: false,
+  owner_name: "Ada",
+  is_mine: true,
+  can_edit: true,
+  view: "approvals",
+  filters: { range: "7d", outcome: "ran" },
+  updated_at: "2026-12-01T10:00:00Z",
+};
+
 const READER: Reader = { role: "auditor", userId: "u-aud" };
 let replace: ReturnType<typeof vi.fn>;
 
@@ -115,6 +128,7 @@ beforeEach(() => {
   api.readStory.mockReset().mockResolvedValue(STORY);
   api.readEvent.mockReset().mockImplementation((seq) => Promise.resolve(event(seq, "approval.granted")));
   api.readOptions.mockReset().mockResolvedValue(OPTIONS);
+  api.listSavedViews.mockReset().mockResolvedValue([SAVED]);
   query("view=approvals");
 });
 
@@ -174,6 +188,20 @@ describe("ApprovalsView", () => {
     render(<ApprovalsView reader={READER} />);
     await waitFor(() => expect(api.listStories).toHaveBeenCalledTimes(2));
     expect(api.listStories.mock.calls[1][0].get("outcome")).toBe("rejected");
+  });
+
+  it("keeps the open saved view when the outcome changes, and shows that it changed", async () => {
+    const user = userEvent.setup();
+    query("view=approvals&saved=v1&outcome=ran");
+    const { rerender } = render(<ApprovalsView reader={READER} />);
+    expect(await screen.findByText("Ran approvals")).toBeInTheDocument();
+    expect(screen.queryByText("Changed")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("combobox", { name: "Outcome" }));
+    await user.click(await screen.findByRole("option", { name: "Rejected" }));
+    expect(replace).toHaveBeenCalledWith("/audit?view=approvals&saved=v1&outcome=rejected", { scroll: false });
+    query("view=approvals&saved=v1&outcome=rejected");
+    rerender(<ApprovalsView reader={READER} />);
+    expect(await screen.findByText("Changed")).toBeInTheDocument();
   });
 
   it("opens a row into its proposal through the address", async () => {
