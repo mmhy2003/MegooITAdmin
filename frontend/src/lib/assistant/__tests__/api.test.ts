@@ -6,10 +6,12 @@ import {
   endSession,
   forbiddenRuleOf,
   listProfiles,
+  listProposals,
   listSessions,
   readProposal,
   readSession,
   rejectProposal,
+  reportViewed,
   secretLikeOf,
   sendMessage,
   startSession,
@@ -90,6 +92,29 @@ describe("the agent session calls", () => {
 });
 
 describe("the proposal calls", () => {
+  it("lists proposals with only the filters given", async () => {
+    await listProposals({ waiting: true, server_group_id: "g", before: "t" });
+    expect(sent()).toEqual({
+      url: "/api/proposals?waiting=true&server_group_id=g&before=t",
+      method: "GET",
+      body: undefined,
+    });
+
+    fetchMock.mockClear();
+    await listProposals({ waiting: false, state: "run", limit: 20 });
+    expect(sent().url).toBe("/api/proposals?waiting=false&state=run&limit=20");
+
+    fetchMock.mockClear();
+    await listProposals({});
+    expect(sent().url).toBe("/api/proposals");
+  });
+
+  it("reports a view and resolves on 204", async () => {
+    fetchMock.mockImplementationOnce(() => Promise.resolve(new Response(null, { status: 204 })));
+    await expect(reportViewed("p")).resolves.toBeUndefined();
+    expect(sent()).toEqual({ url: "/api/proposals/p/viewed", method: "POST", body: undefined });
+  });
+
   it("reads a proposal", async () => {
     await readProposal("p1");
     expect(sent()).toEqual({ url: "/api/proposals/p1", method: "GET", body: undefined });

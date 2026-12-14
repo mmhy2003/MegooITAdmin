@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ChannelDialog } from "@/components/settings/channel-dialog";
@@ -13,6 +13,7 @@ const SLACK: Channel = {
   name: "Ops chat",
   kind: "webhook_slack",
   min_severity: "critical",
+  proposal_notices: "all",
   enabled: true,
   hint: "hooks.slack.com",
   created_at: "2026-11-27T09:00:00Z",
@@ -52,7 +53,16 @@ describe("ChannelDialog", () => {
     expect(url).toBeRequired();
     expect(url).toHaveAccessibleDescription(SLACK_HINT);
     expect(screen.queryByLabelText("Bot token")).not.toBeInTheDocument();
+    expect(screen.getByRole("radiogroup", { name: "Alerts" })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "Warning and Critical" })).toBeChecked();
+    const proposals = within(screen.getByRole("radiogroup", { name: "Proposals" }));
+    expect(proposals.getAllByRole("radio").map((radio) => radio.id)).toEqual([
+      "channel-proposals-off",
+      "channel-proposals-all",
+      "channel-proposals-change",
+      "channel-proposals-destructive",
+    ]);
+    expect(proposals.getByRole("radio", { name: "Off" })).toBeChecked();
     expect(screen.getByRole("switch", { name: "Enabled" })).toBeChecked();
   });
 
@@ -63,6 +73,7 @@ describe("ChannelDialog", () => {
     await choose(user, "Kind", "Slack-compatible");
     await user.type(screen.getByRole("textbox", { name: "URL" }), "https://hooks.slack.com/services/T/B/x");
     await user.click(screen.getByRole("radio", { name: "Critical only" }));
+    await user.click(screen.getByRole("radio", { name: "Change and destructive" }));
     await user.click(screen.getByRole("switch", { name: "Enabled" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
 
@@ -72,6 +83,7 @@ describe("ChannelDialog", () => {
         name: "Ops chat",
         kind: "webhook_slack",
         min_severity: "critical",
+        proposal_notices: "change",
         enabled: false,
         url: "https://hooks.slack.com/services/T/B/x",
       },
@@ -95,7 +107,15 @@ describe("ChannelDialog", () => {
 
     expect(apiFetch).toHaveBeenCalledWith("/notification-channels", {
       method: "POST",
-      body: { name: "On call", kind: "telegram", min_severity: "warning", enabled: true, bot_token: TOKEN, chat_id: "-1001234" },
+      body: {
+        name: "On call",
+        kind: "telegram",
+        min_severity: "warning",
+        proposal_notices: "off",
+        enabled: true,
+        bot_token: TOKEN,
+        chat_id: "-1001234",
+      },
     });
     expect(onSaved).toHaveBeenCalled();
   });
@@ -112,7 +132,20 @@ describe("ChannelDialog", () => {
     expect(url).toHaveAttribute("placeholder", "Saved, type to replace");
     expect(url).toHaveAccessibleDescription(`Saved: hooks.slack.com. ${SLACK_HINT}`);
     expect(screen.getByRole("radio", { name: "Critical only" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: "All proposals" })).toBeChecked();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  it("sends a changed Proposals setting alone", async () => {
+    const { user } = renderDialog(SLACK);
+
+    await user.click(screen.getByRole("radio", { name: "Destructive only" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(apiFetch).toHaveBeenCalledWith("/notification-channels/c1", {
+      method: "PATCH",
+      body: { proposal_notices: "destructive" },
+    });
   });
 
   it("sends only the changed fields, and the address only when typed", async () => {

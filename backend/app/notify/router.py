@@ -1,6 +1,7 @@
 """The routes under /api/notifications/email: the Owner reads and changes the email settings, and sends a test to
 their own address. Under /api/notification-channels the Owner lists, creates, changes, deletes and tests the webhook
-and Telegram channels."""
+and Telegram channels. Under /api/notifications/app-address the Owner reads and sets the address proposal notices link
+to."""
 
 from uuid import UUID
 
@@ -11,10 +12,20 @@ from app.audit import audited
 from app.auth.deps import CurrentUser
 from app.core.db import DbSession
 from app.notify import actions, service
-from app.notify.schemas import ChannelIn, ChannelOut, ChannelPatch, EmailIn, EmailOut, TestResultOut
+from app.notify.schemas import (
+    AppAddressIn,
+    AppAddressOut,
+    ChannelIn,
+    ChannelOut,
+    ChannelPatch,
+    EmailIn,
+    EmailOut,
+    TestResultOut,
+)
 
 email_router = APIRouter(prefix="/notifications/email")
 channels_router = APIRouter(prefix="/notification-channels")
+app_address_router = APIRouter(prefix="/notifications/app-address")
 
 
 @email_router.get("", dependencies=[Depends(require_owner)])
@@ -69,3 +80,14 @@ async def delete_channel(channel_id: UUID, request: Request, db: DbSession, user
 )
 async def test_channel(channel_id: UUID, request: Request, db: DbSession, user: CurrentUser) -> TestResultOut:
     return await service.test_channel(db, request, user, channel_id)
+
+
+@app_address_router.get("", dependencies=[Depends(require_owner)])
+async def get_app_address(db: DbSession) -> AppAddressOut:
+    return await service.get_app_address(db)
+
+
+@app_address_router.put("", dependencies=[Depends(require_owner), audited(actions.NOTIFICATION_APP_ADDRESS_CHANGED)])
+async def put_app_address(body: AppAddressIn, request: Request, db: DbSession, user: CurrentUser) -> AppAddressOut:
+    # `user` is the Owner who sets the address.
+    return await service.put_app_address(db, request, user, body)

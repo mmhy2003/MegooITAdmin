@@ -1,6 +1,7 @@
 """At the gateway's start, before it takes a call: the tool calls a stopped gateway left pending are ended. Nobody
 waits for their answer any more, so each becomes failed with interrupted, with a tool_call.failed event by its agent on
-behalf of its person. A proposal approved while the gateway was down never runs."""
+behalf of its person. A proposal approved while the gateway was down never runs. Once it ended some, the approvals inbox
+is told to look."""
 
 import logging
 
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql import func
 
 from app.agents.models import AgentSession, ToolCall
+from app.approvals import inbox_live
 from app.audit import Actor, Event, Person, Result, RiskClass, record
 from app.auth.models import User
 from app.gateway import audit
@@ -54,4 +56,5 @@ async def end_interrupted(sessions: async_sessionmaker[AsyncSession]) -> int:
         ended += 1
     if ended:
         logger.info("ended %d tool calls a stop left pending", ended)
+        await inbox_live.changed()
     return ended

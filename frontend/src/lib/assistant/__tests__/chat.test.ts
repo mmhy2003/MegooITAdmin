@@ -52,16 +52,6 @@ const SUMMARY: ProposalSummary = {
   state: "waiting",
   created_at: "2026-12-13T10:00:01Z",
   approvers: [],
-};
-
-const PROPOSAL: Proposal = {
-  ...SUMMARY,
-  steps: [],
-  reason: "Look at the disk",
-  expected_effect: null,
-  undo: null,
-  agent_session_id: "s1",
-  own_session: true,
   expires_at: "2026-12-13T10:15:01Z",
   reader: {
     may_approve: true,
@@ -72,6 +62,17 @@ const PROPOSAL: Proposal = {
     approvals_given: 0,
     code_needed: false,
   },
+  session_person: "Ada",
+};
+
+const PROPOSAL: Proposal = {
+  ...SUMMARY,
+  steps: [],
+  reason: "Look at the disk",
+  expected_effect: null,
+  undo: null,
+  agent_session_id: "s1",
+  own_session: true,
 };
 
 const TERMINAL: Omit<EvidenceDraft, "id"> = {

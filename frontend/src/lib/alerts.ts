@@ -14,6 +14,8 @@ export type Comparison = "above" | "below";
 export type AlertState = "firing" | "resolved" | "ended";
 export type EndReason = "rule_changed" | "rule_disabled" | "rule_deleted" | "server_not_monitored";
 export type AlertEventKind = "fired" | "resolved" | "ended";
+/** Which waiting proposals email or a channel tells of, by risk class. */
+export type ProposalNotices = "off" | "all" | "change" | "destructive";
 
 /** One alert of GET /api/alerts. The rule fields are the alert's copy of its rule; `rule_id` is null once it is gone. */
 export type Alert = {
@@ -87,6 +89,7 @@ export type EmailSettings = {
   from_address: string | null;
   extra_addresses: string[];
   min_severity: Severity;
+  proposal_notices: ProposalNotices;
   last_delivery: Delivery | null;
 };
 export type ChannelKind = "webhook_json" | "webhook_slack" | "telegram";
@@ -95,12 +98,15 @@ export type Channel = {
   name: string;
   kind: ChannelKind;
   min_severity: Severity;
+  proposal_notices: ProposalNotices;
   enabled: boolean;
   hint: string;
   created_at: string;
   updated_at: string;
   last_delivery: Delivery | null;
 };
+/** GET and PUT /api/notifications/app-address: the address proposal notices link to, kept as scheme://host[:port]. */
+export type AppAddress = { app_url: string | null };
 
 export type MetricSpec = { label: string; unit: "%" | "per core" | null; max: number | null; perInstance: boolean };
 
@@ -122,6 +128,13 @@ export const SEVERITY_LABEL: Record<Severity, string> = { warning: "Warning", cr
 export const SEVERITY_FILTER_LABEL: Record<Severity, string> = {
   warning: "Warning and Critical",
   critical: "Critical only",
+};
+
+export const PROPOSAL_NOTICES_LABEL: Record<ProposalNotices, string> = {
+  off: "Off",
+  all: "All proposals",
+  change: "Change and destructive",
+  destructive: "Destructive only",
 };
 
 export const END_REASON_TEXT: Record<EndReason, string> = {

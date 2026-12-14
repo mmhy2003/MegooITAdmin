@@ -281,18 +281,26 @@ async def clean_vault(clean_auth):
 async def clean_alerts(clean_auth):
     from sqlalchemy import text
 
-    # The owner deletes the deliveries, channels, events, alerts and rules (the starter rules too), and puts the
-    # email settings back to their defaults.
+    # The owner deletes the proposals' dispatch marks, the deliveries, channels, events, alerts and rules (the starter
+    # rules too), and puts the email settings and the App address back to their defaults.
     async with owner_session() as session:
-        for table in ("notification_deliveries", "notification_channels", "alert_events", "alerts", "alert_rules"):
+        for table in (
+            "proposal_dispatches",
+            "notification_deliveries",
+            "notification_channels",
+            "alert_events",
+            "alerts",
+            "alert_rules",
+        ):
             await session.execute(text(f"DELETE FROM {table}"))
         await session.execute(
             text(
                 "UPDATE notification_email SET enabled = false, host = NULL, port = 587, security = 'starttls',"
                 " username = NULL, password = NULL, from_name = 'MegooITAdmin', from_address = NULL,"
-                " extra_addresses = '{}', min_severity = 'warning'"
+                " extra_addresses = '{}', min_severity = 'warning', proposal_notices = 'off'"
             )
         )
+        await session.execute(text("UPDATE notification_settings SET app_url = NULL"))
         await session.commit()
 
 

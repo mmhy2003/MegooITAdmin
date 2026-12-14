@@ -1,9 +1,14 @@
 import type { Metadata } from "next";
-import { PlaceholderPage } from "@/components/placeholder-page";
+import { Suspense } from "react";
+import { ApprovalsPage } from "@/components/approvals/approvals-page";
 import { navItem } from "@/lib/navigation";
 
 export const metadata: Metadata = { title: navItem("/approvals").title };
 
-export default function ApprovalsPage() {
-  return <PlaceholderPage href="/approvals" />;
+export default function ApprovalsRoute() {
+  return (
+    <Suspense>
+      <ApprovalsPage />
+    </Suspense>
+  );
 }

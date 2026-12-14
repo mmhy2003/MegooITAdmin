@@ -1,16 +1,24 @@
 "use client";
 
 import { Mail, Pencil, Plus, Send, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { CHANNEL_KIND_LABEL, ChannelDialog } from "@/components/settings/channel-dialog";
 import { DeleteChannelDialog } from "@/components/settings/delete-channel-dialog";
 import { EmailDialog } from "@/components/settings/email-dialog";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { type Channel, type Delivery, type EmailSettings, SEVERITY_FILTER_LABEL } from "@/lib/alerts";
+import {
+  type AppAddress,
+  type Channel,
+  type Delivery,
+  type EmailSettings,
+  PROPOSAL_NOTICES_LABEL,
+  SEVERITY_FILTER_LABEL,
+} from "@/lib/alerts";
 import { ApiError, apiFetch } from "@/lib/api";
 import { deliveryErrorText, messageFor } from "@/lib/auth/messages";
 import { agoText } from "@/lib/checks";
@@ -38,12 +46,14 @@ function testText(result: TestResult, delivered: string): { ok: boolean; text: s
   return result.ok ? { ok: true, text: delivered } : { ok: false, text: deliveryErrorText(result.error) };
 }
 
-/** The Notifications tab of Settings: the email alerts send, and the webhooks and Telegram chats. */
+/** The Notifications tab of Settings: the App address, the email alerts and proposal notices send, and the webhooks
+ * and Telegram chats. */
 export function NotificationsPage() {
   const [email, setEmail] = useState<EmailSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Kept apart, so one load that succeeds does not hide the other's failure.
   const [channelError, setChannelError] = useState<string | null>(null);
+  const [addressError, setAddressError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -83,11 +93,12 @@ export function NotificationsPage() {
   }
 
   const setUp = email !== null && email.host !== null;
-  const shownError = error ?? channelError;
+  const shownError = error ?? channelError ?? addressError;
 
   return (
     <div className="space-y-6">
       {shownError && <Alert variant="destructive">{messageFor(shownError)}</Alert>}
+      <AppAddressCard onError={setAddressError} />
       <Card>
         <CardHeader>
           <CardTitle>
@@ -125,8 +136,10 @@ export function NotificationsPage() {
                 <dd>{`${email.from_name} <${email.from_address ?? ""}>`}</dd>
                 <dt className="text-muted-foreground">To</dt>
                 <dd>{recipientsText(email.extra_addresses.length)}</dd>
-                <dt className="text-muted-foreground">Sends</dt>
+                <dt className="text-muted-foreground">Alerts</dt>
                 <dd>{SEVERITY_FILTER_LABEL[email.min_severity]}</dd>
+                <dt className="text-muted-foreground">Proposals</dt>
+                <dd>{PROPOSAL_NOTICES_LABEL[email.proposal_notices]}</dd>
                 <dt className="text-muted-foreground">Last message</dt>
                 <dd>
                   <DeliveryText delivery={email.last_delivery} />
@@ -148,6 +161,72 @@ export function NotificationsPage() {
       <ChannelsCard onError={setChannelError} />
       <EmailDialog email={email} open={editing} onOpenChange={setEditing} onSaved={saved} />
     </div>
+  );
+}
+
+/** The address people open the app at, which proposal notices link to. A failed load goes to the page's alert; a
+ * refused save is shown in the card. */
+function AppAddressCard({ onError }: { onError: (detail: string | null) => void }) {
+  const [value, setValue] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiFetch<AppAddress>("/notifications/app-address").then(
+      (address) => {
+        setValue(address.app_url ?? "");
+        onError(null);
+      },
+      (e: unknown) => onError(e instanceof ApiError ? e.detail : "error"),
+    );
+  }, [onError]);
+
+  async function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const body: AppAddress = { app_url: value.trim() || null };
+      const address = await apiFetch<AppAddress>("/notifications/app-address", { method: "PUT", body });
+      setValue(address.app_url ?? "");
+    } catch (e) {
+      setError(messageFor(e instanceof ApiError ? e.detail : "error"));
+    }
+    setBusy(false);
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>
+          <h2>App address</h2>
+        </CardTitle>
+      </CardHeader>
+      <CardContent>
+        <form onSubmit={save} className="space-y-2">
+          {error && <Alert variant="destructive">{error}</Alert>}
+          <Label htmlFor="app-address">App address</Label>
+          <div className="flex flex-wrap gap-3">
+            <Input
+              id="app-address"
+              autoComplete="off"
+              maxLength={255}
+              placeholder="https://admin.example.com"
+              aria-describedby="app-address-hint"
+              className="min-w-0 flex-1 basis-64"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+            />
+            <Button type="submit" disabled={busy}>
+              Save
+            </Button>
+          </div>
+          <p id="app-address-hint" className="text-sm text-muted-foreground">
+            Proposal notices link to the inbox at this address. Without it they go out without a link.
+          </p>
+        </form>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -252,7 +331,12 @@ function ChannelsCard({ onError }: { onError: (detail: string | null) => void })
                     <div className="text-muted-foreground">
                       {`${CHANNEL_KIND_LABEL[channel.kind]} · ${channel.hint}`}
                     </div>
-                    <div>{SEVERITY_FILTER_LABEL[channel.min_severity]}</div>
+                    <dl className="grid grid-cols-[auto_1fr] gap-x-3">
+                      <dt className="text-muted-foreground">Alerts</dt>
+                      <dd>{SEVERITY_FILTER_LABEL[channel.min_severity]}</dd>
+                      <dt className="text-muted-foreground">Proposals</dt>
+                      <dd>{PROPOSAL_NOTICES_LABEL[channel.proposal_notices]}</dd>
+                    </dl>
                     <div>
                       <DeliveryText delivery={channel.last_delivery} />
                     </div>

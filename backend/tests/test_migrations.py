@@ -1210,5 +1210,102 @@ def test_0031_goes_down_and_up_again_and_takes_its_openings_with_it():
     _execute("DELETE FROM vault_openings WHERE kind = 'redaction'")
 
 
+PROBE_0032 = "probe-0032@example.com"
+
+
+def _inbox_tables() -> list:
+    return _fetch(
+        "SELECT to_regclass('proposal_views') IS NOT NULL, to_regclass('proposal_dispatches') IS NOT NULL,"
+        " to_regclass('notification_settings') IS NOT NULL"
+    )
+
+
+def _probe_deliveries() -> list:
+    return _fetch(
+        "SELECT d.event_id IS NOT NULL FROM notification_deliveries d"
+        " JOIN notification_channels c ON c.id = d.channel_id WHERE c.name = 'Migration probe channel 0032'"
+        " ORDER BY 1"
+    )
+
+
+def _insert_delivery(event: str, proposal: str) -> None:
+    _execute(
+        "INSERT INTO notification_deliveries (id, event_id, proposal_id, channel_id, state, next_attempt_at)"
+        f" SELECT gen_random_uuid(), {event}, {proposal}, c.id, 'pending', now()"
+        " FROM notification_channels c, alert_events e, tool_calls t, agent_sessions s, users u"
+        f" WHERE c.name = 'Migration probe channel 0032' AND e.alert_id IN (SELECT a.id FROM alerts a"
+        " JOIN servers v ON v.id = a.server_id WHERE v.name = 'probe-0032')"
+        f" AND t.session_id = s.id AND s.user_id = u.id AND u.email = '{PROBE_0032}'"
+    )
+
+
+def test_0032_goes_down_and_up_with_alert_and_proposal_deliveries():
+    _execute("INSERT INTO server_groups (id, name) VALUES (gen_random_uuid(), 'Migration probe group 0032')")
+    try:
+        _execute(
+            "INSERT INTO servers (id, server_group_id, name, address, port, os)"
+            " SELECT gen_random_uuid(), id, 'probe-0032', '10.0.0.32', 22, 'linux' FROM server_groups"
+            " WHERE name = 'Migration probe group 0032'"
+        )
+        _execute(
+            "INSERT INTO alerts (id, server_id, rule_name, metric, duration_seconds, severity, instance, state,"
+            " fired_at) SELECT gen_random_uuid(), id, 'Probe 0032', 'unreachable', 300, 'critical', '', 'firing',"
+            " now() FROM servers WHERE name = 'probe-0032'"
+        )
+        _execute(
+            "INSERT INTO alert_events (id, alert_id, kind, at) SELECT gen_random_uuid(), a.id, 'fired', now()"
+            " FROM alerts a JOIN servers s ON s.id = a.server_id WHERE s.name = 'probe-0032'"
+        )
+        _execute(
+            "INSERT INTO users (id, email, name, password_changed_at)"
+            f" VALUES (gen_random_uuid(), '{PROBE_0032}', 'Probe 0032', now())"
+        )
+        _execute(
+            "INSERT INTO agent_sessions (id, user_id, profile_name, backend, model)"
+            f" SELECT gen_random_uuid(), id, 'Probe', 'litellm', 'probe-model' FROM users WHERE email = '{PROBE_0032}'"
+        )
+        _execute(
+            "INSERT INTO tool_calls (id, session_id, tool, arguments, risk_class, state)"
+            " SELECT gen_random_uuid(), s.id, 'run_command', '{}', 'change', 'pending' FROM agent_sessions s"
+            f" JOIN users u ON u.id = s.user_id WHERE u.email = '{PROBE_0032}'"
+        )
+        _execute(
+            "INSERT INTO notification_channels (id, name, kind, secret, hint)"
+            " VALUES (gen_random_uuid(), 'Migration probe channel 0032', 'webhook_json', '\\x00', 'probe')"
+        )
+        _insert_delivery("e.id", "NULL")
+        _insert_delivery("NULL", "t.id")
+        # One subject each: both, or neither, is refused.
+        for event, proposal in (("e.id", "t.id"), ("NULL", "NULL")):
+            with pytest.raises(IntegrityError, match="notification_deliveries_one_subject_check"):
+                _insert_delivery(event, proposal)
+        assert _probe_deliveries() == [(False,), (True,)]
+
+        command.downgrade(_config(), "0031")
+        try:
+            assert _inbox_tables() == [(False, False, False)]
+            # The proposal's delivery goes; the alert's stays.
+            assert _probe_deliveries() == [(True,)]
+        finally:
+            upgrade_to_head()
+        assert _inbox_tables() == [(True, True, True)]
+        assert _fetch(
+            "SELECT proposal_notices FROM notification_channels WHERE name = 'Migration probe channel 0032'"
+        ) == [("off",)]
+        assert _fetch("SELECT proposal_notices FROM notification_email") == [("off",)]
+        assert _fetch("SELECT id, app_url FROM notification_settings") == [(1, None)]
+    finally:
+        # The channel's deliveries and the server's alerts cascade.
+        _execute("DELETE FROM notification_channels WHERE name = 'Migration probe channel 0032'")
+        _execute(
+            "DELETE FROM tool_calls WHERE session_id IN (SELECT s.id FROM agent_sessions s"
+            f" JOIN users u ON u.id = s.user_id WHERE u.email = '{PROBE_0032}')"
+        )
+        _execute(f"DELETE FROM agent_sessions WHERE user_id IN (SELECT id FROM users WHERE email = '{PROBE_0032}')")
+        _execute(f"DELETE FROM users WHERE email = '{PROBE_0032}'")
+        _execute("DELETE FROM servers WHERE name = 'probe-0032'")
+        _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0032'")
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

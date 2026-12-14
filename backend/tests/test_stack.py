@@ -360,6 +360,7 @@ def test_the_gateway_runs_the_backends_image_as_its_own_role():
     # Names and booleans only, so a failure never prints a password or the key.
     for variables in (gateway["environment"], _environ_of("gateway")):
         assert variables.get("DATABASE_URL", "").startswith("postgresql+asyncpg://megooitadmin_gateway:") is True
+        assert variables.get("VALKEY_URL") == "valkey://valkey:6379/0"
         assert not set(variables) & {"AUTH_SECRET_KEY", "DATABASE_OWNER_URL", "DATABASE_GATEWAY_URL"}
         assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN_")}
     # Its own vault door token, compared, never printed.

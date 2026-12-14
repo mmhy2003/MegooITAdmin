@@ -1,7 +1,7 @@
-"""The email settings and the webhook and Telegram channels the Owner reads, changes and tests, between the routes
-and the tables. The password, URLs and tokens are vault-held and never leave: only the executor's vault door opens them,
-for a test or an edit that keeps a part; answers say only whether a password is saved and a channel's hint, and events
-show a secret as [redacted]."""
+"""The email settings and the webhook and Telegram channels the Owner reads, changes and tests, and the App address
+the Owner sets, between the routes and the tables. The password, URLs and tokens are vault-held and never leave: only
+the executor's vault door opens them, for a test or an edit that keeps a part; answers say only whether a password is
+saved and a channel's hint, and events show a secret as [redacted]."""
 
 import json
 import re
@@ -22,8 +22,10 @@ from app.core.config import get_settings
 from app.core.db import flush_unique
 from app.notify import actions, transports
 from app.notify.messages import TEST_TEXT
-from app.notify.models import NotificationChannel, NotificationDelivery, NotificationEmail
+from app.notify.models import NotificationChannel, NotificationDelivery, NotificationEmail, NotificationSettings
 from app.notify.schemas import (
+    AppAddressIn,
+    AppAddressOut,
     ChannelIn,
     ChannelOut,
     ChannelPatch,
@@ -31,6 +33,7 @@ from app.notify.schemas import (
     EmailIn,
     EmailOut,
     TestResultOut,
+    app_address,
 )
 from app.vault import keys
 from app.vault.crypto import VaultError
@@ -47,6 +50,7 @@ EMAIL_FIELDS = (
     "from_address",
     "extra_addresses",
     "min_severity",
+    "proposal_notices",
 )
 EMAIL_TARGET = Target(type="notification_email", id="1", name="Email")
 TEST_SUBJECT = "MegooITAdmin test"
@@ -167,7 +171,7 @@ MAX_CHANNELS = 20
 MAX_URL = 2048
 TOKEN_PATTERN = re.compile(r"^\d{5,}:[A-Za-z0-9_-]{30,}$")
 CHAT_PATTERN = re.compile(r"^(-?\d{1,20}|@[A-Za-z0-9_]{5,32})$")
-CHANNEL_FIELDS = ("name", "kind", "min_severity", "enabled")
+CHANNEL_FIELDS = ("name", "kind", "min_severity", "proposal_notices", "enabled")
 # The parts of each kind's secret.
 SECRET_KEYS = {"webhook_json": ("url",), "webhook_slack": ("url",), "telegram": ("bot_token", "chat_id")}
 
@@ -397,3 +401,44 @@ async def test_channel(db: AsyncSession, request: Request, owner: User, channel_
         ),
     )
     return out
+
+
+APP_ADDRESS_TARGET = Target(type="notification_settings", id="1", name="App address")
+
+
+async def _notification_settings(db: AsyncSession, *, for_update: bool = False) -> NotificationSettings:
+    query = select(NotificationSettings).where(NotificationSettings.id == 1)
+    return (await db.scalars(query.with_for_update() if for_update else query)).one()
+
+
+async def get_app_address(db: AsyncSession) -> AppAddressOut:
+    return AppAddressOut(app_url=(await _notification_settings(db)).app_url)
+
+
+async def put_app_address(db: AsyncSession, request: Request, owner: User, body: AppAddressIn) -> AppAddressOut:
+    """Saves the App address, kept as scheme://host[:port]. A bad one is 422 bad_app_address and the one already
+    saved 409 no_change."""
+    try:
+        app_url = app_address(body.app_url)
+    except ValueError:
+        raise HTTPException(422, "bad_app_address") from None
+    settings = await _notification_settings(db, for_update=True)
+    change = changes({"app_url": settings.app_url}, {"app_url": app_url})
+    if change is None:
+        raise HTTPException(409, "no_change")
+    settings.app_url = app_url
+    settings.updated_at = func.now()
+    await db.flush()
+    # record() last: it holds the audit chain lock until the commit.
+    await record(
+        db,
+        auth_event(
+            request,
+            actions.NOTIFICATION_APP_ADDRESS_CHANGED,
+            actor_of(owner),
+            mfa=True,
+            target=APP_ADDRESS_TARGET,
+            change=change,
+        ),
+    )
+    return AppAddressOut(app_url=app_url)

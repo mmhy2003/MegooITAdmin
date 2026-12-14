@@ -1,3 +1,4 @@
+import { ApprovalsProvider } from "@/components/approvals/approvals-provider";
 import { AppSidebar } from "@/components/shell/app-sidebar";
 import type { AccountUser } from "@/components/shell/account-menu";
 import { SiteHeader } from "@/components/shell/site-header";
@@ -22,15 +23,17 @@ export function AppShell({
         Skip to content
       </a>
       <TerminalProvider>
-        <SidebarProvider defaultOpen={defaultOpen}>
-          <AppSidebar />
-          <SidebarInset>
-            <SiteHeader user={user} />
-            <main id="main" tabIndex={-1} className="flex-1 p-6 outline-none">
-              {children}
-            </main>
-          </SidebarInset>
-        </SidebarProvider>
+        <ApprovalsProvider>
+          <SidebarProvider defaultOpen={defaultOpen}>
+            <AppSidebar />
+            <SidebarInset>
+              <SiteHeader user={user} />
+              <main id="main" tabIndex={-1} className="flex-1 p-6 outline-none">
+                {children}
+              </main>
+            </SidebarInset>
+          </SidebarProvider>
+        </ApprovalsProvider>
       </TerminalProvider>
     </>
   );

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from app.access.deps import CurrentAccess, require_group_visible, require_owner
-from app.approvals import actions, service, views
+from app.approvals import actions, inbox_live, service, views
 from app.approvals.policy import apply, policy_of
 from app.approvals.schemas import (
     ApprovalPolicy,
@@ -33,6 +33,13 @@ from app.inventory.models import ServerGroup
 router = APIRouter(tags=["approvals"])
 
 
+async def announce(db: DbSession) -> None:
+    """Commits the decision, then tells the inbox sockets to look: a hint before the commit could make them read the
+    old rows. audited() reads session.info, which survives the commit."""
+    await db.commit()
+    await inbox_live.changed()
+
+
 @router.get("/proposals")
 async def list_proposals(
     db: DbSession,
@@ -42,9 +49,13 @@ async def list_proposals(
     agent_session_id: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=views.PAGE_MAX)] = views.PAGE,
     before: datetime | None = None,
+    waiting: bool | None = None,
 ) -> ProposalPage:
-    """The proposals the person may read, newest first. Not audited: it only reads."""
-    return await views.list_proposals(db, access, state, server_group_id, agent_session_id, limit, before)
+    """The proposals the person may read, newest first; `waiting` keeps only the waiting ones, or only the others.
+    Not audited: it only reads."""
+    return await views.list_proposals(
+        db, access, state, server_group_id, agent_session_id, limit, before, waiting=waiting
+    )
 
 
 @router.get("/proposals/{proposal_id}")
@@ -71,6 +82,7 @@ async def approve_proposal(
     refusal = await service.approve(db, request, user, access, proposal_id, body.code)
     if refusal is not None:
         return refused(refusal)
+    await announce(db)
     proposal = await views.read_proposal(db, access, proposal_id)
     assert proposal is not None  # the service found it readable
     return proposal
@@ -99,6 +111,7 @@ async def edit_command(
     if refusal is not None:
         # Returned, not raised, so the transaction commits with the event of the refusal.
         return JSONResponse({"detail": refusal}, status_code=422)
+    await announce(db)
     proposal = await views.read_proposal(db, access, proposal_id)
     assert proposal is not None  # the service found it readable
     return proposal
@@ -115,9 +128,20 @@ async def reject_proposal(
     """The Owner, an Admin of the proposal's group or the person whose agent session made it rejects all of it, with
     a reason the agent is told. 409 withdrawn, or already_decided when no row waits for a decision."""
     await service.reject(db, request, user, access, proposal_id, body.reason)
+    await announce(db)
     proposal = await views.read_proposal(db, access, proposal_id)
     assert proposal is not None  # the service found it readable
     return proposal
+
+
+@router.post("/proposals/{proposal_id}/viewed", status_code=204)
+async def proposal_viewed(
+    proposal_id: UUID, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
+) -> None:
+    """The person's approval card of a waiting proposal is on screen. The first time records approval.viewed; a
+    repeat, a proposal that no longer waits or has lapsed records nothing. 404 when the person may not read it. No
+    audited(): the service records the event itself, and most posts rightly record none."""
+    await service.viewed(db, request, user, access, proposal_id)
 
 
 @router.get("/server-groups/{group_id}/approval-policy", dependencies=[Depends(require_group_visible())])

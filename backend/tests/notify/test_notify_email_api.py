@@ -77,12 +77,14 @@ async def test_get_shows_password_set_but_never_the_password(api, clock):
         "from_address": None,
         "extra_addresses": [],
         "min_severity": "warning",
+        "proposal_notices": "off",
         "last_delivery": None,
     }
     assert put.status_code == 200, put.text
     assert after.json() == put.json()
     assert after.json() == {key: value for key, value in EMAIL.items() if key != "password"} | {
         "password_set": True,
+        "proposal_notices": "off",
         "last_delivery": None,
     }
     assert "hunter2-smtp" not in put.text + after.text
@@ -124,6 +126,21 @@ async def test_put_is_audited_with_the_password_redacted(api, clock):
     assert third.change is None
     for event in (first, second, third):
         assert "hunter2-smtp" not in str(event.change) and "new-one" not in str(event.change)
+
+
+async def test_proposal_notices_are_off_until_saved_and_audited(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        before = await client.get("/api/notifications/email")
+        put = await client.put("/api/notifications/email", json=EMAIL | {"proposal_notices": "destructive"})
+        bad = await client.put("/api/notifications/email", json=EMAIL | {"proposal_notices": "sometimes"})
+
+    assert before.json()["proposal_notices"] == "off"
+    assert put.status_code == 200, put.text
+    assert put.json()["proposal_notices"] == "destructive"
+    assert (await saved()).proposal_notices == "destructive"
+    assert bad.status_code == 422
+    [changed] = await events("notification_email.changed")
+    assert changed.change["proposal_notices"] == {"before": "off", "after": "destructive"}
 
 
 async def test_enabling_needs_a_host_and_a_from_address(api, clock):

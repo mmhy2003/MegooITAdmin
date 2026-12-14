@@ -84,7 +84,13 @@ export type ProposalSummary = {
   state: ProposalState;
   created_at: string;
   approvers: string[];
+  reader: Reader;
+  /** The earliest expiry of its live approval rows. */
+  expires_at: string | null;
+  /** The person whose agent session made it; null when the account was removed. */
+  session_person: string | null;
 };
+export type ProposalPage = { items: ProposalSummary[]; next_before: string | null };
 /** What the reader may do with a proposal now, and if they may not approve it, why. */
 export type Reader = {
   may_approve: boolean;
@@ -145,8 +151,6 @@ export type Proposal = ProposalSummary & {
   undo: string | null;
   agent_session_id: string;
   own_session: boolean;
-  expires_at: string | null;
-  reader: Reader;
 };
 /** A message: `allow_secret_like` says its secret-like text holds no secret. */
 export type SendBody = { message: string; evidence: EvidenceIn[]; allow_secret_like: boolean };
@@ -184,6 +188,25 @@ export function endSession(id: string): Promise<AgentSession> {
   return apiFetch<AgentSession>(`/agent-sessions/${id}/end`, { method: "POST" });
 }
 
+export type ProposalFilters = {
+  waiting?: boolean;
+  state?: ProposalState;
+  server_group_id?: string;
+  before?: string;
+  limit?: number;
+};
+
+/** One page of the proposals the person may read, newest first; the filters not given stay out of the query. */
+export function listProposals(filters: ProposalFilters): Promise<ProposalPage> {
+  const params = new URLSearchParams();
+  for (const key of ["waiting", "state", "server_group_id", "before", "limit"] as const) {
+    const value = filters[key];
+    if (value !== undefined) params.set(key, String(value));
+  }
+  const query = params.toString();
+  return apiFetch<ProposalPage>(query === "" ? "/proposals" : `/proposals?${query}`);
+}
+
 export function readProposal(id: string): Promise<Proposal> {
   return apiFetch<Proposal>(`/proposals/${id}`);
 }
@@ -201,6 +224,11 @@ export function editCommand(id: string, step: number, command: string): Promise<
 /** Rejects all of a proposal; the agent is told the reason. */
 export function rejectProposal(id: string, reason: string): Promise<Proposal> {
   return apiFetch<Proposal>(`/proposals/${id}/reject`, { body: { reason } });
+}
+
+/** Tells the backend a waiting proposal's card is on the person's screen; it records the first time only. */
+export function reportViewed(id: string): Promise<void> {
+  return apiFetch<void>(`/proposals/${id}/viewed`, { method: "POST" });
 }
 
 /** The object `detail` of a 422 refusal with the given reason, or null. */

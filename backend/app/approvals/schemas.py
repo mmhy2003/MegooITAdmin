@@ -72,11 +72,27 @@ class RejectIn(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
 
 
+BlockedBy = Literal["not_an_approver", "own_session_not_allowed", "second_approver_needed", "server_removed"]
+
+
+class ReaderOut(BaseModel):
+    """What the reader may do with the proposal now, and if they may not approve it, why."""
+
+    may_approve: bool
+    may_edit: bool
+    may_reject: bool
+    blocked_by: BlockedBy | None
+    approvals_needed: int
+    approvals_given: int
+    code_needed: bool
+
+
 ProposalState = Literal["waiting", "approved", "run", "rejected", "expired", "withdrawn"]
 
 
 class ProposalSummary(BaseModel):
-    """One proposal in the list: what the agent asked for, where, and how far it got."""
+    """One proposal in the list: what the agent asked for, where, for whom, how far it got, and what the reader may do
+    with it now."""
 
     id: UUID
     tool: str
@@ -89,6 +105,9 @@ class ProposalSummary(BaseModel):
     state: ProposalState
     created_at: datetime
     approvers: list[str]
+    reader: ReaderOut
+    expires_at: datetime | None  # the earliest of its live rows'
+    session_person: str | None  # the name of the person whose agent session made it
 
 
 class ProposalPage(BaseModel):
@@ -171,21 +190,6 @@ class StepOut(BaseModel):
     servers: list[ServerApprovalOut]
 
 
-BlockedBy = Literal["not_an_approver", "own_session_not_allowed", "second_approver_needed", "server_removed"]
-
-
-class ReaderOut(BaseModel):
-    """What the reader may do with the proposal now, and if they may not approve it, why."""
-
-    may_approve: bool
-    may_edit: bool
-    may_reject: bool
-    blocked_by: BlockedBy | None
-    approvals_needed: int
-    approvals_given: int
-    code_needed: bool
-
-
 class ProposalOut(ProposalSummary):
     """One proposal with its steps, the agent's reason, expected effect and undo, and whether the reader's own agent
     session made it."""
@@ -196,5 +200,3 @@ class ProposalOut(ProposalSummary):
     undo: str | None
     agent_session_id: UUID
     own_session: bool
-    expires_at: datetime | None  # the earliest of its live rows'
-    reader: ReaderOut

@@ -2,7 +2,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NotificationsPage } from "@/components/settings/notifications-page";
-import type { Channel, EmailSettings } from "@/lib/alerts";
+import type { AppAddress, Channel, EmailSettings } from "@/lib/alerts";
 import { ApiError, apiFetch } from "@/lib/api";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
@@ -19,6 +19,7 @@ const NOT_SET_UP: EmailSettings = {
   from_address: null,
   extra_addresses: [],
   min_severity: "warning",
+  proposal_notices: "off",
   last_delivery: null,
 };
 const SET_UP: EmailSettings = {
@@ -32,6 +33,7 @@ const SET_UP: EmailSettings = {
   from_address: "alerts@example.com",
   extra_addresses: ["oncall@example.com", "noc@example.com"],
   min_severity: "critical",
+  proposal_notices: "change",
   last_delivery: { state: "failed", at: "2026-11-27T10:00:00Z", error: "auth_failed" },
 };
 
@@ -40,6 +42,7 @@ const SLACK: Channel = {
   name: "Ops chat",
   kind: "webhook_slack",
   min_severity: "critical",
+  proposal_notices: "all",
   enabled: true,
   hint: "hooks.slack.com",
   created_at: "2026-11-27T09:00:00Z",
@@ -52,6 +55,7 @@ const JSON_HOOK: Channel = {
   name: "Ticketing",
   kind: "webhook_json",
   min_severity: "warning",
+  proposal_notices: "off",
   enabled: false,
   hint: "tickets.example.com",
   last_delivery: { state: "pending", at: "2026-11-27T10:00:00Z", error: "timeout" },
@@ -61,15 +65,20 @@ const TELEGRAM: Channel = {
   id: "c3",
   name: "On call",
   kind: "telegram",
+  proposal_notices: "destructive",
   hint: "chat -1001234",
   last_delivery: { state: "failed", at: "2026-11-27T10:00:00Z", error: "http_status" },
 };
 
+type Init = { method?: string; body?: unknown };
+
+const ADDRESS: AppAddress = { app_url: "https://admin.example.com" };
+let addressCall: (init?: Init) => Promise<unknown>;
+
 beforeEach(() => {
   vi.mocked(apiFetch).mockReset();
+  addressCall = async () => ADDRESS;
 });
-
-type Init = { method?: string; body?: unknown };
 
 function mockApi(
   email: EmailSettings,
@@ -81,6 +90,7 @@ function mockApi(
     if (path === "/notifications/email/test" && init?.method === "POST") return test();
     if (path === "/notifications/email" && !init) return email;
     if (path === "/notification-channels" && !init) return channels;
+    if (path === "/notifications/app-address") return addressCall(init);
     if (path.startsWith("/notification-channels/") && init) return channelCall(path, init);
     throw new Error(`unexpected ${path}`);
   });
@@ -94,6 +104,17 @@ async function channelsCard() {
 
 function rowOf(name: string) {
   return within(screen.getByText(name).closest("li") as HTMLElement);
+}
+
+/** The text of the definition that follows `term` in a `dl`. */
+function definitionOf(scope: ReturnType<typeof within>, term: string) {
+  return scope.getByText(term, { selector: "dt" }).nextElementSibling;
+}
+
+async function addressCard() {
+  return within(
+    (await screen.findByRole("heading", { name: "App address" })).closest("[data-slot=card]") as HTMLElement,
+  );
 }
 
 async function emailCard() {
@@ -124,7 +145,9 @@ describe("NotificationsPage", () => {
     expect(
       card.getByText("The Owner and the Admins of the server's group, plus 2 more addresses"),
     ).toBeInTheDocument();
-    expect(card.getByText("Critical only")).toBeInTheDocument();
+    expect(definitionOf(card, "Alerts")).toHaveTextContent("Critical only");
+    expect(definitionOf(card, "Proposals")).toHaveTextContent("Change and destructive");
+    expect(card.queryByText("Sends")).not.toBeInTheDocument();
     expect(card.getByText(/Failed after 6 tries/)).toHaveTextContent(
       "Failed after 6 tries: The mail server refused the user name or the password.",
     );
@@ -205,7 +228,8 @@ describe("NotificationsPage", () => {
     await screen.findByText("Ops chat");
     const slack = rowOf("Ops chat");
     expect(slack.getByText("Slack-compatible · hooks.slack.com")).toBeInTheDocument();
-    expect(slack.getByText("Critical only")).toBeInTheDocument();
+    expect(definitionOf(slack, "Alerts")).toHaveTextContent("Critical only");
+    expect(definitionOf(slack, "Proposals")).toHaveTextContent("All proposals");
     expect(slack.getByRole("switch", { name: "Enabled" })).toBeChecked();
     expect(slack.getByText("Delivered just now.")).toBeInTheDocument();
     for (const name of ["Send a test", "Edit Ops chat", "Delete Ops chat"]) {
@@ -214,12 +238,14 @@ describe("NotificationsPage", () => {
 
     const json = rowOf("Ticketing");
     expect(json.getByText("Generic JSON · tickets.example.com")).toBeInTheDocument();
-    expect(json.getByText("Warning and Critical")).toBeInTheDocument();
+    expect(definitionOf(json, "Alerts")).toHaveTextContent("Warning and Critical");
+    expect(definitionOf(json, "Proposals")).toHaveTextContent("Off");
     expect(json.getByRole("switch", { name: "Enabled" })).not.toBeChecked();
     expect(json.getByText(/Retrying/)).toHaveTextContent("Retrying: The other side did not answer in time.");
 
     const telegram = rowOf("On call");
     expect(telegram.getByText("Telegram · chat -1001234")).toBeInTheDocument();
+    expect(definitionOf(telegram, "Proposals")).toHaveTextContent("Destructive only");
     const failed = telegram.getByText(/Failed after 6 tries/);
     expect(failed).toHaveTextContent("Failed after 6 tries: The address answered with an error.");
     expect(failed).toHaveClass("text-pink-ink");
@@ -313,6 +339,96 @@ describe("NotificationsPage", () => {
     await user.click(dialog.getByRole("button", { name: "Delete channel" }));
 
     expect(await dialog.findByText("Something went wrong. Try again.")).toBeInTheDocument();
+  });
+
+  it("shows the saved App address above the email, with what it is for", async () => {
+    mockApi(NOT_SET_UP);
+    render(<NotificationsPage />);
+
+    const card = await addressCard();
+    const input = card.getByRole("textbox", { name: "App address" });
+    await vi.waitFor(() => expect(input).toHaveValue("https://admin.example.com"));
+    expect(input).toHaveAttribute("placeholder", "https://admin.example.com");
+    expect(input).toHaveAccessibleDescription(
+      "Proposal notices link to the inbox at this address. Without it they go out without a link.",
+    );
+    const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
+    expect(headings.indexOf("App address")).toBeLessThan(headings.indexOf("Email"));
+  });
+
+  it("saves the App address trimmed, and shows the address kept", async () => {
+    const calls: Init[] = [];
+    addressCall = async (init) => {
+      if (!init) return { app_url: null };
+      calls.push(init);
+      return { app_url: "https://ops.example.com" };
+    };
+    mockApi(NOT_SET_UP);
+    render(<NotificationsPage />);
+    const user = userEvent.setup();
+
+    const card = await addressCard();
+    const input = card.getByRole("textbox", { name: "App address" });
+    await vi.waitFor(() => expect(apiFetch).toHaveBeenCalledWith("/notifications/app-address"));
+    await user.type(input, "  https://ops.example.com/ ");
+    await user.click(card.getByRole("button", { name: "Save" }));
+
+    expect(calls).toEqual([{ method: "PUT", body: { app_url: "https://ops.example.com/" } }]);
+    await vi.waitFor(() => expect(input).toHaveValue("https://ops.example.com"));
+  });
+
+  it("removes the App address when the field is emptied", async () => {
+    const calls: Init[] = [];
+    addressCall = async (init) => {
+      if (!init) return ADDRESS;
+      calls.push(init);
+      return { app_url: null };
+    };
+    mockApi(NOT_SET_UP);
+    render(<NotificationsPage />);
+    const user = userEvent.setup();
+
+    const card = await addressCard();
+    const input = card.getByRole("textbox", { name: "App address" });
+    await vi.waitFor(() => expect(input).toHaveValue("https://admin.example.com"));
+    await user.clear(input);
+    await user.type(input, "   ");
+    await user.click(card.getByRole("button", { name: "Save" }));
+
+    expect(calls).toEqual([{ method: "PUT", body: { app_url: null } }]);
+  });
+
+  it.each([
+    [
+      "bad_app_address",
+      422,
+      "Enter only the scheme, the host and an optional port, such as https://admin.example.com.",
+    ],
+    ["no_change", 409, "Nothing has changed."],
+  ])("shows a refused App address (%s) in its card", async (detail, status, text) => {
+    addressCall = async (init) => {
+      if (!init) return ADDRESS;
+      throw new ApiError(status, detail);
+    };
+    mockApi(NOT_SET_UP);
+    render(<NotificationsPage />);
+    const user = userEvent.setup();
+
+    const card = await addressCard();
+    await vi.waitFor(() => expect(card.getByRole("textbox", { name: "App address" })).toHaveValue(ADDRESS.app_url));
+    await user.click(card.getByRole("button", { name: "Save" }));
+
+    expect(await card.findByText(text)).toBeInTheDocument();
+  });
+
+  it("shows a failed App address load", async () => {
+    addressCall = async () => {
+      throw new ApiError(500, "error");
+    };
+    mockApi(NOT_SET_UP);
+    render(<NotificationsPage />);
+
+    expect(await screen.findByText("Something went wrong. Try again.")).toBeInTheDocument();
   });
 
   it("keeps a failed channel load shown when the email loads after it", async () => {

@@ -1,7 +1,9 @@
-"""The request and response bodies of /api/notifications/email and /api/notification-channels."""
+"""The request and response bodies of /api/notifications/email, /api/notification-channels and
+/api/notifications/app-address."""
 
 from datetime import datetime
 from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, StringConstraints, model_validator
@@ -9,6 +11,9 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, StringCo
 from app.users.schemas import Email
 
 Severity = Literal["warning", "critical"]
+# Which proposals a channel or the email gets a notice of: none, every one, those that change a server, or only the
+# destructive ones.
+ProposalNotices = Literal["off", "all", "change", "destructive"]
 MAX_EXTRA_ADDRESSES = 20
 
 
@@ -47,6 +52,7 @@ class EmailIn(BaseModel):
     from_address: Address = None
     extra_addresses: Annotated[list[Email], AfterValidator(_unique)] = []
     min_severity: Severity = "warning"
+    proposal_notices: ProposalNotices = "off"
 
     @model_validator(mode="after")
     def _ready_when_enabled(self) -> Self:
@@ -75,6 +81,7 @@ class EmailOut(BaseModel):
     from_address: str | None
     extra_addresses: list[str]
     min_severity: str
+    proposal_notices: str
     last_delivery: DeliveryOut | None
 
 
@@ -90,6 +97,7 @@ class ChannelIn(BaseModel):
     name: ChannelName
     kind: ChannelKind
     min_severity: Severity = "warning"
+    proposal_notices: ProposalNotices = "off"
     enabled: bool = True
     url: SecretText = None
     bot_token: SecretText = None
@@ -102,6 +110,7 @@ class ChannelPatch(BaseModel):
     name: ChannelName | None = None
     kind: ChannelKind | None = None
     min_severity: Severity | None = None
+    proposal_notices: ProposalNotices | None = None
     enabled: bool | None = None
     url: SecretText = None
     bot_token: SecretText = None
@@ -113,6 +122,7 @@ class ChannelOut(BaseModel):
     name: str
     kind: str
     min_severity: str
+    proposal_notices: str
     enabled: bool
     hint: str
     created_at: datetime
@@ -123,3 +133,41 @@ class ChannelOut(BaseModel):
 class TestResultOut(BaseModel):
     ok: bool
     error: str | None
+
+
+MAX_APP_URL = 255
+
+
+def app_address(value: str | None) -> str | None:
+    """The App address as it is kept: scheme://host[:port], from an http or https address with a host and no user,
+    path, query or fragment. ValueError otherwise, which the service answers with a code: the value is never echoed."""
+    if value is None:
+        return None
+    if len(value) > MAX_APP_URL or any(c.isspace() or not c.isprintable() for c in value):
+        raise ValueError("bad_app_address")
+    parts = urlsplit(value)
+    try:
+        parts.port
+    except ValueError:
+        raise ValueError("bad_app_address") from None
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+    ):
+        raise ValueError("bad_app_address")
+    return f"{parts.scheme}://{parts.netloc}"
+
+
+class AppAddressIn(BaseModel):
+    """The address people open the app at; None, or blank, removes it. app_address() checks it in the service."""
+
+    app_url: Annotated[str | None, BeforeValidator(_blank_is_none)]
+
+
+class AppAddressOut(BaseModel):
+    app_url: str | None

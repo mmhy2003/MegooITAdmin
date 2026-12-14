@@ -44,6 +44,7 @@ ANY_SIGNED_IN: dict[str, str] = {
     "POST /api/proposals/{proposal_id}/reject": (
         "the service checks that the person manages the proposal's group or that their own agent session made it"
     ),
+    "POST /api/proposals/{proposal_id}/viewed": "the service lets in only those who may read the proposal",
     "GET /api/agent-sessions": "a person lists their own agent sessions",
     "GET /api/agent-sessions/profiles": "the service checks that the person may start agent sessions",
     "POST /api/agent-sessions": "the service checks that the person may start agent sessions",

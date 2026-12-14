@@ -201,3 +201,21 @@ class Execution(Base):
     truncated: Mapped[bool | None] = mapped_column(Boolean)
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     shell: Mapped[str | None] = mapped_column(Text)
+
+
+class ProposalView(Base):
+    """The first time a person had a waiting proposal's approval card on screen. One row per person and proposal: a
+    second look adds nothing."""
+
+    __tablename__ = "proposal_views"
+    __table_args__ = (
+        PrimaryKeyConstraint("tool_call_id", "user_id", name="proposal_views_pkey"),
+        ForeignKeyConstraint(
+            ["tool_call_id"], ["tool_calls.id"], ondelete="CASCADE", name="proposal_views_tool_call_id_fkey"
+        ),
+        ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE", name="proposal_views_user_id_fkey"),
+    )
+
+    tool_call_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    viewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

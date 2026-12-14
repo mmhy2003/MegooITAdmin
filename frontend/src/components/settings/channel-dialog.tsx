@@ -16,7 +16,14 @@ import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { type Channel, type ChannelKind, type Severity, SEVERITY_FILTER_LABEL } from "@/lib/alerts";
+import {
+  type Channel,
+  type ChannelKind,
+  PROPOSAL_NOTICES_LABEL,
+  type ProposalNotices,
+  type Severity,
+  SEVERITY_FILTER_LABEL,
+} from "@/lib/alerts";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
 
@@ -37,6 +44,7 @@ type ChannelBody = {
   name?: string;
   kind?: ChannelKind;
   min_severity?: Severity;
+  proposal_notices?: ProposalNotices;
   enabled?: boolean;
   url?: string;
   bot_token?: string;
@@ -45,6 +53,7 @@ type ChannelBody = {
 
 const KINDS = Object.keys(CHANNEL_KIND_LABEL) as ChannelKind[];
 const SEVERITIES = Object.keys(SEVERITY_FILTER_LABEL) as Severity[];
+const PROPOSAL_NOTICES = Object.keys(PROPOSAL_NOTICES_LABEL) as ProposalNotices[];
 const SAVED = "Saved, type to replace";
 
 /** Both webhook formats keep an address, a Telegram chat a bot token and a chat ID. */
@@ -68,6 +77,8 @@ function ChannelForm({ channel, onSaved }: { channel: Channel | null; onSaved: (
   const [name, setName] = useState(channel?.name ?? "");
   const [kind, setKind] = useState<ChannelKind>(channel?.kind ?? "webhook_json");
   const [minSeverity, setMinSeverity] = useState<Severity>(channel?.min_severity ?? "warning");
+  // A new channel tells of no proposal until the Owner picks which.
+  const [proposalNotices, setProposalNotices] = useState<ProposalNotices>(channel?.proposal_notices ?? "off");
   const [enabled, setEnabled] = useState(channel?.enabled ?? true);
   // The saved secret is never shown: the fields hold only what is typed.
   const [url, setUrl] = useState("");
@@ -79,7 +90,7 @@ function ChannelForm({ channel, onSaved }: { channel: Channel | null; onSaved: (
   const saved = channel !== null && isWebhook(channel.kind) === isWebhook(kind);
   const secret = isWebhook(kind) ? { url } : { bot_token: botToken, chat_id: chatId };
   const typed = Object.fromEntries(Object.entries(secret).filter(([, value]) => value !== ""));
-  const fields = { name: name.trim(), kind, min_severity: minSeverity, enabled };
+  const fields = { name: name.trim(), kind, min_severity: minSeverity, proposal_notices: proposalNotices, enabled };
   const body: ChannelBody = channel
     ? {
         ...Object.fromEntries(Object.entries(fields).filter(([key, value]) => channel[key as keyof Channel] !== value)),
@@ -193,7 +204,7 @@ function ChannelForm({ channel, onSaved }: { channel: Channel | null; onSaved: (
           </div>
         )}
         <div className="space-y-2">
-          <Label id="channel-severity">Sends</Label>
+          <Label id="channel-severity">Alerts</Label>
           <RadioGroup
             aria-labelledby="channel-severity"
             value={minSeverity}
@@ -205,6 +216,24 @@ function ChannelForm({ channel, onSaved }: { channel: Channel | null; onSaved: (
                 <RadioGroupItem id={`channel-severity-${s}`} value={s} />
                 <Label htmlFor={`channel-severity-${s}`} className="font-normal">
                   {SEVERITY_FILTER_LABEL[s]}
+                </Label>
+              </div>
+            ))}
+          </RadioGroup>
+        </div>
+        <div className="space-y-2">
+          <Label id="channel-proposals">Proposals</Label>
+          <RadioGroup
+            aria-labelledby="channel-proposals"
+            value={proposalNotices}
+            onValueChange={(p) => setProposalNotices(p as ProposalNotices)}
+            className="flex flex-wrap items-center gap-x-4 gap-y-2"
+          >
+            {PROPOSAL_NOTICES.map((p) => (
+              <div key={p} className="flex items-center gap-2">
+                <RadioGroupItem id={`channel-proposals-${p}`} value={p} />
+                <Label htmlFor={`channel-proposals-${p}`} className="font-normal">
+                  {PROPOSAL_NOTICES_LABEL[p]}
                 </Label>
               </div>
             ))}

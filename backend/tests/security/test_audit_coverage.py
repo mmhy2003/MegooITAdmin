@@ -19,6 +19,9 @@ from app.vault.crypto import generate_master_key
 EXEMPT: dict[str, str] = {
     "POST /api/auth/invite/check": "it only reads; POST keeps the token out of addresses and logs",
     "POST /api/alerts/seen": "it moves the person's own read mark, which is not a change of the platform",
+    "POST /api/proposals/{proposal_id}/viewed": (
+        "it records approval.viewed itself, once; a repeat rightly records nothing"
+    ),
 }
 
 
