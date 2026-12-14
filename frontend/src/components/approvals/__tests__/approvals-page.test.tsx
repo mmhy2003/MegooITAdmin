@@ -177,6 +177,48 @@ describe("ApprovalsPage", () => {
     await waitFor(() => expect(api.listProposals).toHaveBeenCalledTimes(2));
   });
 
+  it("keeps the list on screen while the stamp's read is on its way", async () => {
+    const { rerender } = render(<ApprovalsPage />);
+    expect(await within(list()).findByRole("button", { name: /run_command on web-1/ })).toBeInTheDocument();
+    api.listProposals.mockReturnValue(new Promise(() => {}));
+    vi.mocked(useInboxStamp).mockReturnValue("s2");
+    rerender(<ApprovalsPage />);
+    await waitFor(() => expect(api.listProposals).toHaveBeenCalledTimes(2));
+    expect(within(list()).getByRole("button", { name: /run_command on web-1/ })).toBeInTheDocument();
+  });
+
+  it("keeps the older pages it loaded when the stamp reads the list again", async () => {
+    const user = userEvent.setup();
+    query("tab=history");
+    api.listProposals.mockResolvedValueOnce(page([summary({ state: "run" })], "t1"));
+    api.listProposals.mockResolvedValueOnce(
+      page([summary({ id: "p2", state: "run", servers: ["db-1"], created_at: "2026-12-13T10:00:00Z" })]),
+    );
+    const { rerender } = render(<ApprovalsPage />);
+    await user.click(await screen.findByRole("button", { name: "Load more" }));
+    await within(list()).findByRole("button", { name: /run_command on db-1/ });
+
+    api.listProposals.mockResolvedValueOnce(
+      page(
+        [
+          summary({ id: "p3", state: "run", servers: ["mail-1"], created_at: "2026-12-14T11:00:00Z" }),
+          summary({ state: "run" }),
+        ],
+        "t1",
+      ),
+    );
+    vi.mocked(useInboxStamp).mockReturnValue("s2");
+    rerender(<ApprovalsPage />);
+    expect(await within(list()).findByRole("button", { name: /run_command on mail-1/ })).toBeInTheDocument();
+    const rows = within(list()).getAllByRole("button");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringContaining("mail-1"),
+      expect.stringContaining("web-1"),
+      expect.stringContaining("db-1"),
+    ]);
+    expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+  });
+
   it("loads more with next_before", async () => {
     const user = userEvent.setup();
     api.listProposals.mockResolvedValueOnce(page([summary()], "t1"));
@@ -234,6 +276,18 @@ describe("ApprovalsPage", () => {
     query("group=g1&proposal=p1");
     render(<ApprovalsPage />);
     await waitFor(() => expect(replace).toHaveBeenCalledWith("/approvals?group=g1&proposal=p1&tab=history"));
+  });
+
+  it("keeps a proposal decided while it is open where it is", async () => {
+    query("proposal=p1");
+    const { rerender } = render(<ApprovalsPage />);
+    await screen.findByTestId("approval-card");
+    api.readProposal.mockResolvedValue(proposal({ state: "rejected" }));
+    vi.mocked(useInboxStamp).mockReturnValue("s2");
+    rerender(<ApprovalsPage />);
+    await waitFor(() => expect(api.readProposal).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByTestId("approval-card")).toHaveTextContent("Rejected"));
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it("leaves a decided proposal under History where it is", async () => {

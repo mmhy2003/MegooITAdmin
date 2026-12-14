@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useInboxStamp } from "@/components/approvals/approvals-provider";
 import { ProposalList } from "@/components/approvals/proposal-list";
 import { ProposalPane } from "@/components/approvals/proposal-pane";
@@ -11,7 +11,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useIsMobile } from "@/hooks/use-mobile";
 import type { ServerGroup } from "@/lib/access";
 import { apiFetch } from "@/lib/api";
-import { listProposals, type ProposalFilters, type ProposalState, type ProposalSummary } from "@/lib/assistant/api";
+import {
+  listProposals,
+  type ProposalFilters,
+  type ProposalPage,
+  type ProposalState,
+  type ProposalSummary,
+} from "@/lib/assistant/api";
 import { waitingRows } from "@/lib/inbox/rows";
 import { cn } from "@/lib/utils";
 
@@ -24,8 +30,28 @@ const ALL = "all";
 const PAGE_SIZE = 100;
 const TAB = "-mb-px border-b-2 px-3 py-2 text-sm font-medium";
 
-/** One read of the list: `key` names the filters and stamp it was read for, so an older read is not shown. */
-type Listing = { key: string; items: ProposalSummary[]; nextBefore: string | null; failed: boolean };
+/**
+ * The list on screen: `filters` names the filters it was read for, so a list of other filters is not shown, and
+ * `extended` says that older pages were loaded into it.
+ */
+type Listing = {
+  filters: string;
+  items: ProposalSummary[];
+  nextBefore: string | null;
+  failed: boolean;
+  extended: boolean;
+};
+
+/** A new first page for `filters`; it keeps the older pages already loaded for the same filters below it. */
+function refreshed(was: Listing | null, filters: string, page: ProposalPage): Listing {
+  const fresh = { filters, items: page.items, nextBefore: page.next_before, failed: false, extended: false };
+  if (was === null || was.filters !== filters || !was.extended || page.next_before === null) return fresh;
+  const ids = new Set(page.items.map((item) => item.id));
+  const last = page.items.at(-1);
+  const cutoff = last === undefined ? Infinity : Date.parse(last.created_at);
+  const older = was.items.filter((item) => !ids.has(item.id) && Date.parse(item.created_at) <= cutoff);
+  return { ...fresh, items: [...page.items, ...older], nextBefore: was.nextBefore, extended: true };
+}
 
 function isDecided(value: string | null): value is ProposalState {
   return DECIDED.includes(value as ProposalState);
@@ -76,6 +102,9 @@ export function ApprovalsPage() {
   const [groups, setGroups] = useState<ServerGroup[]>([]);
   const [canOpenAnyChat, setCanOpenAnyChat] = useState(false);
   const [listing, setListing] = useState<Listing | null>(null);
+  // The proposal whose first read was checked: only a link to a decided one moves to History, not a decision seen
+  // while it is open.
+  const checked = useRef<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -92,20 +121,27 @@ export function ApprovalsPage() {
     };
   }, []);
 
-  const key = JSON.stringify([tab, group, state, stamp]);
+  const filters = JSON.stringify([tab, group, state]);
 
+  // A new stamp reads the list again behind the one on screen; new filters show nothing until their list comes.
   useEffect(() => {
     let live = true;
     listProposals(filtersOf(tab, group, state)).then(
-      (page) => live && setListing({ key, items: page.items, nextBefore: page.next_before, failed: false }),
-      () => live && setListing({ key, items: [], nextBefore: null, failed: true }),
+      (page) => live && setListing((was) => refreshed(was, filters, page)),
+      () =>
+        live &&
+        setListing((was) =>
+          was !== null && was.filters === filters && !was.failed
+            ? was
+            : { filters, items: [], nextBefore: null, failed: true, extended: false },
+        ),
     );
     return () => {
       live = false;
     };
-  }, [key, tab, group, state]);
+  }, [filters, stamp, tab, group, state]);
 
-  const current = listing !== null && listing.key === key ? listing : null;
+  const current = listing !== null && listing.filters === filters ? listing : null;
 
   function loadMore() {
     if (current === null || current.nextBefore === null) return;
@@ -113,8 +149,8 @@ export function ApprovalsPage() {
     listProposals({ ...filtersOf(tab, group, state), before }).then(
       (page) =>
         setListing((was) =>
-          was !== null && was.key === key && was.nextBefore === before
-            ? { ...was, items: [...was.items, ...page.items], nextBefore: page.next_before }
+          was !== null && was.filters === filters && was.nextBefore === before
+            ? { ...was, items: [...was.items, ...page.items], nextBefore: page.next_before, extended: true }
             : was,
         ),
       () => {},
@@ -122,6 +158,7 @@ export function ApprovalsPage() {
   }
 
   function go(change: Partial<Address>) {
+    if (change.proposal !== undefined) checked.current = null;
     const next = { ...address, ...change };
     const query = new URLSearchParams(params);
     for (const name of ["tab", "group", "state", "proposal"] as const) {
@@ -196,6 +233,8 @@ export function ApprovalsPage() {
         canOpenAnyChat={canOpenAnyChat}
         onBack={isMobile ? () => go({ proposal: null }) : undefined}
         onLoaded={(p) => {
+          if (checked.current === p.id) return;
+          checked.current = p.id;
           if (p.state !== "waiting" && tab !== "history") go({ tab: "history", state: null });
         }}
       />
