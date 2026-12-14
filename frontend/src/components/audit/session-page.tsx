@@ -25,7 +25,7 @@ import { createViewXterm, type ViewTerminalFactory } from "@/lib/terminal/xterm"
 function BackLink() {
   return (
     <Button variant="outline" asChild>
-      <Link href="/audit">Back to sessions</Link>
+      <Link href="/audit?view=sessions">Back to sessions</Link>
     </Button>
   );
 }

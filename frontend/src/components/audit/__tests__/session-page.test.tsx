@@ -142,7 +142,7 @@ describe("SessionPage", () => {
     expect(fact("End reason")).toBe("Ended by an Owner");
     expect(screen.getByText("Ended by Olive Owner")).toBeInTheDocument();
     expect(screen.getByText("Note: Use the runbook instead")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit");
+    expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit?view=sessions");
   });
 
   it.each([
@@ -315,7 +315,7 @@ describe("SessionPage", () => {
     render(<SessionPage sessionId="s-1" createTerminal={factory} />);
 
     expect(await screen.findByText("This session does not exist.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit");
+    expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit?view=sessions");
   });
 
   it("gives an Admin the placeholder and does not read the session", async () => {
