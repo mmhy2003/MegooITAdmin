@@ -12,6 +12,7 @@ import {
 import { DiffLines, FileDiff } from "@/components/assistant/file-diff";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useViewReport } from "@/hooks/use-view-report";
 import type { Execution, Proposal, ProposalState, ServerApproval, Step } from "@/lib/assistant/api";
 import { lineDiff } from "@/lib/assistant/diff";
 import { riskOf } from "@/lib/assistant/risk";
@@ -201,6 +202,7 @@ export function ApprovalCard({ proposal, onApprove, onEdit, onReject }: Props) {
   const lapsed = useLapsed(proposal.state === "waiting", proposal.expires_at);
   const state: ProposalState = lapsed ? "expired" : proposal.state;
   const waiting = state === "waiting";
+  const viewRef = useViewReport(id, waiting);
   const editable = reader.may_edit ? proposal.steps.filter((s) => s.editable && s.command !== null) : [];
   const isEditing = waiting && editing !== null;
   const line = outcome(proposal, state, group);
@@ -271,6 +273,7 @@ export function ApprovalCard({ proposal, onApprove, onEdit, onReject }: Props) {
 
   return (
     <article
+      ref={viewRef}
       data-testid="approval-card"
       aria-label={`Proposal ${proposal.tool}`}
       className={cn("flex flex-col gap-3 rounded-md border border-l-4 bg-card p-3 text-sm", risk.border)}

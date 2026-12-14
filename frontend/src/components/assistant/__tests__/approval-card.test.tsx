@@ -1,9 +1,18 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FakeIntersectionObserver, installIntersectionObserver } from "@/__tests__/helpers/intersection-observer";
 import { ApprovalCard } from "@/components/assistant/approval-card";
+import { resetViewReports } from "@/hooks/use-view-report";
 import type { Proposal, Reader, ServerApproval, Step } from "@/lib/assistant/api";
 import { ApiError } from "@/lib/api";
+
+const reportViewed = vi.hoisted(() => vi.fn<(id: string) => Promise<void>>());
+
+vi.mock("@/lib/assistant/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/assistant/api")>()),
+  reportViewed,
+}));
 
 const READER: Reader = {
   may_approve: true,
@@ -100,10 +109,13 @@ const NOW = new Date("2026-12-13T10:05:00Z");
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: NOW });
+  resetViewReports();
+  reportViewed.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 function renderCard(p: Proposal, calls = callbacks()) {
@@ -236,6 +248,34 @@ describe("ApprovalCard, a waiting change", () => {
     renderCard(proposal(), calls);
     await userEvent.click(screen.getByRole("button", { name: "Approve" }));
     expect(screen.getByRole("alert")).toHaveTextContent("boom");
+  });
+});
+
+describe("ApprovalCard, the view report", () => {
+  /** Show every observed element at more than half its height. */
+  function showCards() {
+    for (const observer of FakeIntersectionObserver.instances) {
+      const entries = [...observer.observed].map(
+        (target) => ({ target, isIntersecting: true, intersectionRatio: 0.6 }) as IntersectionObserverEntry,
+      );
+      act(() => observer.callback(entries, observer as unknown as IntersectionObserver));
+    }
+  }
+
+  it("reports a waiting card on screen as viewed", () => {
+    installIntersectionObserver();
+    renderCard(proposal());
+    const observed = FakeIntersectionObserver.instances.flatMap((o) => [...o.observed]);
+    expect(observed).toEqual([screen.getByTestId("approval-card")]);
+    showCards();
+    expect(reportViewed).toHaveBeenCalledWith("p1");
+  });
+
+  it("does not report a lapsed card", () => {
+    installIntersectionObserver();
+    renderCard(proposal({ expires_at: "2026-12-13T10:00:00Z" }));
+    showCards();
+    expect(reportViewed).not.toHaveBeenCalled();
   });
 });
 
