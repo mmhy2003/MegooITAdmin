@@ -22,13 +22,15 @@ import { AgentSessionSocket, type AgentSocketOptions, type SessionMessage } from
 /** A piece of evidence attached to the draft, before the API redacts it. */
 export type EvidenceDraft = {
   id: string;
-  kind: "terminal" | "logs";
+  kind: "terminal" | "logs" | "alert";
   serverId: string;
   serverName: string;
   label: string;
   text: string;
   lines: number;
   remoteSessionId: string | null;
+  /** The alert an `alert` piece stands for; the API writes its text. */
+  alertId: string | null;
 };
 /** What the person is writing; `about` names the server a new chat was opened on. */
 export type ChatDraft = {
@@ -82,6 +84,7 @@ function evidenceIn(piece: EvidenceDraft): EvidenceIn {
   if (piece.kind === "terminal") {
     return { kind: "terminal", remote_session_id: piece.remoteSessionId ?? "", text: piece.text };
   }
+  if (piece.kind === "alert") return { kind: "alert", alert_id: piece.alertId ?? "" };
   return { kind: "logs", server_id: piece.serverId, label: piece.label, text: piece.text };
 }
 
@@ -158,10 +161,11 @@ export class Chat {
     this.#set({ draft: { ...this.#state.draft, about: null } });
   }
 
-  /** Attach a piece of evidence; false when the draft already holds MAX_EVIDENCE. */
+  /** Attach a piece of evidence; false when the draft already holds MAX_EVIDENCE, or an alert and this is one. */
   addEvidence(piece: Omit<EvidenceDraft, "id">): boolean {
     const { draft } = this.#state;
     if (draft.evidence.length >= MAX_EVIDENCE) return false;
+    if (piece.kind === "alert" && draft.evidence.some((held) => held.kind === "alert")) return false;
     this.#nextEvidence += 1;
     this.#set({ draft: { ...draft, evidence: [...draft.evidence, { ...piece, id: `e${this.#nextEvidence}` }] } });
     return true;

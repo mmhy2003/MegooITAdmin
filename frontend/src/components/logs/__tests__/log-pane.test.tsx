@@ -262,6 +262,7 @@ describe("LogPane", () => {
       expect(evidence()).toEqual([{
         kind: "logs", serverId: SERVER, serverName: "web-01", label: `web-01 · ${sourceLabel(JOURNAL)}`,
         text: downloadText([rows[0], rows[2]], { utc: true, labels: null }), lines: 2, remoteSessionId: null,
+        alertId: null,
       }]);
       expect(push).not.toHaveBeenCalled();
     });
@@ -282,10 +283,11 @@ describe("LogPane", () => {
         {
           kind: "logs", serverId: SERVER, serverName: "web-01", label: "web-01 · Merged",
           text: downloadText([rows[0], rows[2]], { utc: false, labels }), lines: 2, remoteSessionId: null,
+          alertId: null,
         },
         {
           kind: "logs", serverId: OTHER, serverName: "db-01", label: "db-01 · Merged",
-          text: downloadText([rows[1]], { utc: false, labels }), lines: 1, remoteSessionId: null,
+          text: downloadText([rows[1]], { utc: false, labels }), lines: 1, remoteSessionId: null, alertId: null,
         },
       ]);
     });

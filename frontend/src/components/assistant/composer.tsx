@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, Server, Square, TerminalSquare, X } from "lucide-react";
+import { Bell, FileText, Server, Square, TerminalSquare, X } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import { FindingsPanel, type SecretDialogContext } from "@/components/assistant/findings-panel";
 import { Button } from "@/components/ui/button";
@@ -36,13 +36,13 @@ function linesText(lines: number): string {
 }
 
 function EvidenceChip({ piece, onRemove }: { piece: EvidenceDraft; onRemove: () => void }) {
-  const Icon = piece.kind === "terminal" ? TerminalSquare : FileText;
+  const Icon = piece.kind === "terminal" ? TerminalSquare : piece.kind === "alert" ? Bell : FileText;
   return (
     <li data-testid="evidence-chip" className={CHIP_CLASSES}>
       <Icon className="size-3.5 text-cyan-ink" aria-hidden />
       <span className="font-medium">{piece.label}</span>
       <span className="text-muted-foreground">{piece.serverName}</span>
-      <span className="text-muted-foreground">{linesText(piece.lines)}</span>
+      {piece.kind !== "alert" && <span className="text-muted-foreground">{linesText(piece.lines)}</span>}
       <button
         type="button"
         aria-label={`Remove ${piece.label}`}

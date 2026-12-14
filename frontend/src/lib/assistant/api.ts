@@ -19,7 +19,9 @@ export type PickableProfile = { id: string; name: string; model: string | null }
 
 /** A piece of evidence as stored: redacted by the vault (`redacted` markers) and masked by the scan (`masked`). */
 export type EvidenceStored = {
-  kind: "terminal" | "logs";
+  kind: "terminal" | "logs" | "alert";
+  /** The alert an `alert` piece was built from. */
+  alert_id?: string;
   server_id: string;
   server: string;
   label: string;
@@ -64,10 +66,14 @@ export type SessionHeader = {
 };
 export type AgentSession = SessionHeader & { messages: TranscriptRow[] };
 
-/** Text a person attaches to a message: terminal text of their own SSH session, or log lines of a server. */
+/**
+ * What a person attaches to a message: terminal text of their own SSH session, log lines of a server, or an alert,
+ * whose text the API builds from the alert itself.
+ */
 export type EvidenceIn =
   | { kind: "terminal"; remote_session_id: string; text: string }
-  | { kind: "logs"; server_id: string; label: string; text: string };
+  | { kind: "logs"; server_id: string; label: string; text: string }
+  | { kind: "alert"; alert_id: string };
 export type FindingKind = "private_key" | "token" | "assignment" | "url_password" | "auth_header";
 /** Secret-like text the API found in a message, in UTF-16 code units as JavaScript counts a string. */
 export type Finding = { kind: FindingKind; start: number; end: number };

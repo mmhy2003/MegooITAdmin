@@ -1,7 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render as renderBare, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AlertsCard } from "@/components/alerts/alerts-card";
+import { TerminalProvider } from "@/components/terminal/terminal-provider";
 import { type Alert, alertsPath } from "@/lib/alerts";
 import { apiFetch } from "@/lib/api";
 import type { ServerFilters } from "@/lib/servers";
@@ -50,6 +52,11 @@ function rowIds(): (string | null)[] {
   return [...document.querySelectorAll("[data-alert-id]")].map((row) => row.getAttribute("data-alert-id"));
 }
 
+/** Renders inside the terminal provider, as the app shell does: a firing alert's row asks the assistant. */
+function render(ui: ReactElement) {
+  return renderBare(ui, { wrapper: TerminalProvider });
+}
+
 beforeEach(() => {
   vi.mocked(apiFetch).mockReset();
 });
@@ -63,6 +70,7 @@ describe("AlertsCard", () => {
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     expect(rowIds()).toEqual(["a-1", "a-2"]);
     expect(screen.getByText("db-01: / is 93.3% full")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Ask the assistant" })).toHaveLength(2);
     expect(apiFetch).not.toHaveBeenCalled();
   });
 

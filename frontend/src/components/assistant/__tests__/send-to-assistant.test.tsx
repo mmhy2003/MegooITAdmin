@@ -20,6 +20,17 @@ const PIECE: Piece = {
   text: "df -h\n/dev/sda1  20G",
   lines: 2,
   remoteSessionId: "r-1",
+  alertId: null,
+};
+const ALERT: Piece = {
+  kind: "alert",
+  serverId: "id-web-1",
+  serverName: "web-1",
+  label: "Alert: Filesystem almost full",
+  text: "",
+  lines: 0,
+  remoteSessionId: null,
+  alertId: "al-1",
 };
 
 let push: ReturnType<typeof vi.fn>;
@@ -33,11 +44,11 @@ function Grab() {
   return null;
 }
 
-function renderButton(pieces: Piece[] = [PIECE], disabledReason: string | null = null) {
+function renderButton(pieces: Piece[] = [PIECE], disabledReason: string | null = null, label?: string) {
   render(
     <TerminalProvider>
       <Grab />
-      <SendToAssistant pieces={() => pieces} disabledReason={disabledReason} />
+      <SendToAssistant pieces={() => pieces} disabledReason={disabledReason} label={label} />
     </TerminalProvider>,
   );
   return userEvent.setup();
@@ -217,5 +228,28 @@ describe("SendToAssistant", () => {
 
     expect(chats()).toHaveLength(1);
     expect(push).toHaveBeenCalledWith("/sessions");
+  });
+
+  it("carries the caller's label, and sends an alert whatever its text", async () => {
+    const user = renderButton([{ ...ALERT, text: "x".repeat(70 * 1024), lines: 500 }], null, "Ask the assistant");
+    const button = screen.getByRole("button", { name: "Ask the assistant" });
+    expect(button).toBeEnabled();
+    await user.click(button);
+
+    const [tab] = chats();
+    expect(evidenceOf(tab.id).map((e) => e.alertId)).toEqual(["al-1"]);
+  });
+
+  it("says so when the chat holds an alert already, and adds nothing", async () => {
+    const user = renderButton([{ ...ALERT, alertId: "al-2" }]);
+    const [id] = openChats("web-1");
+    act(() => {
+      store.chatTab(id)!.chat.addEvidence(ALERT);
+    });
+    await user.click(screen.getByRole("button", { name: "Send to assistant" }));
+
+    expect(screen.getByRole("status")).toHaveTextContent("This chat holds an alert already");
+    expect(evidenceOf(id).map((e) => e.alertId)).toEqual(["al-1"]);
+    expect(push).not.toHaveBeenCalled();
   });
 });

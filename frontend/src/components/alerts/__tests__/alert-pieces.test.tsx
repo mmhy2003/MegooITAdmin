@@ -1,10 +1,47 @@
-import { render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { render as renderBare, type RenderOptions, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { usePathname, useRouter } from "next/navigation";
+import { type ReactElement, useEffect } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { AlertRows } from "@/components/alerts/alert-rows";
 import { AlertStateBadge } from "@/components/alerts/alert-state-badge";
 import { SeverityBadge } from "@/components/alerts/severity-badge";
 import { formatTime } from "@/components/profile/profile-page";
+import { TerminalProvider, useTerminalStore } from "@/components/terminal/terminal-provider";
 import type { Alert } from "@/lib/alerts";
+import type { TerminalStore } from "@/lib/terminal/store";
+
+let store: TerminalStore;
+let push: ReturnType<typeof vi.fn>;
+
+function Grab() {
+  const current = useTerminalStore();
+  useEffect(() => {
+    store = current;
+  }, [current]);
+  return null;
+}
+
+/** Renders inside the terminal provider, as the app shell does, so "Ask the assistant" has its chat tabs. */
+function render(ui: ReactElement, options?: RenderOptions) {
+  return renderBare(
+    <TerminalProvider>
+      <Grab />
+      {ui}
+    </TerminalProvider>,
+    options,
+  );
+}
+
+beforeEach(() => {
+  installFakeWebSocket();
+  vi.mocked(usePathname).mockReturnValue("/");
+  push = vi.fn();
+  vi.mocked(useRouter).mockReturnValue({ push, replace: vi.fn(), refresh: vi.fn() } as unknown as ReturnType<
+    typeof useRouter
+  >);
+});
 
 function alertOf(fields: Partial<Alert> = {}): Alert {
   return {
@@ -88,7 +125,7 @@ describe("AlertRows", () => {
   it("gives a table with the columns of an alert", () => {
     render(<AlertRows alerts={[firing]}>No alerts.</AlertRows>);
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
-    expect(headers).toEqual(["Severity", "Server", "What happened", "Rule", "Fired", "Resolved", "State"]);
+    expect(headers).toEqual(["Severity", "Server", "What happened", "Rule", "Fired", "Resolved", "State", "Assistant"]);
   });
 
   it("gives each alert its severity, server link, headline, rule, times and state", () => {
@@ -121,7 +158,7 @@ describe("AlertRows", () => {
     );
     expect(screen.queryByRole("columnheader", { name: "Server" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("cell")).toHaveLength(6);
+    expect(screen.getAllByRole("cell")).toHaveLength(7);
   });
 
   it("shows its children instead of a table when there are no alerts", () => {
@@ -133,5 +170,24 @@ describe("AlertRows", () => {
   it("does not show its children when there are alerts", () => {
     render(<AlertRows alerts={[firing]}>No alerts are firing.</AlertRows>);
     expect(screen.queryByText("No alerts are firing.")).not.toBeInTheDocument();
+  });
+
+  it("offers Ask the assistant on a firing alert only", () => {
+    render(<AlertRows alerts={[firing, resolved]}>No alerts.</AlertRows>);
+    const [, first, second] = screen.getAllByRole("row");
+    expect(within(first).getByRole("button", { name: "Ask the assistant" })).toBeEnabled();
+    expect(within(second).queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("opens a chat tab holding the alert and goes to Sessions", async () => {
+    render(<AlertRows alerts={[firing]}>No alerts.</AlertRows>);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Ask the assistant" }));
+
+    const [tab] = store.chatTabs();
+    expect(tab.chat.snapshot().draft.evidence).toEqual([{
+      id: "e1", kind: "alert", alertId: "a-1", serverId: "s-1", serverName: "web-01",
+      label: "Alert: Filesystem almost full", text: "", lines: 0, remoteSessionId: null,
+    }]);
+    expect(push).toHaveBeenCalledWith("/sessions");
   });
 });
