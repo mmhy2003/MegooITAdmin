@@ -15,11 +15,12 @@ from sqlalchemy import func, select, tuple_
 from app.access.deps import CurrentAccess, require_owner_or_auditor
 from app.agents.models import AgentMessage, AgentSession
 from app.approvals.models import Execution
-from app.audit import approval_stories, reading, tree
+from app.audit import approval_stories, options, reading, tree
 from app.audit.events import ActorType, Result, RiskClass
 from app.audit.schemas import (
     AgentSessionPage,
     AgentSessionRow,
+    AuditOptions,
     ChainOut,
     EventOut,
     EventPage,
@@ -160,6 +161,12 @@ async def list_stories(
     filters = searched_filters(f) | ({"outcome": outcome} if outcome is not None else {})
     await record_search(db, request, user, "approvals", filters, f.q, len(folded))
     return StoryPage(items=[summary_out(s) for s in folded], next_before=next_before)
+
+
+@router.get("/options")
+async def read_options(db: DbSession, access: CurrentAccess) -> AuditOptions:
+    """What the filter pickers offer, cut to the reader. Not a search: nothing is recorded."""
+    return await options.options(db, access)
 
 
 @router.get("/approvals/{tool_call_id}")

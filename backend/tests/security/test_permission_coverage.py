@@ -60,6 +60,7 @@ ANY_SIGNED_IN: dict[str, str] = {
     "GET /api/audit/chain": "the reading filters itself by the person's scope",
     "GET /api/audit/approvals": "the reading filters itself by the person's scope",
     "GET /api/audit/approvals/{tool_call_id}": "the reading filters itself by the person's scope",
+    "GET /api/audit/options": "the options are cut to the person's scope",
 }
 
 

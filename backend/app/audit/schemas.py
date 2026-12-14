@@ -112,6 +112,34 @@ class AgentSessionPage(BaseModel):
     next_before: str | None
 
 
+class NamedOption(BaseModel):
+    id: str
+    name: str
+
+
+class ServerOption(NamedOption):
+    group_id: str
+
+
+class CategoryOption(BaseModel):
+    key: str
+    label: str
+
+
+class AuditOptions(BaseModel):
+    """What the filter pickers offer: only what the reader may see."""
+
+    people: list[NamedOption]
+    profiles: list[str]
+    models: list[str]
+    systems: list[str]
+    categories: list[CategoryOption]
+    actions: list[str]
+    servers: list[ServerOption]
+    groups: list[NamedOption]
+    tags: list[str]
+
+
 class ChainOut(BaseModel):
     root: NodeOut | None
     count: int
