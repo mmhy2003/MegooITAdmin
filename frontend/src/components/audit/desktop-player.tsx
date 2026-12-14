@@ -37,14 +37,16 @@ function failedText(detail: string): string {
 /**
  * The replay of an ended desktop (mockup screen 7): it reads the whole recording, then plays it on a Guacamole
  * display scaled down to the width of its box, with play, pause and a position slider. A recording cut short plays
- * up to where it ends, and says so.
+ * up to where it ends, and says so. Given `startAt`, ms into the recording, it seeks there once loaded.
  */
 export function DesktopPlayer({
   sessionId,
   createPlayer = loadPlayer,
+  startAt,
 }: {
   sessionId: string;
   createPlayer?: PlayerFactory;
+  startAt?: number;
 }) {
   const [phase, setPhase] = useState<Phase>({ kind: "loading", loaded: 0 });
 
@@ -75,19 +77,23 @@ export function DesktopPlayer({
     );
   }
   if (phase.kind === "failed") return <Alert variant="destructive">{failedText(phase.detail)}</Alert>;
-  return <Replay recording={phase.recording} createPlayer={createPlayer} onFailed={failed} />;
+  return <Replay recording={phase.recording} createPlayer={createPlayer} onFailed={failed} startAt={startAt} />;
 }
 
 function Replay({
   recording,
   createPlayer,
   onFailed,
+  startAt,
 }: {
   recording: DesktopRecording;
   createPlayer: PlayerFactory;
   onFailed: (detail: string) => void;
+  startAt?: number;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Read once, when the recording has loaded and its duration is known: a later prop does not move it.
+  const start = useRef(startAt);
   const player = useRef<ReplayPlayer | null>(null);
   const [state, setState] = useState<State | null>(null);
 
@@ -111,7 +117,11 @@ function Replay({
         };
         p.onprogress = read;
         p.onchange = read;
-        p.onload = read;
+        p.onload = () => {
+          if (start.current !== undefined) p.seek(Math.min(start.current, p.duration()));
+          start.current = undefined;
+          read();
+        };
         p.onerror = () => onFailed("not_a_recording");
         p.display.onresize = fit;
         box.replaceChildren(p.display.getElement());

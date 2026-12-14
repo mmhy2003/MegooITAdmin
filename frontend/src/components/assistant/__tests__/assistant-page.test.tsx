@@ -171,6 +171,29 @@ describe("AssistantPage", () => {
     expect(screen.getByRole("button", { name: /Disk on web-1/ })).toHaveAttribute("aria-current", "true");
   });
 
+  it("opens the chat of ?session= at the moment of ?at=", async () => {
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    query("session=s1&at=2026-12-13T10:01:00Z");
+    renderPage();
+    const row = { author_id: "u1", tool_call_id: null, input_tokens: null, output_tokens: null, cost_microusd: null };
+    const [ws] = sockets();
+    act(() => {
+      ws.open();
+      ws.receive({
+        type: "session",
+        session: HEADER,
+        rows: [
+          { ...row, seq: 1, role: "user", content: { text: "Check disk" }, created_at: "2026-12-13T10:00:00Z" },
+          { ...row, seq: 2, role: "user", content: { text: "And memory" }, created_at: "2026-12-13T10:03:00Z" },
+        ],
+        proposals: [],
+        open: [],
+      });
+    });
+
+    expect(scroll.mock.contexts).toEqual([screen.getByText("And memory").closest("[data-row-time]")]);
+  });
+
   it("a click on a session replaces the address", async () => {
     const { user } = renderPage();
     await user.click(await screen.findByRole("button", { name: /Nginx/ }));

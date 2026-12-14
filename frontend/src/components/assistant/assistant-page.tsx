@@ -33,11 +33,14 @@ function useOwner(chat: Chat | null): string | null {
 
 /**
  * The Assistant page: the person's own agent sessions beside the chat of the one in the address
- * (`/assistant?session=<id>`), or a new chat. Someone else's session, opened by its address, is read-only.
+ * (`/assistant?session=<id>`), or a new chat. Someone else's session, opened by its address, is read-only. `&at=<time>`
+ * opens the transcript at that moment.
  */
 export function AssistantPage() {
   const router = useRouter();
-  const selected = useSearchParams().get("session");
+  const params = useSearchParams();
+  const selected = params.get("session");
+  const at = params.get("at") ?? undefined;
   const store = useTerminalStore();
   // Each New chat press makes a fresh chat; 0 is none asked.
   const [fresh, setFresh] = useState(0);
@@ -153,6 +156,7 @@ export function AssistantPage() {
                   }
             }
             onNewChat={starting === "yes" ? startNew : undefined}
+            at={at}
           />
         ) : (
           <div className="p-6 text-sm text-muted-foreground">

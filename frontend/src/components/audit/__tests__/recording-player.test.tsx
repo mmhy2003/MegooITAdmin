@@ -157,6 +157,22 @@ describe("RecordingPlayer", () => {
     expect(screen.getByText("1:06 / 1:10")).toBeInTheDocument();
   });
 
+  it("starts at the moment it is given, once loaded", async () => {
+    vi.mocked(fetchRecording).mockResolvedValue(COMPLETE);
+    render(<RecordingPlayer sessionId="s-ended" createTerminal={factory} startAt={66_000} />);
+
+    expect(await screen.findByText("1:06 / 1:10")).toBeInTheDocument();
+    expect(terminals[0].text()).toBe("$ a b\r\n$ logout\r\n");
+    expect(screen.getByRole("slider", { name: "Position" })).toHaveValue("66000");
+  });
+
+  it("starts at the end when the moment is past it", async () => {
+    vi.mocked(fetchRecording).mockResolvedValue(COMPLETE);
+    render(<RecordingPlayer sessionId="s-ended" createTerminal={factory} startAt={90_000} />);
+
+    expect(await screen.findByText("1:10 / 1:10")).toBeInTheDocument();
+  });
+
   it("hides the typed input until it is switched on, then lists it with its times", async () => {
     await loaded();
 

@@ -206,7 +206,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-type Options = { place?: "page" | "tab"; readOnly?: boolean; onOpenInSessions?: () => void };
+type Options = { place?: "page" | "tab"; readOnly?: boolean; onOpenInSessions?: () => void; at?: string };
 
 function renderNew(options: Options = {}) {
   chat = new Chat();
@@ -230,6 +230,7 @@ function renderOn(
       place={options.place ?? "page"}
       readOnly={options.readOnly ?? false}
       onOpenInSessions={options.onOpenInSessions}
+      at={options.at}
     />,
   );
   act(() => {
@@ -325,6 +326,61 @@ describe("Conversation", () => {
     const partial = screen.getByTestId("partial-reply");
     expect(items[5].compareDocumentPosition(partial) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(partial).toHaveTextContent("Almost");
+  });
+
+  describe("at a moment", () => {
+    // The person asks at 10:00, the agent answers with its calls at 10:02, and the turn stops at 10:06.
+    const ROWS = [
+      USER_ROW,
+      { ...AGENT_ROW, created_at: "2026-12-13T10:02:00Z" },
+      { ...LIST_ROW, created_at: "2026-12-13T10:02:01Z" },
+      { ...NOTE_ROW, created_at: "2026-12-13T10:06:00Z" },
+    ];
+
+    it("scrolls the first item at or after the moment into view, once", () => {
+      const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+      renderOn({ rows: ROWS, at: "2026-12-13T10:01:00Z" });
+
+      const items = within(screen.getByRole("log")).getAllByTestId(/^item-/);
+      expect(items.map((item) => item.dataset.rowTime)).toEqual([
+        "2026-12-13T10:00:00Z",
+        "2026-12-13T10:02:00Z",
+        "2026-12-13T10:02:00Z",
+        "2026-12-13T10:02:00Z",
+        "2026-12-13T10:02:00Z",
+        "2026-12-13T10:06:00Z",
+      ]);
+      expect(scroll.mock.contexts).toEqual([items[1]]);
+      expect(scroll).toHaveBeenCalledWith({ block: "center" });
+
+      act(() =>
+        latest().receive({
+          type: "rows",
+          rows: [{ ...USER_ROW, seq: 7, created_at: "2026-12-13T10:07:00Z" }],
+          turn_in_progress: true,
+          totals: { input_tokens: 10, output_tokens: 5, cost_microusd: 100 },
+          ended_at: null,
+        }),
+      );
+      expect(within(screen.getByRole("log")).getAllByTestId(/^item-/)).toHaveLength(7);
+      expect(scroll).toHaveBeenCalledTimes(1);
+    });
+
+    it("scrolls to the end when nothing is at or after the moment", () => {
+      const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+      renderOn({ rows: ROWS, at: "2026-12-13T10:30:00Z" });
+
+      const items = within(screen.getByRole("log")).getAllByTestId(/^item-/);
+      expect(scroll.mock.contexts).toEqual([items.at(-1)]);
+      expect(scroll).toHaveBeenCalledWith({ block: "end" });
+    });
+
+    it("does not scroll without a moment", () => {
+      const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+      renderOn({ rows: ROWS });
+
+      expect(scroll).not.toHaveBeenCalled();
+    });
   });
 
   it("wires a card to approve, edit and reject", async () => {

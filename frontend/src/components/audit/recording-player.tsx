@@ -41,14 +41,17 @@ type Phase = { kind: "loading"; loaded: number } | { kind: "failed"; detail: str
 
 /**
  * The replay of an ended session: it reads the whole recording, then plays its output into a read-only terminal of
- * the recorded size, in a pane that scrolls when that is wider. Typed input is listed only when switched on.
+ * the recorded size, in a pane that scrolls when that is wider. Typed input is listed only when switched on. Given
+ * `startAt`, ms into the recording, it starts there.
  */
 export function RecordingPlayer({
   sessionId,
   createTerminal = createViewXterm,
+  startAt,
 }: {
   sessionId: string;
   createTerminal?: ViewTerminalFactory;
+  startAt?: number;
 }) {
   const [phase, setPhase] = useState<Phase>({ kind: "loading", loaded: 0 });
 
@@ -85,11 +88,21 @@ export function RecordingPlayer({
     const text = Object.hasOwn(RECORDING_TEXTS, phase.detail) ? RECORDING_TEXTS[phase.detail] : messageFor(phase.detail);
     return <Alert variant="destructive">{text}</Alert>;
   }
-  return <Replay recording={phase.recording} createTerminal={createTerminal} />;
+  return <Replay recording={phase.recording} createTerminal={createTerminal} startAt={startAt} />;
 }
 
-function Replay({ recording, createTerminal }: { recording: Recording; createTerminal: ViewTerminalFactory }) {
+function Replay({
+  recording,
+  createTerminal,
+  startAt,
+}: {
+  recording: Recording;
+  createTerminal: ViewTerminalFactory;
+  startAt?: number;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  // Read once, when the player is first made: a later prop does not move it.
+  const start = useRef(startAt);
   const player = useRef<Player | null>(null);
   const [state, setState] = useState<PlayerState | null>(null);
   const [showTyped, setShowTyped] = useState(false);
@@ -109,6 +122,8 @@ function Replay({ recording, createTerminal }: { recording: Recording; createTer
       handle.terminal.open(el);
       const p = new Player(handle.terminal, recording, setState);
       player.current = p;
+      if (start.current !== undefined) p.seek(Math.min(start.current, p.state().durationMs));
+      start.current = undefined;
       dispose = () => {
         p.dispose();
         handle.dispose();

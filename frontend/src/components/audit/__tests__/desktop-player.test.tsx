@@ -79,6 +79,38 @@ describe("DesktopPlayer", () => {
     expect(screen.getByText("0:30 / 1:05")).toBeInTheDocument();
   });
 
+  it("seeks to the moment it is given once loaded, and only once", async () => {
+    vi.mocked(fetchRecording).mockResolvedValue(bytes(DUMP + RECORDING_MARKER));
+    render(<DesktopPlayer sessionId="s-1" createPlayer={factory} startAt={30_000} />);
+    await screen.findByRole("button", { name: "Play" });
+    const seek = vi.spyOn(recording(), "seek");
+
+    act(() => recording().progress(65_000));
+    expect(seek).not.toHaveBeenCalled();
+    act(() => recording().load());
+    expect(seek).toHaveBeenCalledTimes(1);
+    expect(recording().position).toBe(30_000);
+    expect(screen.getByText("0:30 / 1:05")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByRole("slider", { name: "Position" }), { target: { value: "10000" } });
+    act(() => recording().load());
+    expect(seek).toHaveBeenCalledTimes(2);
+    expect(recording().position).toBe(10_000);
+  });
+
+  it("seeks no further than the end", async () => {
+    vi.mocked(fetchRecording).mockResolvedValue(bytes(DUMP + RECORDING_MARKER));
+    render(<DesktopPlayer sessionId="s-1" createPlayer={factory} startAt={90_000} />);
+    await screen.findByRole("button", { name: "Play" });
+
+    act(() => {
+      recording().progress(65_000);
+      recording().load();
+    });
+
+    expect(recording().position).toBe(65_000);
+  });
+
   it("scales the screen down to the width of its box", async () => {
     await renderLoaded();
     const box = screen.getByTestId("desktop-replay");
