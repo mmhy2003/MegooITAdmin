@@ -35,6 +35,17 @@ const WAITING: ProposalSummary = {
   state: "waiting",
   created_at: "2026-12-13T10:01:00Z",
   approvers: [],
+  reader: {
+    may_approve: true,
+    may_edit: true,
+    may_reject: true,
+    blocked_by: null,
+    approvals_needed: 1,
+    approvals_given: 0,
+    code_needed: false,
+  },
+  expires_at: "2026-12-13T10:16:00Z",
+  session_person: "Ada",
 };
 
 let tabs: ChatTab[] = [];

@@ -70,6 +70,7 @@ function proposal(extra: Partial<Proposal> = {}): Proposal {
     own_session: true,
     expires_at: "2026-12-13T10:15:00Z",
     reader: READER,
+    session_person: "Ada",
     ...extra,
   };
 }

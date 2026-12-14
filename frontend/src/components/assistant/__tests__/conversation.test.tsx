@@ -133,6 +133,7 @@ function proposal(extra: Partial<Proposal> = {}): Proposal {
     own_session: true,
     expires_at: "2026-12-13T10:16:00Z",
     reader: READER,
+    session_person: "Ada",
     ...extra,
   };
 }
@@ -350,6 +351,9 @@ describe("Conversation", () => {
       state: "rejected",
       created_at: "2026-12-13T10:01:00Z",
       approvers: [],
+      reader: READER,
+      expires_at: null,
+      session_person: "Ada",
     };
     route("GET", "/proposals/pr1", proposal({ state: "rejected" }));
     const { user } = renderOn({ rows: [USER_ROW], proposals: [summary] });
