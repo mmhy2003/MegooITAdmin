@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { formatCost } from "@/components/assistant/conversation";
 import { AgentSessionsList } from "@/components/audit/agent-sessions-list";
+import { ApprovalsView } from "@/components/audit/approvals-view";
 import { ChainView } from "@/components/audit/chain-view";
 import type { ExtraColumn } from "@/components/audit/event-rows";
 import { EventTimeline } from "@/components/audit/event-timeline";
@@ -11,7 +12,6 @@ import { SessionsList } from "@/components/audit/sessions-list";
 import type { Me } from "@/components/profile/profile-page";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { AuditEvent } from "@/lib/audit/api";
@@ -93,11 +93,7 @@ function SessionsView({ reader, agent }: { reader: Reader & { role: NonNullable<
 function ViewBody({ view, reader, agentSessions }: { view: AuditView; reader: Reader; agentSessions: boolean }) {
   switch (view) {
     case "approvals":
-      return (
-        <Card>
-          <CardContent className="text-sm text-muted-foreground">Approvals view</CardContent>
-        </Card>
-      );
+      return <ApprovalsView reader={reader} />;
     case "human":
       return (
         <EventTimeline basePath="/audit" baseQuery={{ view }} fixed={{ actor_type: "human" }} reader={reader} />

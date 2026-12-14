@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditPage } from "@/components/audit/audit-page";
 import type { PlatformRole } from "@/lib/access";
 import { apiFetch } from "@/lib/api";
-import type { AgentSessionPage, AuditEvent, AuditOptions, ChainOut, EventPage } from "@/lib/audit/api";
+import type { AgentSessionPage, AuditEvent, AuditOptions, ChainOut, EventPage, StoryPage } from "@/lib/audit/api";
 import type { SessionList } from "@/lib/remote-sessions";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
@@ -24,6 +24,7 @@ const OPTIONS: AuditOptions = {
   tags: [],
 };
 const NO_AGENT_SESSIONS: AgentSessionPage = { items: [], next_before: null };
+const NO_STORIES: StoryPage = { items: [], next_before: null };
 const CHAIN: ChainOut = {
   root: {
     kind: "alert",
@@ -85,6 +86,7 @@ function mockMe(platform_role: PlatformRole | null) {
     if (path === "/audit/options") return OPTIONS;
     if (path.startsWith("/audit/agent-sessions")) return NO_AGENT_SESSIONS;
     if (path.startsWith("/audit/chain")) return CHAIN;
+    if (path.startsWith("/audit/approvals")) return NO_STORIES;
     throw new Error(`unexpected ${path}`);
   });
 }
@@ -177,12 +179,18 @@ describe("AuditPage", () => {
     expect(new URLSearchParams(path.split("?")[1]).get("actor_type")).toBe("human");
   });
 
-  it("holds the Approvals view's place", async () => {
-    query("view=approvals");
+  it("shows the proposals in the Approvals view", async () => {
+    query("view=approvals&outcome=waiting");
     mockMe(null);
     render(<AuditPage />);
 
-    expect(await screen.findByText("Approvals view")).toBeInTheDocument();
+    expect(await screen.findByText("No proposals match these filters")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Approvals" })).toHaveAttribute("aria-selected", "true");
+    const [path] = vi
+      .mocked(apiFetch)
+      .mock.calls.map(([p]) => p)
+      .filter((p) => p.startsWith("/audit/approvals"));
+    expect(new URLSearchParams(path.split("?")[1]).get("outcome")).toBe("waiting");
     expect(eventPaths()).toHaveLength(0);
   });
 
