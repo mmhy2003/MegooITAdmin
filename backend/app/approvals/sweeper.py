@@ -1,6 +1,6 @@
 """The expiry of undecided approvals. Every INTERVAL seconds the sweeper marks the pending approvals past their
 expires_at as expired, in one transaction with one approval.expired event per tool call. A decided row is not touched:
-the database refuses to change it anyway."""
+the database refuses to change it anyway. After a sweep that expired rows, the inbox sockets are told to look."""
 
 import asyncio
 import logging
@@ -11,7 +11,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.approvals import actions
+from app.approvals import actions, inbox_live
 from app.approvals.models import Approval
 from app.audit import Actor, AuditChainBusy, Event, Target, record
 from app.core.db import SessionLocal
@@ -60,6 +60,7 @@ async def sweep(sessions: async_sessionmaker[AsyncSession] = SessionLocal) -> in
                 ),
             )
         await db.commit()
+    await inbox_live.changed()
     return len(expired)
 
 

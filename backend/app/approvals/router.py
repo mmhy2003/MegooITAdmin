@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import select
 
 from app.access.deps import CurrentAccess, require_group_visible, require_owner
-from app.approvals import actions, service, views
+from app.approvals import actions, inbox_live, service, views
 from app.approvals.policy import apply, policy_of
 from app.approvals.schemas import (
     ApprovalPolicy,
@@ -31,6 +31,13 @@ from app.core.db import DbSession
 from app.inventory.models import ServerGroup
 
 router = APIRouter(tags=["approvals"])
+
+
+async def announce(db: DbSession) -> None:
+    """Commits the decision, then tells the inbox sockets to look: a hint before the commit could make them read the
+    old rows. audited() reads session.info, which survives the commit."""
+    await db.commit()
+    await inbox_live.changed()
 
 
 @router.get("/proposals")
@@ -75,6 +82,7 @@ async def approve_proposal(
     refusal = await service.approve(db, request, user, access, proposal_id, body.code)
     if refusal is not None:
         return refused(refusal)
+    await announce(db)
     proposal = await views.read_proposal(db, access, proposal_id)
     assert proposal is not None  # the service found it readable
     return proposal
@@ -103,6 +111,7 @@ async def edit_command(
     if refusal is not None:
         # Returned, not raised, so the transaction commits with the event of the refusal.
         return JSONResponse({"detail": refusal}, status_code=422)
+    await announce(db)
     proposal = await views.read_proposal(db, access, proposal_id)
     assert proposal is not None  # the service found it readable
     return proposal
@@ -119,6 +128,7 @@ async def reject_proposal(
     """The Owner, an Admin of the proposal's group or the person whose agent session made it rejects all of it, with
     a reason the agent is told. 409 withdrawn, or already_decided when no row waits for a decision."""
     await service.reject(db, request, user, access, proposal_id, body.reason)
+    await announce(db)
     proposal = await views.read_proposal(db, access, proposal_id)
     assert proposal is not None  # the service found it readable
     return proposal
