@@ -19,6 +19,9 @@ SOCKETS: dict[str, str] = {
     "/api/ws/agent-session": (
         "an agent session's rows, proposals and partial reply, for its person, the Owner and Auditors"
     ),
+    "/api/ws/approvals": (
+        "the number of proposals the person may approve now, and a stamp that changes with their waiting proposals"
+    ),
 }
 
 
