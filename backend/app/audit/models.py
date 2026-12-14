@@ -1,8 +1,9 @@
-"""The audit tables: the append-only, hash-chained audit_log and the one-row head of its chain.
+"""The audit tables: the append-only, hash-chained audit_log, the one-row head of its chain and people's saved views.
 
 audit_log has no foreign keys: an event keeps the IDs and names as they were, so it survives their deletion.
 """
 
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -11,11 +12,15 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     DateTime,
+    ForeignKeyConstraint,
     Index,
     LargeBinary,
     PrimaryKeyConstraint,
     SmallInteger,
     Text,
+    Uuid,
+    false,
+    func,
     text,
 )
 from sqlalchemy.dialects.postgresql import INET, JSONB
@@ -68,6 +73,30 @@ class AuditEvent(Base):
 
 
 Index("audit_log_time_idx", AuditEvent.time.desc())
+Index("audit_log_actor_id_time_idx", AuditEvent.actor_id, AuditEvent.time.desc())
+Index("audit_log_on_behalf_of_id_time_idx", AuditEvent.on_behalf_of_id, AuditEvent.time.desc())
+Index("audit_log_target_time_idx", AuditEvent.target_type, AuditEvent.target_id, AuditEvent.time.desc())
+Index("audit_log_action_time_idx", AuditEvent.action, AuditEvent.time.desc())
+# The chain looks events up by the IDs in their context.
+Index("audit_log_context_idx", AuditEvent.context, postgresql_using="gin", postgresql_ops={"context": "jsonb_path_ops"})
+
+# The text of an event a search looks in: the names, the reason, and the string values of result detail and change.
+SEARCH_TEXT = func.audit_search_text(
+    AuditEvent.action,
+    AuditEvent.actor_name,
+    AuditEvent.on_behalf_of_name,
+    AuditEvent.target_name,
+    AuditEvent.reason,
+    AuditEvent.result_detail,
+    AuditEvent.change,
+)
+# Substring search over SEARCH_TEXT (pg_trgm): a search serves from it only with this very expression.
+Index(
+    "audit_log_search_idx",
+    SEARCH_TEXT.label("search_text"),
+    postgresql_using="gin",
+    postgresql_ops={"search_text": "gin_trgm_ops"},
+)
 
 
 class AuditChainHead(Base):
@@ -80,6 +109,28 @@ class AuditChainHead(Base):
     seq: Mapped[int] = mapped_column(BigInteger)
     hash: Mapped[bytes] = mapped_column(LargeBinary)
     time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AuditSavedView(Base):
+    """A person's saved view: the filters of one Audit page view under a name, private or shared."""
+
+    __tablename__ = "audit_saved_views"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="audit_saved_views_pkey"),
+        ForeignKeyConstraint(["owner_id"], ["users.id"], ondelete="CASCADE", name="audit_saved_views_owner_id_fkey"),
+        CheckConstraint("char_length(name) BETWEEN 1 AND 80", name="audit_saved_views_name_check"),
+        CheckConstraint("view IN ('timeline', 'approvals', 'human', 'ai')", name="audit_saved_views_view_check"),
+        Index("audit_saved_views_owner_id_name_key", "owner_id", text("lower(name)"), unique=True),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
+    owner_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    name: Mapped[str] = mapped_column(Text)
+    shared: Mapped[bool] = mapped_column(Boolean, server_default=false())
+    view: Mapped[str] = mapped_column(Text)
+    filters: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 # The columns an event's hash covers, besides seq, time and prev_hash. Event.columns() gives exactly these.
