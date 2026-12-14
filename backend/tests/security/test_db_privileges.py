@@ -87,6 +87,12 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "executions": frozenset({"SELECT"}),
     # An allowlist entry is added and removed by a person, and kept as the record.
     "command_allowlist": frozenset({"SELECT", "INSERT"}),
+    # The sender marks a proposal once its notices are queued, and prunes old marks.
+    "proposal_dispatches": frozenset({"SELECT", "INSERT", "DELETE"}),
+    # The first look of a person at a waiting proposal, kept as the record.
+    "proposal_views": frozenset({"SELECT", "INSERT"}),
+    # The Owner sets the App address in place; the migration inserts its one row.
+    "notification_settings": frozenset({"SELECT", "UPDATE"}),
 }
 # An approval's decision is set in place, never what it asks to run.
 DECISION_COLUMNS = (
