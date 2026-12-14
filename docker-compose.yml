@@ -210,6 +210,8 @@ services:
       # The gateway's own token for the executor's vault door.
       VAULT_TOKEN: ${VAULT_TOKEN_GATEWAY:?VAULT_TOKEN_GATEWAY is not set. Run make up or see .env.example}
       VAULT_DOOR_URL: http://vault-door:8101
+      # Only the approvals inbox's hint: "look now", with no data about any proposal.
+      VALKEY_URL: valkey://valkey:6379/0
     networks:
       core:
         aliases: [gateway-core]

@@ -2,7 +2,8 @@
 the tool call is recorded with one approval per step and server and the event approval.requested, in one transaction.
 Then the call waits for people's decision, and once every approval is approved the steps run in order, one server
 after the other, through the executor's door, stopping at the first failure. The run is shielded: a caller that goes
-away once it started no longer stops it. The tool call's end and its event are one more transaction.
+away once it started no longer stops it. The tool call's end and its event are one more transaction. After the commit
+that records a proposal with approvals, and after the one that ends it, the approvals inbox is told to look.
 
 A plan names servers of one group and ordered steps, each with its class. The secrets every step names must be usable
 on every server; an agent session has at most MAX_PENDING proposals waiting. A step is covered by a live allowlist
@@ -23,6 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.models import ToolCall
+from app.approvals import inbox_live
 from app.approvals.models import AllowlistEntry, Approval
 from app.audit import Result, RiskClass, Source
 from app.audit import record as record_event
@@ -348,16 +350,19 @@ async def propose(
         group_id = None if plan is None else plan.group_id
         return await _ended(sessions, identity, spec, sent, risk_class, outcome, group_id, source)
 
+    asked = len(covered) < len(plan.steps) * len(plan.servers)
     decision: waiting.Decision = waiting.Approved(())
-    if len(covered) < len(plan.steps) * len(plan.servers):
+    if asked:
+        await inbox_live.changed()
         decision = await waiting.wait(sessions, tool_call_id, context.caller_gone)
     if isinstance(decision, waiting.Approved):
         run = asyncio.create_task(
-            _run(sessions, identity, spec, plan, tool_call_id, decision.rows, covered, context.door, source)
+            _run(sessions, identity, spec, plan, tool_call_id, decision.rows, covered, context.door, source, asked)
         )
         return await asyncio.shield(run)
     outcome = _undecided_outcome(spec.name, plan, decision)
     await _finish(sessions, identity, spec, plan, tool_call_id, outcome, source)
+    await inbox_live.changed()
     return dataclasses.replace(outcome.answer, tool_call_id=tool_call_id), outcome.detail or outcome.state
 
 
@@ -441,9 +446,11 @@ async def _run(
     covered: dict[tuple[int, UUID], UUID],
     door: ExecutorDoor,
     source: Source,
+    asked: bool,
 ) -> tuple[Answer, str]:
     """Runs each step on each server in run order, each on its approval (an edited one's command) or its allowlist
-    entry, until the first failure; the rest is not run. Then ends the tool call as run, saying where it stopped."""
+    entry, until the first failure; the rest is not run. Then ends the tool call as run, saying where it stopped, and
+    tells the inbox when approvals were `asked`: here, so that it is told even when the caller went away."""
     rows = {(row.step, row.server_id): row for row in approved}
     ran = Ran()
     executions: list[dict[str, Any]] = []
@@ -519,4 +526,6 @@ async def _run(
         answer=Answer(True, plan.shape(ran), tool_call_id),
     )
     await _finish(sessions, identity, spec, plan, tool_call_id, outcome, source)
+    if asked:
+        await inbox_live.changed()
     return outcome.answer, "run"
