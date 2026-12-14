@@ -65,18 +65,18 @@ def window(f: Filters, now: datetime) -> tuple[datetime, datetime | None]:
     return f.since, f.until
 
 
-def scope(access: Access) -> ColumnElement[bool]:
+def scope(access: Access, event: type[AuditEvent] = AuditEvent) -> ColumnElement[bool]:
     """The events the reader may see: all of them with a platform role, else their own activity and the events of
-    the groups where they are Admin."""
+    the groups where they are Admin. `event` is audit_log or an alias of it, for a subquery."""
     if access.platform_role is not None:
         return true()
     me = str(access.user_id)
     admin_groups = [str(gid) for gid, grant in access.groups.items() if grant.role == GroupRole.ADMIN]
     return or_(
-        and_(AuditEvent.actor_type == "human", AuditEvent.actor_id == me),
-        AuditEvent.on_behalf_of_id == me,
-        *[AuditEvent.context.contains({"server_group_id": gid}) for gid in admin_groups],
-        and_(AuditEvent.target_type == "server_group", AuditEvent.target_id.in_(admin_groups)),
+        and_(event.actor_type == "human", event.actor_id == me),
+        event.on_behalf_of_id == me,
+        *[event.context.contains({"server_group_id": gid}) for gid in admin_groups],
+        and_(event.target_type == "server_group", event.target_id.in_(admin_groups)),
     )
 
 

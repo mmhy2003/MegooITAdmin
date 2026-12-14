@@ -66,6 +66,34 @@ class NodeOut(BaseModel):
     items: list[Annotated[EventItem | NodeItem, Field(discriminator="type")]]
 
 
+class StorySummary(BaseModel):
+    id: str
+    requested_at: datetime
+    profile: str | None
+    model: str | None
+    person: dict[str, str | None] | None  # {id, name}
+    servers: list[str]
+    first: str | None
+    steps: int
+    risk_class: str | None
+    outcome: str
+    decided_by: list[str]
+    seconds_to_decision: int | None
+
+
+class Story(StorySummary):
+    reason: str | None
+    expected_effect: str | None
+    undo: str | None
+    events: list[EventOut]
+    next: EventOut | None
+
+
+class StoryPage(BaseModel):
+    items: list[StorySummary]
+    next_before: str | None
+
+
 class ChainOut(BaseModel):
     root: NodeOut | None
     count: int
@@ -120,3 +148,13 @@ def chain_out(chain: Chain) -> ChainOut:
         last_time=chain.last_time,
         truncated=chain.truncated,
     )
+
+
+def summary_out(folded: dict[str, Any]) -> StorySummary:
+    return StorySummary.model_validate({key: folded[key] for key in StorySummary.model_fields})
+
+
+def story_out(folded: dict[str, Any]) -> Story:
+    events = [event_out(e) for e in folded["events"]]
+    after = event_out(folded["next"]) if folded["next"] is not None else None
+    return Story.model_validate({**folded, "events": events, "next": after})

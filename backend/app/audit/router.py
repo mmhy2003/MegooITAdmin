@@ -11,10 +11,22 @@ from pydantic import ValidationError
 
 from app.access.deps import CurrentAccess
 from app.approvals.models import Execution
-from app.audit import reading, tree
+from app.audit import approval_stories, reading, tree
 from app.audit.events import ActorType, Result, RiskClass
-from app.audit.schemas import ChainOut, EventOut, EventPage, OutputOut, chain_out, event_out
+from app.audit.schemas import (
+    ChainOut,
+    EventOut,
+    EventPage,
+    OutputOut,
+    Story,
+    StoryPage,
+    chain_out,
+    event_out,
+    story_out,
+    summary_out,
+)
 from app.audit.searches import record_search
+from app.audit.tree import Outcome
 from app.auth.deps import CurrentUser
 from app.core.db import DbSession
 
@@ -72,6 +84,13 @@ def filters_of(
 EventFilters = Annotated[reading.Filters, Depends(filters_of)]
 
 
+def searched_filters(f: reading.Filters) -> dict:
+    """The filters a search is recorded with: those set, without the search text, which is recorded apart."""
+    filters = f.model_dump(by_alias=True, exclude_none=True, mode="json")
+    filters.pop("q", None)
+    return filters
+
+
 @router.get("/events")
 async def list_events(
     request: Request,
@@ -83,9 +102,7 @@ async def list_events(
     before: str | None = None,
 ) -> EventPage:
     events, next_before = await reading.page(db, access, f, limit=limit, before=before)
-    filters = f.model_dump(by_alias=True, exclude_none=True, mode="json")
-    filters.pop("q", None)
-    await record_search(db, request, user, "events", filters, f.q, len(events))
+    await record_search(db, request, user, "events", searched_filters(f), f.q, len(events))
     return EventPage(items=[event_out(e) for e in events], next_before=next_before)
 
 
@@ -116,3 +133,26 @@ async def read_chain(request: Request, event: int, db: DbSession, user: CurrentU
     chain = tree.build_chain(await reading.chain_events(db, access, start), start)
     await record_search(db, request, user, "chain", {"event": event}, None, chain.count)
     return chain_out(chain)
+
+
+@router.get("/approvals")
+async def list_stories(
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+    access: CurrentAccess,
+    f: EventFilters,
+    outcome: Outcome | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    before: str | None = None,
+) -> StoryPage:
+    """The proposals the filters find, newest first, each with the summary of its story."""
+    folded, next_before = await approval_stories.stories(db, access, f, outcome, limit=limit, before=before)
+    filters = searched_filters(f) | ({"outcome": outcome} if outcome is not None else {})
+    await record_search(db, request, user, "approvals", filters, f.q, len(folded))
+    return StoryPage(items=[summary_out(s) for s in folded], next_before=next_before)
+
+
+@router.get("/approvals/{tool_call_id}")
+async def read_story(tool_call_id: str, db: DbSession, access: CurrentAccess) -> Story:
+    return story_out(await approval_stories.story(db, access, tool_call_id))
