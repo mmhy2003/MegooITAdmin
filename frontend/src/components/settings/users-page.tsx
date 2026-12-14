@@ -1,6 +1,7 @@
 "use client";
 
 import { MoreHorizontal, UserPlus } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { formatTime } from "@/components/profile/profile-page";
 import { AccessDialog } from "@/components/settings/access-dialog";
@@ -24,9 +25,9 @@ import { messageFor } from "@/lib/auth/messages";
 
 /** The menu items of a person's row, by the account's status. */
 const ACTIONS: Record<UserRow["status"], string[]> = {
-  active: ["Change access", "Reset two-step verification", "Disable"],
-  invited: ["Change access", "New invite link", "Disable"],
-  disabled: ["Change access", "Enable"],
+  active: ["Change access", "Reset two-step verification", "Disable", "Audit"],
+  invited: ["Change access", "New invite link", "Disable", "Audit"],
+  disabled: ["Change access", "Enable", "Audit"],
 };
 
 function statusOf(row: UserRow): string {
@@ -38,6 +39,7 @@ function statusOf(row: UserRow): string {
 
 /** The Users tab of Settings: every account, its access and status, and the Owner's invite. */
 export function UsersPage({ currentUserId }: { currentUserId: string }) {
+  const router = useRouter();
   const [rows, setRows] = useState<UserRow[] | null>(null);
   const [groups, setGroups] = useState<ServerGroup[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -114,6 +116,8 @@ export function UsersPage({ currentUserId }: { currentUserId: string }) {
         return () => setChanging(row);
       case "Disable":
         return () => setDisabling(row);
+      case "Audit":
+        return () => router.push(`/audit?person=${row.id}`);
       case "Enable":
         return () => void post(row, "enable", `${row.name} can sign in again.`);
       case "Reset two-step verification":

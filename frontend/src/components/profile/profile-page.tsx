@@ -1,6 +1,8 @@
 "use client";
 
+import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { EventTimeline } from "@/components/audit/event-timeline";
 import { AuthenticatorDialog } from "@/components/profile/authenticator-dialog";
 import { PasswordDialog } from "@/components/profile/password-dialog";
 import { RecoveryCodesDialog } from "@/components/profile/recovery-codes-dialog";
@@ -13,6 +15,7 @@ import { type GrantOut, PERMISSION_LABELS, PERMISSIONS, ROLE_LABELS } from "@/li
 import { ApiError, apiFetch } from "@/lib/api";
 import type { SessionUser } from "@/lib/auth/gate";
 import { messageFor } from "@/lib/auth/messages";
+import { cn } from "@/lib/utils";
 
 /** What `GET /api/auth/me` answers. */
 export type Me = {
@@ -22,6 +25,13 @@ export type Me = {
   recovery_codes_left: number;
   grants: GrantOut[];
 };
+
+const TAB = "-mb-px border-b-2 px-3 py-2 text-sm font-medium";
+
+const TABS = [
+  { tab: "profile", label: "Profile" },
+  { tab: "audit", label: "Audit" },
+] as const;
 
 const TIME_FORMAT = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
 
@@ -62,8 +72,13 @@ function AccessList({ me }: { me: Me }) {
   );
 }
 
-/** The Profile and security page: the account, its password and its second factor. */
+/**
+ * The Profile and security page: the account, its password and its second factor on Profile, and one's own activity
+ * on Audit (`?tab=audit`).
+ */
 export function ProfilePage() {
+  const router = useRouter();
+  const audit = useSearchParams().get("tab") === "audit";
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -103,7 +118,32 @@ export function ProfilePage() {
     <div className="space-y-6">
       {error && <Alert variant="destructive">{messageFor(error)}</Alert>}
       {notice && <Alert>{notice}</Alert>}
-      {me && (
+      <div role="tablist" aria-label="Profile" className="flex gap-1 border-b">
+        {TABS.map(({ tab, label }) => {
+          const selected = (tab === "audit") === audit;
+          return (
+            <button
+              key={tab}
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              className={cn(TAB, selected ? "border-ring text-foreground" : "border-transparent text-muted-foreground")}
+              onClick={() => router.replace(tab === "audit" ? "/profile?tab=audit" : "/profile", { scroll: false })}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+      {me && audit && (
+        <EventTimeline
+          basePath="/profile"
+          baseQuery={{ tab: "audit" }}
+          fixed={{ person: me.user.id }}
+          reader={{ role: me.user.platform_role, userId: me.user.id }}
+        />
+      )}
+      {me && !audit && (
         <div className="grid gap-6 lg:grid-cols-2">
           <Card>
             <CardHeader>

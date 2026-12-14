@@ -3,12 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { ReactElement, ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { formatTime } from "@/components/profile/profile-page";
+import { formatTime, type Me } from "@/components/profile/profile-page";
 import { ServerPage } from "@/components/servers/server-page";
 import { TerminalProvider } from "@/components/terminal/terminal-provider";
 import { useRefresh } from "@/hooks/use-refresh";
 import type { Alert } from "@/lib/alerts";
 import { ApiError, apiFetch } from "@/lib/api";
+import type { AuditEvent, AuditOptions } from "@/lib/audit/api";
 import type { ChecksResponse, Container } from "@/lib/checks";
 import type { ConnectionTestResult, Server } from "@/lib/servers";
 import { stubFactory } from "@/lib/terminal/__tests__/stub-terminal";
@@ -237,6 +238,45 @@ const ALERTS: Alert[] = [
   alertOf("a-3", { state: "resolved", fired_at: "2026-11-26T08:00:00Z", resolved_at: "2026-11-26T08:30:00Z" }),
 ];
 
+const ME: Me = {
+  user: { id: "u-ada", name: "Ada Admin", email: "ada@example.com", platform_role: null },
+  password_changed_at: "2026-11-20T09:30:00Z",
+  totp_confirmed_at: null,
+  recovery_codes_left: 10,
+  grants: [],
+};
+
+const AUDIT_OPTIONS: AuditOptions = {
+  people: [],
+  profiles: [],
+  models: [],
+  systems: [],
+  categories: [],
+  actions: [],
+  servers: [],
+  groups: [],
+  tags: [],
+};
+
+const AUDIT_EVENT: AuditEvent = {
+  seq: 7,
+  time: "2026-12-01T09:00:00Z",
+  actor: { type: "human", id: "u-ada", name: "Ada Admin", details: {} },
+  on_behalf_of: null,
+  action: "session.ssh_started",
+  category: "sessions",
+  target: { type: "server", id: "s-1", name: "db-01" },
+  context: {},
+  source: { ip: null, user_agent: null, auth_method: null, mfa: null },
+  reason: null,
+  change: null,
+  result: "success",
+  result_detail: null,
+  risk_class: null,
+  hash: "aa",
+  prev_hash: "bb",
+};
+
 let push: ReturnType<typeof vi.fn>;
 let replace: ReturnType<typeof vi.fn>;
 
@@ -269,6 +309,9 @@ function mockApi(
     if (path === "/ssh/public-key") return { public_key: "ssh-ed25519 AAAAplatform megooitadmin" };
     if (path === "/server-groups") return [];
     if (path === "/server-tags") return [];
+    if (path === "/auth/me") return ME;
+    if (path === "/audit/options") return AUDIT_OPTIONS;
+    if (path.startsWith("/audit/events?")) return { items: [AUDIT_EVENT], next_before: null };
     throw new Error(`unexpected ${path}`);
   });
 }
@@ -647,11 +690,40 @@ describe("ServerPage", () => {
 
     await screen.findByRole("heading", { name: "db-01", level: 2 });
     await refreshNow();
-    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Overview"]);
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Overview", "Audit"]);
     expect(screen.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
     for (const name of CARDS) expect(screen.queryByRole("heading", { name })).not.toBeInTheDocument();
     expect(card("Connection").getByText("Address")).toBeInTheDocument();
     expect(checkReads()).toHaveLength(0);
+  });
+
+  it("shows a Windows server's events with server=<id> on its Audit tab", async () => {
+    setTab("audit");
+    mockApi({ ...DB, os: "windows", port: 3389, host_key_state: "none" });
+    render(<ServerPage serverId="s-1" />);
+
+    const tab = await screen.findByRole("tab", { name: "Audit" });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(await within(screen.getByRole("tabpanel")).findByText("session.ssh_started")).toBeInTheDocument();
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "server-tab-audit");
+    expect(screen.queryByRole("heading", { name: "Connection" })).not.toBeInTheDocument();
+    const reads = vi.mocked(apiFetch).mock.calls.map(([path]) => path).filter((p) => p.startsWith("/audit/events?"));
+    expect(reads.length).toBeGreaterThan(0);
+    for (const path of reads) expect(new URLSearchParams(path.split("?")[1]).get("server")).toBe("s-1");
+  });
+
+  it("opens the Audit tab by replacing the address, and leaves it without its filters", async () => {
+    setTab("audit", "1h");
+    mockApi(PINNED);
+    render(<ServerPage serverId="s-1" />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: "Overview" }));
+    expect(replace).toHaveBeenLastCalledWith("/servers/s-1", { scroll: false });
+    await user.click(screen.getByRole("tab", { name: "Audit" }));
+    expect(replace).toHaveBeenLastCalledWith("/servers/s-1?tab=audit", { scroll: false });
+    await user.click(screen.getByRole("tab", { name: "Performance" }));
+    expect(replace).toHaveBeenLastCalledWith("/servers/s-1?tab=performance", { scroll: false });
   });
 
   it("shows the containers grouped by Compose project on the Containers tab", async () => {
@@ -694,6 +766,7 @@ describe("ServerPage", () => {
       "Performance",
       "Containers (4)",
       "Alerts",
+      "Audit",
     ]);
     expect(screen.getByRole("tab", { name: "Performance" })).toHaveAttribute("aria-selected", "false");
     expect(screen.queryByText(/performance tab/)).not.toBeInTheDocument();
@@ -711,6 +784,7 @@ describe("ServerPage", () => {
       "Containers (4)",
       "Logs",
       "Alerts",
+      "Audit",
     ]);
     expect(screen.queryByText(/logs tab/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Logs" }));
@@ -765,6 +839,7 @@ describe("ServerPage", () => {
       "Containers (4)",
       "Logs",
       "Alerts",
+      "Audit",
     ]);
     expect(screen.queryByText(/processes tab/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Processes" }));
@@ -806,6 +881,7 @@ describe("ServerPage", () => {
       "Services",
       "Containers (4)",
       "Alerts",
+      "Audit",
     ]);
     expect(screen.queryByText(/services tab/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "Services" }));

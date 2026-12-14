@@ -7,7 +7,8 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ServerAlertBanner } from "@/components/alerts/server-alert-banner";
 import { ServerAlertsTab } from "@/components/alerts/server-alerts-tab";
-import { formatTime } from "@/components/profile/profile-page";
+import { EventTimeline } from "@/components/audit/event-timeline";
+import { formatTime, type Me } from "@/components/profile/profile-page";
 import { CertificatesCard } from "@/components/servers/checks/certificates-card";
 import { ContainersSummaryCard } from "@/components/servers/checks/containers-summary-card";
 import { ContainersTab } from "@/components/servers/checks/containers-tab";
@@ -36,6 +37,7 @@ import { useRefresh } from "@/hooks/use-refresh";
 import type { ServerGroup } from "@/lib/access";
 import type { Alert as ServerAlert } from "@/lib/alerts";
 import { ApiError, apiFetch } from "@/lib/api";
+import type { Reader } from "@/lib/audit/links";
 import { messageFor } from "@/lib/auth/messages";
 import { checkOf, type ChecksResponse, type Container } from "@/lib/checks";
 import { rangeFrom, type RangeName } from "@/lib/metrics";
@@ -47,7 +49,7 @@ type Choices = { groups: ServerGroup[]; tags: string[] };
 /** A Linux server's checks, containers and alerts, as read together. */
 type Facts = { checks: ChecksResponse; containers: Container[]; alerts: ServerAlert[] };
 
-type Tab = "overview" | "processes" | "performance" | "services" | "containers" | "logs" | "alerts";
+type Tab = "overview" | "processes" | "performance" | "services" | "containers" | "logs" | "alerts" | "audit";
 
 /**
  * The tabs every Linux server has besides Overview; Processes and Services are added for people who hold View processes
@@ -79,6 +81,30 @@ const ServicesTab = dynamic(() => import("@/components/servers/services/services
   loading: () => <Skeleton className="h-64" />,
 });
 
+/** The Audit tab: the Timeline of this one server's events, for the reader of `/auth/me`. */
+function ServerAuditTab({ serverId }: { serverId: string }) {
+  const [reader, setReader] = useState<Reader | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiFetch<Me>("/auth/me").then(
+      (me) => setReader({ role: me.user.platform_role, userId: me.user.id }),
+      (e: unknown) => setError(e instanceof ApiError ? e.detail : "error"),
+    );
+  }, []);
+
+  if (error) return <Alert variant="destructive">{messageFor(error)}</Alert>;
+  if (reader === null) return <Skeleton className="h-40 w-full" />;
+  return (
+    <EventTimeline
+      basePath={`/servers/${serverId}`}
+      baseQuery={{ tab: "audit" }}
+      fixed={{ server: serverId }}
+      reader={reader}
+    />
+  );
+}
+
 const TAB_CLASSES = {
   selected: "-mb-px border-b-2 border-primary px-3 py-2 text-sm font-semibold",
   other: "-mb-px border-b-2 border-transparent px-3 py-2 text-sm text-muted-foreground hover:text-foreground",
@@ -94,8 +120,8 @@ const STATE_BADGES: Record<Exclude<HostKeyState, "none">, { label: string; varia
 
 /**
  * One server's page: its name and badges, the Overview tab and, for a Linux server, Processes (with View processes),
- * Performance, Services (with View processes), Containers, Logs (with View logs) and Alerts, with a banner above the
- * tabs while alerts fire.
+ * Performance, Services (with View processes), Containers, Logs (with View logs) and Alerts, then Audit for every
+ * server, with a banner above the tabs while alerts fire.
  */
 export function ServerPage({ serverId }: { serverId: string }) {
   const router = useRouter();
@@ -236,13 +262,13 @@ export function ServerPage({ serverId }: { serverId: string }) {
   }
 
   const linux = server?.os === "linux";
-  // A Windows server has only Overview, whatever the address asks for.
+  // A Windows server has only Overview and Audit, whatever the address asks for.
   const tabs: readonly Tab[] = [
     ...LINUX_TABS,
     ...(server?.can_view_logs ? (["logs"] as const) : []),
     ...(server?.can_view_processes ? (["processes", "services"] as const) : []),
   ];
-  const tab: Tab = (linux && tabs.find((name) => name === wanted)) || "overview";
+  const tab: Tab = wanted === "audit" ? "audit" : (linux && tabs.find((name) => name === wanted)) || "overview";
   const accounts = server?.connection_settings.terminal_accounts ?? [];
   // A Windows server pins its RDP certificate where a Linux server pins its SSH host key.
   const certificate = server?.os === "windows";
@@ -465,6 +491,17 @@ export function ServerPage({ serverId }: { serverId: string }) {
                 </button>
               </>
             )}
+            <button
+              type="button"
+              role="tab"
+              id="server-tab-audit"
+              aria-selected={tab === "audit"}
+              aria-controls="server-tab-panel"
+              className={tab === "audit" ? TAB_CLASSES.selected : TAB_CLASSES.other}
+              onClick={() => showTab("audit")}
+            >
+              Audit
+            </button>
           </div>
           <div
             role="tabpanel"
@@ -493,6 +530,8 @@ export function ServerPage({ serverId }: { serverId: string }) {
               <LogsTab server={server} />
             ) : tab === "alerts" ? (
               facts && <ServerAlertsTab serverId={serverId} alerts={facts.alerts} />
+            ) : tab === "audit" ? (
+              <ServerAuditTab serverId={serverId} />
             ) : (
               <>
                 {linux &&

@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useRouter } from "next/navigation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatTime } from "@/components/profile/profile-page";
 import { UsersPage } from "@/components/settings/users-page";
@@ -131,9 +132,28 @@ describe("UsersPage", () => {
     render(<UsersPage currentUserId={OWNER.id} />);
     await screen.findByRole("row", { name: /Ada Admin/ });
 
-    expect(await menuItemsOf("Ada Admin")).toEqual(["Change access", "Reset two-step verification", "Disable"]);
-    expect(await menuItemsOf("Ben Invited")).toEqual(["Change access", "New invite link", "Disable"]);
-    expect(await menuItemsOf("Cy Disabled")).toEqual(["Change access", "Enable"]);
+    expect(await menuItemsOf("Ada Admin")).toEqual([
+      "Change access",
+      "Reset two-step verification",
+      "Disable",
+      "Audit",
+    ]);
+    expect(await menuItemsOf("Ben Invited")).toEqual(["Change access", "New invite link", "Disable", "Audit"]);
+    expect(await menuItemsOf("Cy Disabled")).toEqual(["Change access", "Enable", "Audit"]);
+  });
+
+  it("opens the Audit page filtered to the person from their menu", async () => {
+    const push = vi.fn();
+    vi.mocked(useRouter).mockReturnValue({ push, replace: vi.fn(), refresh: vi.fn() } as unknown as ReturnType<
+      typeof useRouter
+    >);
+    mockApi();
+    render(<UsersPage currentUserId={OWNER.id} />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("button", { name: "Actions for Cy Disabled" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Audit" }));
+    expect(push).toHaveBeenCalledWith(`/audit?person=${CY.id}`);
   });
 
   it("changes a person's access from their menu and says it is saved", async () => {
