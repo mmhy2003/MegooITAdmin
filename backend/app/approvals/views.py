@@ -3,9 +3,11 @@ servers' group, which every row shares. Only live rows count (an edited command'
 Owner and Auditors read every proposal; anyone else reads those of the groups they are an Admin of, and those their
 own agent sessions made."""
 
+import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -151,6 +153,36 @@ async def read_proposal(db: AsyncSession, access: Access, proposal_id: UUID) -> 
         agent_session_id=call.session_id,
         own_session=session_user_id == access.user_id,
     )
+
+
+@dataclass(frozen=True)
+class InboxState:
+    """The person's waiting proposals that have not lapsed."""
+
+    count: int  # those the person may approve now
+    stamp: str  # differs whenever the person's waiting, not lapsed proposals differ
+    next_expiry: datetime | None  # the earliest expires_at among them
+
+
+async def inbox_state(db: AsyncSession, access: Access) -> InboxState:
+    """The sidebar number and the stamp of the person's inbox. A lapsed proposal (a live row past its expiry that
+    the sweeper has not marked yet) is left out, as it can no longer be approved."""
+    now = await db.scalar(select(func.now()))
+    query = _proposals(access).where(ToolCall.state == "pending", STATE == "waiting")
+    found = [(call, session_user_id) for call, session_user_id in await db.execute(query)]
+    loaded = await _Loaded.of(db, access, found)
+    count, entries, expiries = 0, [], []
+    for call, session_user_id in found:
+        live = loaded.rows[call.id]
+        if any(row.expires_at <= now for row in live):
+            continue
+        may_approve = _reader(access, call, session_user_id, live, loaded.group(call)).may_approve
+        count += may_approve
+        rows = sorted([str(row.id), row.state, str(row.approver_id)] for row in live)
+        entries.append([str(call.id), rows, may_approve])
+        expiries.extend(row.expires_at for row in live)
+    stamp = hashlib.sha256(json.dumps(sorted(entries)).encode()).hexdigest()[:32]
+    return InboxState(count=count, stamp=stamp, next_expiry=min(expiries, default=None))
 
 
 def _reader(
