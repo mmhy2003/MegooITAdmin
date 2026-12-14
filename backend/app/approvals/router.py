@@ -134,6 +134,16 @@ async def reject_proposal(
     return proposal
 
 
+@router.post("/proposals/{proposal_id}/viewed", status_code=204)
+async def proposal_viewed(
+    proposal_id: UUID, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
+) -> None:
+    """The person's approval card of a waiting proposal is on screen. The first time records approval.viewed; a
+    repeat, a proposal that no longer waits or has lapsed records nothing. 404 when the person may not read it. No
+    audited(): the service records the event itself, and most posts rightly record none."""
+    await service.viewed(db, request, user, access, proposal_id)
+
+
 @router.get("/server-groups/{group_id}/approval-policy", dependencies=[Depends(require_group_visible())])
 async def read_approval_policy(group_id: UUID, db: DbSession) -> ApprovalPolicy:
     """The group's approval policy. Not audited: it only reads."""

@@ -9,13 +9,14 @@ from uuid import UUID
 
 from fastapi import HTTPException, Request
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.deps import FORBIDDEN, deny
 from app.access.permissions import Access
 from app.agents.models import AgentSession, ToolCall
 from app.approvals import actions, second_factor, views
-from app.approvals.models import APPROVAL_FLAGS, APPROVAL_RISK_CLASSES, Approval
+from app.approvals.models import APPROVAL_FLAGS, APPROVAL_RISK_CLASSES, Approval, ProposalView
 from app.approvals.policy import CODE_RULES, TWO_APPROVER_RULES, approval_rule  # the rules stay importable here
 from app.audit import Event, Result, RiskClass, Target, changes, record, source_of
 from app.auth.models import User
@@ -294,5 +295,46 @@ async def reject(
             source=source_of(request, auth_method="password", mfa=True),
             reason=reason,
             risk_class=_strictest(proposal.rows),
+        ),
+    )
+
+
+async def viewed(db: AsyncSession, request: Request, user: User, access: Access, tool_call_id: UUID) -> None:
+    """The person had the waiting proposal's approval card on screen. The first time only, and only while it waits
+    and has not lapsed, it is recorded; anything else does nothing. 404 when the person may not read it."""
+    found = (await db.execute(views._proposals(access).where(ToolCall.id == tool_call_id))).first()
+    if found is None:
+        raise HTTPException(404, "not_found")
+    call, session_user_id = found
+    loaded = await views._Loaded.of(db, access, [(call, session_user_id)])
+    live = loaded.rows[call.id]
+    now = await db.scalar(select(func.now()))
+    if views.proposal_state(call, live) != "waiting" or any(row.expires_at <= now for row in live):
+        return
+    added = await db.scalar(
+        insert(ProposalView)
+        .values(tool_call_id=call.id, user_id=user.id)
+        .on_conflict_do_nothing()
+        .returning(ProposalView.tool_call_id)
+    )
+    if added is None:
+        return
+    group = loaded.group(call)
+    own_session = session_user_id == user.id
+    context = {"tool_call_id": str(call.id), "agent_session_id": str(call.session_id)}
+    if group is not None:
+        context["server_group_id"] = str(group[0])
+    reader = views._reader(access, call, session_user_id, live, group)
+    # record() last: it holds the audit chain lock until the commit.
+    await record(
+        db,
+        Event(
+            action=actions.APPROVAL_VIEWED,
+            actor=actor_of(user),
+            target=Target(type="proposal", id=str(call.id)),
+            context=context,
+            source=source_of(request, auth_method="password", mfa=True),
+            result_detail={"may_approve": reader.may_approve, "own_session": own_session},
+            risk_class=_strictest(live),
         ),
     )
