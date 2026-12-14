@@ -172,6 +172,31 @@ describe("EventTimeline", () => {
     expect(replace).toHaveBeenCalledWith("/audit?view=timeline&person=u-ada", { scroll: false });
   });
 
+  it("shows the open event's chain in place of the Audit page's view", async () => {
+    const user = userEvent.setup();
+    api.readEvent.mockImplementation((seq) => Promise.resolve(event(seq, { context: { agent_session_id: "as-1" } })));
+    query("view=ai&risk=change&event=2");
+    renderTimeline({ baseQuery: { view: "ai" } });
+    const dialog = await screen.findByRole("dialog");
+    await user.click(await within(dialog).findByRole("button", { name: "Show the chain" }));
+    expect(replace).toHaveBeenCalledWith("/audit?view=ai&chain=2", { scroll: false });
+  });
+
+  it("takes an Audit tab's event to its chain on the Audit page", async () => {
+    const user = userEvent.setup();
+    const push = vi.fn();
+    vi.mocked(useRouter).mockReturnValue({ push, replace, refresh: vi.fn() } as unknown as ReturnType<
+      typeof useRouter
+    >);
+    api.readEvent.mockImplementation((seq) => Promise.resolve(event(seq, { context: { agent_session_id: "as-1" } })));
+    query("tab=audit&event=2");
+    renderTimeline({ basePath: "/servers/srv-1", baseQuery: { tab: "audit" } });
+    const dialog = await screen.findByRole("dialog");
+    await user.click(await within(dialog).findByRole("button", { name: "Show the chain" }));
+    expect(push).toHaveBeenCalledWith("/audit?chain=2");
+    expect(replace).not.toHaveBeenCalled();
+  });
+
   it("asks again when the address changes", async () => {
     const { rerender } = renderTimeline();
     await screen.findByText("action.number_2");

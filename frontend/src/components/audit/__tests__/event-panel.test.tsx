@@ -56,8 +56,9 @@ const OTHER: Reader = { role: null, userId: "u-carl" };
 function renderPanel(reader: Reader = OWNER, seq = 77) {
   const onClose = vi.fn();
   const onFilter = vi.fn();
-  render(<EventPanel seq={seq} reader={reader} onClose={onClose} onFilter={onFilter} />);
-  return { onClose, onFilter };
+  const onChain = vi.fn();
+  render(<EventPanel seq={seq} reader={reader} onClose={onClose} onFilter={onFilter} onChain={onChain} />);
+  return { onClose, onFilter, onChain };
 }
 
 function panel(): HTMLElement {
@@ -118,7 +119,7 @@ describe("EventPanel", () => {
     expect(within(dialog).queryByRole("link", { name: "Recording at this moment" })).not.toBeInTheDocument();
   });
 
-  it("gives the session's person the transcript",async () => {
+  it("gives the session's person the transcript", async () => {
     renderPanel(ADA);
     expect(await within(panel()).findByRole("link", { name: "Transcript" })).toBeInTheDocument();
   });
@@ -163,6 +164,22 @@ describe("EventPanel", () => {
     expect(onFilter).toHaveBeenLastCalledWith({ session: "as-1" });
     await user.click(within(panel()).getByRole("button", { name: "Only this person" }));
     expect(onFilter).toHaveBeenLastCalledWith({ person: "u-ada" });
+  });
+
+  it("shows the chain the event belongs to", async () => {
+    const user = userEvent.setup();
+    const { onChain } = renderPanel();
+    await user.click(await within(panel()).findByRole("button", { name: "Show the chain" }));
+    expect(onChain).toHaveBeenCalledWith(77);
+  });
+
+  it("turns the chain button off for an event with no chain", async () => {
+    api.readEvent.mockResolvedValue({ ...EVENT, seq: 79, action: "auth.signed_in", target: null, context: {} });
+    const { onChain } = renderPanel(OWNER, 79);
+    const button = await within(panel()).findByRole("button", { name: "Show the chain" });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("title", "This event has no chain");
+    expect(onChain).not.toHaveBeenCalled();
   });
 
   it("says when the event does not exist or may not be seen", async () => {

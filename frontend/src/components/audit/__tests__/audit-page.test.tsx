@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AuditPage } from "@/components/audit/audit-page";
 import type { PlatformRole } from "@/lib/access";
 import { apiFetch } from "@/lib/api";
-import type { AgentSessionPage, AuditEvent, AuditOptions, EventPage } from "@/lib/audit/api";
+import type { AgentSessionPage, AuditEvent, AuditOptions, ChainOut, EventPage } from "@/lib/audit/api";
 import type { SessionList } from "@/lib/remote-sessions";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
@@ -24,6 +24,20 @@ const OPTIONS: AuditOptions = {
   tags: [],
 };
 const NO_AGENT_SESSIONS: AgentSessionPage = { items: [], next_before: null };
+const CHAIN: ChainOut = {
+  root: {
+    kind: "alert",
+    id: "al-1",
+    title: "Disk almost full on web-01",
+    status: "fired",
+    risk_class: null,
+    items: [],
+  },
+  count: 0,
+  first_time: null,
+  last_time: null,
+  truncated: false,
+};
 
 function agentEvent(resultDetail: Record<string, unknown> | null): AuditEvent {
   return {
@@ -70,6 +84,7 @@ function mockMe(platform_role: PlatformRole | null) {
     if (path.startsWith("/audit/events")) return events;
     if (path === "/audit/options") return OPTIONS;
     if (path.startsWith("/audit/agent-sessions")) return NO_AGENT_SESSIONS;
+    if (path.startsWith("/audit/chain")) return CHAIN;
     throw new Error(`unexpected ${path}`);
   });
 }
@@ -198,5 +213,17 @@ describe("AuditPage", () => {
     expect(await screen.findByText("No agent sessions yet.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Agent sessions" })).toHaveAttribute("aria-pressed", "true");
     expect(apiFetch).toHaveBeenCalledWith("/audit/agent-sessions");
+  });
+
+  it("shows the chain of ?chain= full width under the views", async () => {
+    query("view=ai&chain=31");
+    mockMe("auditor");
+    render(<AuditPage />);
+
+    expect(await screen.findByText("Disk almost full on web-01")).toBeInTheDocument();
+    expect(apiFetch).toHaveBeenCalledWith("/audit/chain?event=31");
+    expect(screen.getByRole("tab", { name: "AI activity" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "Back to the Timeline" })).toBeInTheDocument();
+    expect(eventPaths()).toHaveLength(0);
   });
 });

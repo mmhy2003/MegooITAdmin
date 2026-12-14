@@ -120,10 +120,12 @@ function Body({
   event: e,
   reader,
   onFilter,
+  onChain,
 }: {
   event: AuditEvent;
   reader: Reader;
   onFilter: (filters: Partial<AuditFilters>) => void;
+  onChain: (seq: number) => void;
 }) {
   const links = linksOf(e, reader);
   const risk = e.risk_class === null ? null : riskOf(e.risk_class);
@@ -210,27 +212,34 @@ function Body({
           <Output seq={e.seq} />
         </Section>
       )}
-      {(linked.length > 0 || session !== null || person !== null) && (
-        <Section title="Links">
-          <div className="flex flex-wrap gap-2">
-            {linked.map(([label, href]) => (
-              <Button key={label} asChild variant="outline" size="sm">
-                <Link href={href}>{label}</Link>
-              </Button>
-            ))}
-            {session !== null && (
-              <Button variant="outline" size="sm" onClick={() => onFilter({ session })}>
-                Only this session
-              </Button>
-            )}
-            {person !== null && (
-              <Button variant="outline" size="sm" onClick={() => onFilter({ person })}>
-                Only this person
-              </Button>
-            )}
-          </div>
-        </Section>
-      )}
+      <Section title="Links">
+        <div className="flex flex-wrap gap-2">
+          {linked.map(([label, href]) => (
+            <Button key={label} asChild variant="outline" size="sm">
+              <Link href={href}>{label}</Link>
+            </Button>
+          ))}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!links.chain}
+            title={links.chain ? undefined : "This event has no chain"}
+            onClick={() => onChain(e.seq)}
+          >
+            Show the chain
+          </Button>
+          {session !== null && (
+            <Button variant="outline" size="sm" onClick={() => onFilter({ session })}>
+              Only this session
+            </Button>
+          )}
+          {person !== null && (
+            <Button variant="outline" size="sm" onClick={() => onFilter({ person })}>
+              Only this person
+            </Button>
+          )}
+        </div>
+      </Section>
       <Section title="Raw event">
         <pre aria-label="Raw event" className={`${PRE} max-h-96`}>{json(e)}</pre>
       </Section>
@@ -252,11 +261,14 @@ export function EventPanel({
   reader,
   onClose,
   onFilter,
+  onChain,
 }: {
   seq: number;
   reader: Reader;
   onClose: () => void;
   onFilter: (filters: Partial<AuditFilters>) => void;
+  /** Shows the chain the event belongs to. */
+  onChain: (seq: number) => void;
 }) {
   const [state, setState] = useState<{ seq: number; event: AuditEvent | null; error: string | null } | null>(null);
 
@@ -288,7 +300,7 @@ export function EventPanel({
             <Alert variant="destructive">{messageFor(current.error)}</Alert>
           </div>
         )}
-        {current?.event && <Body event={current.event} reader={reader} onFilter={onFilter} />}
+        {current?.event && <Body event={current.event} reader={reader} onFilter={onFilter} onChain={onChain} />}
       </SheetContent>
     </Sheet>
   );

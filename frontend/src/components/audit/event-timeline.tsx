@@ -102,6 +102,17 @@ export function EventTimeline({
     router.replace(`${basePath}?${target}`, { scroll: false });
   }
 
+  /** The chain replaces the view on the Audit page; an Audit tab elsewhere opens it there. */
+  function showChain(seq: number) {
+    if (basePath !== "/audit") {
+      router.push(`/audit?chain=${seq}`);
+      return;
+    }
+    const target = new URLSearchParams(baseQuery);
+    target.set("chain", String(seq));
+    router.replace(`/audit?${target}`, { scroll: false });
+  }
+
   return (
     <div className="flex flex-col gap-4">
       <FilterBar
@@ -137,6 +148,7 @@ export function EventTimeline({
           reader={reader}
           onClose={() => go(filters, null)}
           onFilter={(narrowed) => go({ ...filters, ...narrowed }, null)}
+          onChain={showChain}
         />
       )}
     </div>

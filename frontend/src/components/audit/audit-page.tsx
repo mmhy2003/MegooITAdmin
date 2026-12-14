@@ -4,6 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { formatCost } from "@/components/assistant/conversation";
 import { AgentSessionsList } from "@/components/audit/agent-sessions-list";
+import { ChainView } from "@/components/audit/chain-view";
 import type { ExtraColumn } from "@/components/audit/event-rows";
 import { EventTimeline } from "@/components/audit/event-timeline";
 import { SessionsList } from "@/components/audit/sessions-list";
@@ -28,6 +29,10 @@ const VIEWS: { view: AuditView; label: string }[] = [
   { view: "ai", label: "AI activity" },
   { view: "sessions", label: "Sessions" },
 ];
+
+function seqOf(value: string | null): number | null {
+  return value !== null && /^\d+$/.test(value) ? Number(value) : null;
+}
 
 /** The view the address asks for, if the reader may open it; the Timeline otherwise. */
 function viewOf(value: string | null, reader: Reader): AuditView {
@@ -119,7 +124,8 @@ function ViewBody({ view, reader, agentSessions }: { view: AuditView; reader: Re
 
 /**
  * The Audit page for anyone signed in: the views their role allows, picked by `?view=`. Every view but Sessions reads
- * only the events the reader's scope allows; Sessions is for the Owner and Auditors.
+ * only the events the reader's scope allows; Sessions is for the Owner and Auditors. `?chain=<seq>` shows that
+ * event's chain in place of the view.
  */
 export function AuditPage() {
   const router = useRouter();
@@ -137,6 +143,7 @@ export function AuditPage() {
   if (error) return <Alert variant="destructive">{messageFor(error)}</Alert>;
   if (reader === null) return <Skeleton className="h-40 w-full" />;
   const view = viewOf(params.get("view"), reader);
+  const chain = seqOf(params.get("chain"));
   const tabs = VIEWS.filter((v) => v.view !== "sessions" || reader.role !== null);
   return (
     <div className="space-y-6">
@@ -157,7 +164,11 @@ export function AuditPage() {
           </button>
         ))}
       </div>
-      <ViewBody view={view} reader={reader} agentSessions={params.get("sessions") === "agent"} />
+      {chain !== null ? (
+        <ChainView key={chain} seq={chain} reader={reader} />
+      ) : (
+        <ViewBody view={view} reader={reader} agentSessions={params.get("sessions") === "agent"} />
+      )}
     </div>
   );
 }
