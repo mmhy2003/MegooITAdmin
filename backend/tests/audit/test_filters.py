@@ -1,5 +1,5 @@
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from audit_helpers import as_reader, put_event
@@ -14,9 +14,11 @@ from app.audit.reading import Filters, page
 from app.core.db import SessionLocal
 from app.inventory.models import ServerTag
 
-ME, OTHER = uuid4(), uuid4()
-SERVER, GROUP = uuid4(), uuid4()
-AGENT_SESSION, REMOTE_SESSION = uuid4(), uuid4()
+# Fixed, not uuid4(): they name the parametrized tests, which every xdist worker must collect alike.
+ME, OTHER = UUID("00000000-0000-4000-8000-000000000001"), UUID("00000000-0000-4000-8000-000000000002")
+SERVER, GROUP = UUID("00000000-0000-4000-8000-000000000003"), UUID("00000000-0000-4000-8000-000000000004")
+AGENT_SESSION = UUID("00000000-0000-4000-8000-000000000005")
+REMOTE_SESSION = UUID("00000000-0000-4000-8000-000000000006")
 AUDITOR = as_reader(uuid4(), PlatformRole.AUDITOR)
 
 
