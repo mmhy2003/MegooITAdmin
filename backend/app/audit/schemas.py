@@ -94,6 +94,24 @@ class StoryPage(BaseModel):
     next_before: str | None
 
 
+class AgentSessionRow(BaseModel):
+    id: str
+    person: dict[str, str]  # {id, name}
+    profile: str
+    model: str | None
+    title: str | None
+    started_at: datetime
+    ended_at: datetime | None
+    input_tokens: int
+    output_tokens: int
+    cost_microusd: int | None  # None when no message has a cost
+
+
+class AgentSessionPage(BaseModel):
+    items: list[AgentSessionRow]
+    next_before: str | None
+
+
 class ChainOut(BaseModel):
     root: NodeOut | None
     count: int

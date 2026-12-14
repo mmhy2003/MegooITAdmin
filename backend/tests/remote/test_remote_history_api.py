@@ -115,6 +115,21 @@ async def test_51_rows_give_a_second_page(api, clock):
         assert second["items"][0]["started_at"] == AT.isoformat().replace("+00:00", "Z")
 
 
+async def test_listing_is_recorded_once_per_search_whatever_the_page(api, clock):
+    group = await make_group("staging")
+    server = await make_server(group.id, "web-1")
+    async with signed_in(api, clock, "auditor@example.com", "auditor") as (auditor, client):
+        await open_row(server, auditor)
+        filters = {"state": "live", "type": "terminal"}
+        for params in (filters, filters, {**filters, "page": 2}):
+            assert (await client.get(LIST, params=params)).status_code == 200
+
+    [searched] = await events("audit.searched")
+    assert searched.actor_id == str(auditor.id)
+    detail = searched.result_detail
+    assert (detail["kind"], detail["filters"], detail["q"], detail["rows"]) == ("remote_sessions", filters, None, 1)
+
+
 async def test_people_and_servers_list_the_distinct_values(api, clock):
     group = await make_group("staging")
     web, db_server = await make_server(group.id, "web-1"), await make_server(group.id, "db-1")

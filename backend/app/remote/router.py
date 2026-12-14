@@ -8,12 +8,14 @@ from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy import select
 
 from app.access.deps import require_any_grant, require_grant, require_owner, require_owner_or_auditor
 from app.access.permissions import Permission
 from app.audit import AuditEvent, Result, Target, audited, changes, record, record_alone, source_of
+from app.audit.searches import record_search
 from app.auth import actions as auth_actions
 from app.auth import clock
 from app.auth.deps import CurrentSession, CurrentUser
@@ -135,7 +137,9 @@ async def give_second_factor(
 
 @router.get("/remote-sessions", dependencies=[Depends(require_owner_or_auditor)])
 async def list_remote_sessions(
+    request: Request,
     db: DbSession,
+    user: CurrentUser,
     state: Literal["live", "ended"] | None = None,
     type: Literal["terminal", "desktop"] | None = None,
     person: UUID | None = None,
@@ -144,10 +148,14 @@ async def list_remote_sessions(
     page: int = Query(1, ge=1),
 ) -> RemoteSessionList:
     """The remote sessions, newest first, 50 a page, of everyone on every server: terminals or desktops alone with
-    `type`. Not audited: it only reads."""
-    return await history.list_sessions(
+    `type`. Records audit.searched once per new search, whatever the page."""
+    found = await history.list_sessions(
         db, state=state, type=type, person=person, server=server, since=since, page=page
     )
+    filters = {"state": state, "type": type, "person": person, "server": server, "since": since}
+    searched = {key: jsonable_encoder(value) for key, value in filters.items() if value is not None}
+    await record_search(db, request, user, "remote_sessions", searched, None, len(found.items))
+    return found
 
 
 @router.get("/remote-sessions/{session_id}", dependencies=[Depends(require_owner_or_auditor)])
