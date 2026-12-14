@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EmailDialog } from "@/components/settings/email-dialog";
@@ -19,6 +19,7 @@ const NOT_SET_UP: EmailSettings = {
   from_address: null,
   extra_addresses: [],
   min_severity: "warning",
+  proposal_notices: "off",
   last_delivery: null,
 };
 const SET_UP: EmailSettings = {
@@ -32,6 +33,7 @@ const SET_UP: EmailSettings = {
   from_address: "alerts@example.com",
   extra_addresses: ["oncall@example.com", "noc@example.com"],
   min_severity: "critical",
+  proposal_notices: "change",
 };
 const SAVED_BODY = {
   enabled: true,
@@ -43,6 +45,7 @@ const SAVED_BODY = {
   from_address: "alerts@example.com",
   extra_addresses: ["oncall@example.com", "noc@example.com"],
   min_severity: "critical",
+  proposal_notices: "change",
 };
 
 beforeEach(() => {
@@ -82,6 +85,27 @@ describe("EmailDialog", () => {
     );
     expect(screen.getByRole("radio", { name: "Critical only" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "Warning and Critical" })).not.toBeChecked();
+    expect(screen.getByRole("radiogroup", { name: "Alerts" })).toBeInTheDocument();
+    const proposals = within(screen.getByRole("radiogroup", { name: "Proposals" }));
+    expect(proposals.getAllByRole("radio").map((radio) => radio.id)).toEqual([
+      "email-proposals-off",
+      "email-proposals-all",
+      "email-proposals-change",
+      "email-proposals-destructive",
+    ]);
+    expect(proposals.getByRole("radio", { name: "Change and destructive" })).toBeChecked();
+  });
+
+  it("sends the chosen Proposals setting", async () => {
+    const { user } = renderDialog(SET_UP);
+
+    await user.click(screen.getByRole("radio", { name: "All proposals" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(apiFetch).toHaveBeenCalledWith("/notifications/email", {
+      method: "PUT",
+      body: { ...SAVED_BODY, proposal_notices: "all" },
+    });
   });
 
   it("has no saved password to keep or remove before setup", () => {
@@ -154,6 +178,7 @@ describe("EmailDialog", () => {
         from_address: "alerts@example.org",
         extra_addresses: [],
         min_severity: "critical",
+        proposal_notices: "off",
       },
     });
   });

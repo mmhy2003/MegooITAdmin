@@ -16,7 +16,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Switch } from "@/components/ui/switch";
-import { type EmailSettings, type Severity, SEVERITY_FILTER_LABEL } from "@/lib/alerts";
+import {
+  type EmailSettings,
+  PROPOSAL_NOTICES_LABEL,
+  type ProposalNotices,
+  type Severity,
+  SEVERITY_FILTER_LABEL,
+} from "@/lib/alerts";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
 import { cn } from "@/lib/utils";
@@ -36,6 +42,7 @@ const SECURITIES: { value: Security; label: string }[] = [
   { value: "none", label: "None" },
 ];
 const SEVERITIES = Object.keys(SEVERITY_FILTER_LABEL) as Severity[];
+const PROPOSAL_NOTICES = Object.keys(PROPOSAL_NOTICES_LABEL) as ProposalNotices[];
 const MAX_EXTRA_ADDRESSES = 20;
 
 /** The addresses typed one per line, without the blank lines. */
@@ -71,6 +78,7 @@ function EmailForm({ email, onSaved }: { email: EmailSettings; onSaved: () => vo
   const [fromAddress, setFromAddress] = useState(email.from_address ?? "");
   const [extra, setExtra] = useState(email.extra_addresses.join("\n"));
   const [minSeverity, setMinSeverity] = useState<Severity>(email.min_severity);
+  const [proposalNotices, setProposalNotices] = useState<ProposalNotices>(email.proposal_notices);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const addresses = linesOf(extra);
@@ -90,6 +98,7 @@ function EmailForm({ email, onSaved }: { email: EmailSettings; onSaved: () => vo
       from_address: fromAddress,
       extra_addresses: addresses,
       min_severity: minSeverity,
+      proposal_notices: proposalNotices,
       // Without a password the saved one stays, "" removes it.
       ...(removePassword ? { password: "" } : password ? { password } : {}),
     };
@@ -241,7 +250,7 @@ function EmailForm({ email, onSaved }: { email: EmailSettings; onSaved: () => vo
           </p>
         </div>
         <div className="space-y-2">
-          <Label id="email-severity">Sends</Label>
+          <Label id="email-severity">Alerts</Label>
           <RadioGroup
             aria-labelledby="email-severity"
             value={minSeverity}
@@ -253,6 +262,24 @@ function EmailForm({ email, onSaved }: { email: EmailSettings; onSaved: () => vo
                 <RadioGroupItem id={`email-severity-${s}`} value={s} />
                 <Label htmlFor={`email-severity-${s}`} className="font-normal">
                   {SEVERITY_FILTER_LABEL[s]}
+                </Label>
+              </div>
+            ))}
+          </RadioGroup>
+        </div>
+        <div className="space-y-2">
+          <Label id="email-proposals">Proposals</Label>
+          <RadioGroup
+            aria-labelledby="email-proposals"
+            value={proposalNotices}
+            onValueChange={(p) => setProposalNotices(p as ProposalNotices)}
+            className="flex flex-wrap items-center gap-x-4 gap-y-2"
+          >
+            {PROPOSAL_NOTICES.map((p) => (
+              <div key={p} className="flex items-center gap-2">
+                <RadioGroupItem id={`email-proposals-${p}`} value={p} />
+                <Label htmlFor={`email-proposals-${p}`} className="font-normal">
+                  {PROPOSAL_NOTICES_LABEL[p]}
                 </Label>
               </div>
             ))}

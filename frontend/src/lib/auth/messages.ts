@@ -40,6 +40,7 @@ const MESSAGES: Record<string, string> = {
   too_many_channels: "There are as many channels as allowed. Delete one first.",
   webhook_url_https: "The address must start with https://.",
   bad_url: "This is not a web address.",
+  bad_app_address: "Enter only the scheme, the host and an optional port, such as https://admin.example.com.",
   bad_telegram_token: "This is not a Telegram bot token.",
   bad_chat_id: "This is not a Telegram chat ID.",
   email_not_set_up: "Set up email first.",
