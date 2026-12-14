@@ -29,6 +29,7 @@ from app.approvals.models import Approval
 from app.audit import Target, record
 from app.auth.models import User
 from app.auth.service import actor_of, auth_event
+from app.inventory.models import Server
 from app.vault import secret_scan
 
 TITLE_LENGTH = 80
@@ -88,11 +89,19 @@ def _content(row: AgentMessage) -> Any:
     return row.content
 
 
-async def _checked(db: AsyncSession, user: User, access: Access, body: StartIn | MessageIn) -> tuple[dict, dict]:
-    """The user row's content and the event's detail of a message, checked in this order: the evidence's limits and
-    rights, the scan of the person's words, then the redaction of the evidence. Every refusal comes before any write;
-    the words are scanned, never redacted."""
+async def _checked(
+    db: AsyncSession, user: User, access: Access, body: StartIn | MessageIn
+) -> tuple[dict, dict, dict[str, str] | None]:
+    """The user row's content, the event's detail and the event's context of a message, checked in this order: the
+    evidence's limits and rights, the scan of the person's words, then the redaction of the evidence. Every refusal
+    comes before any write; the words are scanned, never redacted. The context ties the event to the alert attached, if
+    any, which is what joins the alert to its chain."""
     pieces = await evidence.resolve(db, user, access, body.evidence)
+    context = None
+    for piece in pieces:
+        if piece.alert_id is not None:
+            server = await db.get(Server, piece.server_id)
+            context = {"alert_id": str(piece.alert_id), "server_group_id": str(server.server_group_id)}
     secret_like = _scanned(body.message, body.allow_secret_like)
     content: dict[str, Any] = {"text": body.message.strip()}
     detail: dict[str, Any] = {}
@@ -100,7 +109,7 @@ async def _checked(db: AsyncSession, user: User, access: Access, body: StartIn |
         content["evidence"], detail["evidence"] = await evidence.redact(pieces)
     if secret_like is not None:
         detail["secret_like"] = secret_like
-    return content, detail
+    return content, detail, context
 
 
 def _out(session: AgentSession, rows: list[AgentMessage], after: int = 0) -> AgentSessionOut:
@@ -162,7 +171,7 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
     profile = await db.get(AgentProfile, body.agent_profile_id)
     if profile is None:
         raise HTTPException(404, NOT_FOUND)
-    content, checked = await _checked(db, user, access, body)
+    content, checked, context = await _checked(db, user, access, body)
     session = AgentSession(
         id=uuid4(),
         user_id=user.id,
@@ -189,6 +198,7 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
             mfa=True,
             target=_target(session),
             detail=detail,
+            context=context,
         ),
     )
     await db.commit()
@@ -253,7 +263,7 @@ async def send(
         raise HTTPException(409, "session_ended")
     if _state(await _rows(db, session.id)).owed:
         raise HTTPException(409, "turn_in_progress")
-    content, checked = await _checked(db, user, access, body)
+    content, checked, context = await _checked(db, user, access, body)
     row = await _added(db, AgentMessage(session_id=session.id, role="user", content=content, author_id=user.id))
     out = _out(session, await _rows(db, session.id))
     detail = {"seq": row.seq, **checked}
@@ -266,6 +276,7 @@ async def send(
             mfa=True,
             target=_target(session),
             detail=detail,
+            context=context,
         ),
     )
     await db.commit()

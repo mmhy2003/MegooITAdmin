@@ -114,7 +114,15 @@ class LogsEvidenceIn(BaseModel):
     text: EvidenceText
 
 
-EvidenceIn = Annotated[TerminalEvidenceIn | LogsEvidenceIn, Field(discriminator="kind")]
+class AlertEvidenceIn(BaseModel):
+    """An alert of a server the person sees: the server builds its text from the alert's row."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["alert"]
+    alert_id: UUID
+
+
+EvidenceIn = Annotated[TerminalEvidenceIn | LogsEvidenceIn | AlertEvidenceIn, Field(discriminator="kind")]
 
 
 class StartIn(BaseModel):
