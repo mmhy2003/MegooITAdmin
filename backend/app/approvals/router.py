@@ -42,9 +42,13 @@ async def list_proposals(
     agent_session_id: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=views.PAGE_MAX)] = views.PAGE,
     before: datetime | None = None,
+    waiting: bool | None = None,
 ) -> ProposalPage:
-    """The proposals the person may read, newest first. Not audited: it only reads."""
-    return await views.list_proposals(db, access, state, server_group_id, agent_session_id, limit, before)
+    """The proposals the person may read, newest first; `waiting` keeps only the waiting ones, or only the others.
+    Not audited: it only reads."""
+    return await views.list_proposals(
+        db, access, state, server_group_id, agent_session_id, limit, before, waiting=waiting
+    )
 
 
 @router.get("/proposals/{proposal_id}")

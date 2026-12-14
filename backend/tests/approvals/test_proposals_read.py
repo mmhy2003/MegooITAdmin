@@ -109,6 +109,9 @@ async def test_a_proposal_reads_with_its_steps_servers_and_the_agents_words(api,
         "state": "waiting",
         "created_at": summary["created_at"],
         "approvers": [],
+        "reader": read["reader"],
+        "expires_at": read["expires_at"],
+        "session_person": "sam",
     }
     assert {key: read[key] for key in summary} == summary
     assert (read["reason"], read["expected_effect"], read["undo"]) == ("Disk is full", "Frees 2 GB", "Nothing to undo")
@@ -453,3 +456,49 @@ async def test_a_steps_secrets_answer_their_environment_variables(api, clock):
 
     assert step["secret_names"] == ["db_password", "missing"]
     assert step["secrets"] == [{"name": "db_password", "env_var": "PGPASSWORD"}, {"name": "missing", "env_var": None}]
+
+
+async def test_list_items_carry_reader_expires_at_and_session_person(api, clock):
+    group = await make_group("production")
+    web, db = await make_server(group.id, "web-1"), await make_server(group.id, "db-1")
+    async with AsyncExitStack() as stack:
+        sam, sam_client = await stack.enter_async_context(signed_in(api, clock, "sam@example.com"))
+        await add_grant(sam.id, group.id, "operator")
+        tool_call_id, rows = await make_proposal(sam.id, [web, db], ["systemctl restart nginx"])
+        await as_role(
+            "UPDATE approvals SET expires_at = expires_at - interval '5 minutes' WHERE id = :id",
+            {"id": rows[(1, "db-1")]},
+        )
+        _, owner_client = await stack.enter_async_context(signed_in(api, clock, "olive@example.com", "owner"))
+        ada, ada_client = await stack.enter_async_context(signed_in(api, clock, "ada@example.com"))
+        await add_grant(ada.id, group.id, "admin")
+        _, auditor_client = await stack.enter_async_context(signed_in(api, clock, "aud@example.com", "auditor"))
+
+        for client in (owner_client, ada_client, sam_client, auditor_client):
+            (item,) = (await client.get("/api/proposals")).json()["items"]
+            proposal = await read(client, tool_call_id)
+            assert item["reader"] == proposal["reader"]
+            assert item["expires_at"] == proposal["expires_at"]
+            assert item["session_person"] == "sam"
+        (step,) = proposal["steps"]
+        db_row = next(server for server in step["servers"] if server["server_name"] == "db-1")
+        assert proposal["expires_at"] == db_row["expires_at"]
+        assert (await read(ada_client, tool_call_id))["reader"]["may_approve"] is True
+        assert (await read(sam_client, tool_call_id))["reader"]["may_approve"] is False
+        assert (await read(auditor_client, tool_call_id))["reader"]["may_approve"] is False
+
+
+async def test_the_waiting_filter(api, clock):
+    group = await make_group("production")
+    web = await make_server(group.id, "web-1")
+    async with signed_in(api, clock, "olive@example.com", "owner") as (owner, owner_client):
+        waiting, _ = await make_proposal(owner.id, [web], ["true"])
+        rejected, rows = await make_proposal(owner.id, [web], ["true"])
+        await decide(rows[(1, "web-1")], "rejected", owner.id)
+        await end_call(rejected, "rejected", "rejected")
+        withdrawn, _ = await make_proposal(owner.id, [web], ["true"])
+        await end_call(withdrawn, "failed", "caller_gone")
+
+        assert await listed(owner_client, waiting="true") == [str(waiting)]
+        assert await listed(owner_client, waiting="false") == [str(withdrawn), str(rejected)]
+        assert await listed(owner_client) == [str(withdrawn), str(rejected), str(waiting)]

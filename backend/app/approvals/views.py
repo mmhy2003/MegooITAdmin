@@ -111,11 +111,16 @@ async def list_proposals(
     agent_session_id: UUID | None,
     limit: int,
     before: datetime | None,
+    *,
+    waiting: bool | None = None,
 ) -> ProposalPage:
-    """The proposals the person may read, newest first, created before `before` when given."""
+    """The proposals the person may read, newest first, created before `before` when given. `waiting` keeps only the
+    waiting ones when true, and only the others when false."""
     query = _proposals(access)
     if state is not None:
         query = query.where(STATE == state)
+    if waiting is not None:
+        query = query.where(STATE == "waiting" if waiting else STATE != "waiting")
     if server_group_id is not None:
         query = query.where(_in_groups([server_group_id]))
     if agent_session_id is not None:
@@ -123,10 +128,10 @@ async def list_proposals(
     if before is not None:
         query = query.where(ToolCall.created_at < before)
     query = query.order_by(ToolCall.created_at.desc(), ToolCall.id.desc()).limit(limit)
-    calls = [call for call, _ in await db.execute(query)]
-    loaded = await _Loaded.of(db, calls)
-    items = [loaded.summary(call) for call in calls]
-    return ProposalPage(items=items, next_before=calls[-1].created_at if len(calls) == limit else None)
+    found = [(call, session_user_id) for call, session_user_id in await db.execute(query)]
+    loaded = await _Loaded.of(db, access, found)
+    items = [loaded.summary(call) for call, _ in found]
+    return ProposalPage(items=items, next_before=found[-1][0].created_at if len(found) == limit else None)
 
 
 async def read_proposal(db: AsyncSession, access: Access, proposal_id: UUID) -> ProposalOut | None:
@@ -135,8 +140,7 @@ async def read_proposal(db: AsyncSession, access: Access, proposal_id: UUID) -> 
     if found is None:
         return None
     call, session_user_id = found
-    loaded = await _Loaded.of(db, [call])
-    live = loaded.rows[call.id]
+    loaded = await _Loaded.of(db, access, [(call, session_user_id)])
     arguments = call.arguments if isinstance(call.arguments, dict) else {}
     return ProposalOut(
         **loaded.summary(call).model_dump(),
@@ -146,8 +150,6 @@ async def read_proposal(db: AsyncSession, access: Access, proposal_id: UUID) -> 
         undo=_text(arguments.get("undo")),
         agent_session_id=call.session_id,
         own_session=session_user_id == access.user_id,
-        expires_at=min((row.expires_at for row in live), default=None),
-        reader=_reader(access, call, session_user_id, live, loaded.group(call)),
     )
 
 
@@ -197,9 +199,12 @@ def _run_order(row: Approval) -> tuple[int, str, str]:
 
 
 class _Loaded:
-    """The rows of some tool calls, with the names, groups and executions they point to, read in a few queries."""
+    """The rows of some tool calls, with the names, groups and executions they point to, read in a few queries, for
+    one reader."""
 
-    def __init__(self) -> None:
+    def __init__(self, access: Access) -> None:
+        self.access = access
+        self.session_users: dict[UUID, UUID] = {}  # tool call ID -> its agent session's user ID
         self.rows: dict[UUID, list[Approval]] = defaultdict(list)
         self.by_id: dict[UUID, Approval] = {}
         self.names: dict[UUID, str] = {}
@@ -208,10 +213,13 @@ class _Loaded:
         self.executions: dict[UUID, Execution] = {}
 
     @classmethod
-    async def of(cls, db: AsyncSession, calls: Sequence[ToolCall]) -> "_Loaded":
-        loaded = cls()
-        if not calls:
+    async def of(cls, db: AsyncSession, access: Access, found: Sequence[tuple[ToolCall, UUID]]) -> "_Loaded":
+        """`found` holds each tool call with its agent session's user ID."""
+        loaded = cls(access)
+        if not found:
             return loaded
+        calls = [call for call, _ in found]
+        loaded.session_users = {call.id: session_user_id for call, session_user_id in found}
         rows = await db.scalars(select(Approval).where(Approval.tool_call_id.in_([call.id for call in calls])))
         for row in rows:
             loaded.by_id[row.id] = row
@@ -225,7 +233,7 @@ class _Loaded:
             for row in everyone
             for person in (row.approver_id, row.second_approver_id, row.rejected_by_id, row.edited_by_id)
             if person is not None
-        }
+        } | set(loaded.session_users.values())
         if people:
             found_names = await db.execute(select(User.id, User.name).where(User.id.in_(people)))
             loaded.names = {user_id: name for user_id, name in found_names}
@@ -266,6 +274,7 @@ class _Loaded:
         group = self.group(call)
         servers = list(dict.fromkeys(row.server_name for row in sorted(live, key=lambda row: _run_order(row)[1:])))
         approvers = [self._name(person) for row in live for person in (row.approver_id, row.second_approver_id)]
+        session_user_id = self.session_users[call.id]
         return ProposalSummary(
             id=call.id,
             tool=call.tool,
@@ -277,6 +286,9 @@ class _Loaded:
             state=proposal_state(call, live),
             created_at=call.created_at,
             approvers=list(dict.fromkeys(name for name in approvers if name is not None)),
+            reader=_reader(self.access, call, session_user_id, live, group),
+            expires_at=min((row.expires_at for row in live), default=None),
+            session_person=self._name(session_user_id),
         )
 
     def steps(self, call: ToolCall) -> list[StepOut]:
