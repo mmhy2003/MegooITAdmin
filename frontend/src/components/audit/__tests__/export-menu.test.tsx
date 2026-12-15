@@ -2,11 +2,12 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ExportMenu } from "@/components/audit/export-menu";
-import type { ExportKey } from "@/lib/audit/api";
+import type { AuditOptions, ExportKey } from "@/lib/audit/api";
 
 const api = vi.hoisted(() => ({
   readExportKey: vi.fn<() => Promise<ExportKey>>(),
   exportEvents: vi.fn<(q: URLSearchParams) => Promise<{ blob: Blob; name: string }>>(),
+  readOptions: vi.fn<() => Promise<AuditOptions>>(() => new Promise(() => {})),
 }));
 
 vi.mock("@/lib/audit/api", async (importOriginal) => ({
@@ -41,6 +42,15 @@ describe("ExportMenu", () => {
     const dialog = await screen.findByRole("dialog", { name: "Export these events" });
     await user.click(within(dialog).getByRole("button", { name: "Export" }));
     expect(api.exportEvents.mock.calls[0][0].toString()).toBe("actor_type=human");
+  });
+
+  it("opens the Verify dialog", async () => {
+    const user = userEvent.setup();
+    render(<ExportMenu query={() => new URLSearchParams()} />);
+    await user.click(screen.getByRole("button", { name: "Export" }));
+    await user.click(screen.getByRole("menuitem", { name: "Verify an export…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Verify an export" });
+    expect(within(dialog).getByLabelText("Export package")).toBeInTheDocument();
   });
 
   it("opens the signing key", async () => {
