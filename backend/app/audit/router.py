@@ -28,6 +28,7 @@ from app.audit.schemas import (
     EventOut,
     EventPage,
     ExportIn,
+    ExportKeyOut,
     OutputOut,
     SavedViewIn,
     SavedViewOut,
@@ -43,6 +44,7 @@ from app.audit.tree import Outcome
 from app.auth.deps import CurrentUser
 from app.auth.models import User
 from app.core.db import DbSession
+from app.vault import export_key
 
 router = APIRouter(prefix="/audit", tags=["audit"])
 
@@ -183,6 +185,16 @@ async def create_export(
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         background=BackgroundTask(shutil.rmtree, package.folder, ignore_errors=True),
     )
+
+
+@router.get("/export-key", dependencies=[Depends(require_owner_or_auditor)])
+async def read_export_key(db: DbSession) -> ExportKeyOut:
+    """The active audit export signing key's public half, which anyone may hold. Not a search: nothing is recorded."""
+    key = await export_key.active_public(db)
+    if key is None:
+        raise HTTPException(503, "signing_unavailable")
+    return ExportKeyOut(id=str(key.id), algorithm="ed25519", fingerprint=export_key.fingerprint(key.public_key),
+                        public_key_pem=export_key.public_pem(key.public_key), created_at=key.created_at)
 
 
 @router.get("/options")

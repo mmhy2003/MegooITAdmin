@@ -11,6 +11,7 @@ from audit_helpers import put_event
 from auth_helpers import events, signed_in
 from conftest import owner_session
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_public_key
 from sqlalchemy import text
 from vault_door_helpers import refusing_door
 
@@ -21,6 +22,7 @@ from app.vault import export_key
 from app.vault.door import use_door
 
 ROUTE = "/api/audit/exports"
+KEY_ROUTE = "/api/audit/export-key"
 AUDITOR = "audrey@example.com"
 OPERATOR = "otto@example.com"
 MEMBERS = {"csv": "events.csv", "jsonl": "events.jsonl"}
@@ -288,3 +290,33 @@ async def test_a_reason_over_500_characters_is_refused(api, clock):
     assert response.status_code == 422
     assert fine.status_code == 200
     assert len(await events("audit.exported")) == 1
+
+
+async def test_the_signing_key_is_shown_with_its_fingerprint_and_pem(api, clock):
+    async with SessionLocal() as session:
+        active = await export_key.active_public(session)
+    async with signed_in(api, clock, AUDITOR, "auditor") as (_, client):
+        response = await client.get(KEY_ROUTE)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["id"], body["algorithm"]) == (str(active.id), "ed25519")
+    assert re.fullmatch(r"SHA256:[0-9a-f]{64}", body["fingerprint"])
+    assert body["fingerprint"] == export_key.fingerprint(active.public_key)
+    assert load_pem_public_key(body["public_key_pem"].encode()).public_bytes_raw() == active.public_key
+    assert datetime.fromisoformat(body["created_at"]) == active.created_at
+
+
+async def test_no_key_answers_signing_unavailable(api, clock):
+    async with signed_in(api, clock, AUDITOR, "auditor") as (_, client):
+        await _no_key()
+        response = await client.get(KEY_ROUTE)
+
+    assert (response.status_code, response.json()) == (503, {"detail": "signing_unavailable"})
+
+
+async def test_an_operator_cannot_read_the_signing_key(api, clock):
+    async with signed_in(api, clock, OPERATOR) as (_, client):
+        response = await client.get(KEY_ROUTE)
+
+    assert (response.status_code, response.json()) == (403, {"detail": "forbidden"})

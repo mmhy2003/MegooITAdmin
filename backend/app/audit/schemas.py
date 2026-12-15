@@ -197,6 +197,16 @@ class ExportIn(BaseModel):
     reason: str | None = Field(None, max_length=500)
 
 
+class ExportKeyOut(BaseModel):
+    """The active export signing key's public half."""
+
+    id: str
+    algorithm: Literal["ed25519"]
+    fingerprint: str  # "SHA256:" and 64 hex
+    public_key_pem: str
+    created_at: datetime
+
+
 class SavedViewOut(BaseModel):
     id: UUID
     name: str
