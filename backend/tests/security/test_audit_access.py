@@ -1,8 +1,10 @@
 """The audit-access suite (PRD §14.4): every /api/audit read route, called as each role, answers no event outside
 the reader's scope, and a hidden event answers as a missing one. An Owner or Auditor sees everything, an Admin the
-events of their groups, everyone their own activity and what agents did for them. Any failure is a leak to fix in
-the module that answers."""
+events of their groups, everyone their own activity and what agents did for them. Only the Owner and Auditors export,
+verify a package or read the export signing key. Any failure is a leak to fix in the module that answers."""
 
+import io
+import zipfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -16,7 +18,7 @@ from auth_helpers import add_grant, make_group, make_server, make_user, other_cl
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from app.audit import Actor, AuditEvent, Person, Target
+from app.audit import Actor, AuditEvent, Person, Target, export_format
 from app.core.db import SessionLocal
 
 OWNER, AUDITOR, ADMIN_A, OPERATOR_A, MIXED, NOBODY = "owner", "auditor", "admin_a", "operator_a", "mixed", "nobody"
@@ -322,3 +324,23 @@ async def test_a_shared_view_never_widens_the_scope_of_who_opens_it(api, clock, 
     assert read <= seen, sorted(read - seen)
     assert world.own[OPERATOR_A] in read, "the operator's own event in group B is found"
     assert len(as_auditor) > len(read), "the auditor's reading of the same view finds more"
+
+
+@pytest.mark.parametrize("role", ROLES)
+async def test_only_the_owner_and_auditors_export_verify_or_read_the_signing_key(api, clock, world, role):
+    async with reader(api, clock, world, role) as client:
+        exported = await client.post("/api/audit/exports", params=WIDE, json={"format": "jsonl"})
+        verified = await client.post(
+            "/api/audit/exports/verify", content=b"anything", headers={"content-type": "application/zip"}
+        )
+        key = await client.get("/api/audit/export-key")
+
+    if role not in PLATFORM:
+        forbidden = (403, {"detail": "forbidden"})
+        assert [answer(r) for r in (exported, verified, key)] == [forbidden] * 3
+        return
+    assert exported.status_code == 200, exported.text
+    assert key.status_code == 200, key.text
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as package:
+        rows = export_format.read_rows("jsonl", io.BytesIO(package.read("events.jsonl")))
+    assert {seq for seq, _ in rows} >= set(world.visible)
