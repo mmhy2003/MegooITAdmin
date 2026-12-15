@@ -38,11 +38,14 @@ class FakeServer:
     commands_line: str | None = None  # this run's commands key, for megoo-run; None: no command account is made
 
     def exec(self, *args: str, input: str | None = None, user: str | None = None) -> subprocess.CompletedProcess[str]:
-        """Runs a command in the container, as root unless a user is given."""
+        """Runs a command in the container, as root unless a user is given. Its stdin is attached only when there is
+        something to send: docker exec -i with an empty input can lose the end of stdin under load, so a command that
+        reads it (cat) waits forever. Without -i, it reads /dev/null."""
         as_user = ["-u", user] if user else []
+        attach = ["-i"] if input else []
         return subprocess.run(
-            ["docker", "exec", "-i", *as_user, self.container, *args],
-            input=input,
+            ["docker", "exec", *attach, *as_user, self.container, *args],
+            **({"input": input} if input else {"stdin": subprocess.DEVNULL}),
             text=True,
             capture_output=True,
             timeout=60,
