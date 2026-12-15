@@ -5,8 +5,8 @@ received.
 
 A reply is {"text": str} or {"tool_calls": [{"name", "arguments"}]}, with an optional
 "usage": {"prompt_tokens", "completion_tokens"} (11 and 7 by default), or {"status": int, "error": {...}}. The replies
-of `script` are served in order; once it is empty, the tour answers: list the servers, run `uptime` on the first one,
-then say so.
+of `script` are served in order; once it is empty, `policy` answers (the tour unless a test sets another). The tour
+lists the servers, runs `uptime` on the first one, then says so.
 
 A request with "stream": true gets its 200 answer as server-sent events: the role, the text's pieces, the tool calls,
 the finish reason, the usage (when "stream_options" asks for it), then [DONE]. Such a reply may also carry
@@ -134,6 +134,7 @@ class ModelStub:
         self.status = 200
         self.delay = 0
         self.script = []
+        self.policy = tour
         self.requests = []
 
     @property
@@ -206,7 +207,7 @@ class ModelStub:
             return self.status, {"error": {"message": "The stub's status.", "type": "stub", "code": None}}
         if not path.rstrip("/").endswith("/chat/completions"):
             return 404, None
-        reply = self.script.pop(0) if self.script else tour(body.get("messages") or [])
+        reply = self.script.pop(0) if self.script else self.policy(body.get("messages") or [])
         if "status" in reply:
             return reply["status"], {"error": reply.get("error")}
         answer = completion(body.get("model"), reply, len(self.requests), self._tool_calls + 1)

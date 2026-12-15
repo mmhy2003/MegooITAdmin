@@ -2,46 +2,13 @@
 unreachable rule fires while the server is frozen and resolves on its next sample."""
 
 import asyncio
-import contextlib
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 
 from sqlalchemy import update
 
 from app.alerts.models import AlertRule
-from app.collector.alerts.book import AlertBook
-from app.collector.supervisor import Supervisor
 from alerts_helpers import alerts_of, make_rule
-from collector_helpers import FAST, eventually, parts, pinned_server
+from collector_helpers import collecting, eventually, pinned_server
 from conftest import owner_session
-
-
-@asynccontextmanager
-async def collecting(sessions, tmp_path) -> AsyncIterator[Supervisor]:
-    """A supervisor polling every half second with an alert book, and its writer, while inside."""
-    publisher, writer, status = parts(sessions)
-    alerts = AlertBook(sessions)
-    sup = Supervisor(
-        sessions=sessions,
-        publisher=publisher,
-        writer=writer,
-        status=status,
-        timings=FAST,
-        poll_every=0.5,
-        heartbeat=tmp_path / "hb",
-        alerts=alerts,
-    )
-    tasks = [asyncio.create_task(writer.run()), asyncio.create_task(sup.run())]
-    try:
-        yield sup
-    finally:
-        for task in tasks:
-            task.cancel()
-        for task in tasks:
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
-        await sup.stop()
-        await writer.flush()
 
 
 async def states_of(server_id, metric: str) -> list[tuple[str, str | None, str | None]]:
