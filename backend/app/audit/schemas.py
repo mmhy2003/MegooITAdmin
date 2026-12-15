@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.audit.catalog import category_of
+from app.audit.manifest import ChainPart, CheckName, EventsPart, ExportedBy, KeyPart
 from app.audit.models import AuditEvent
 from app.audit.reading import RELATIVE, Filters
 from app.audit.tree import Chain, ChainNode, Outcome
@@ -205,6 +206,33 @@ class ExportKeyOut(BaseModel):
     fingerprint: str  # "SHA256:" and 64 hex
     public_key_pem: str
     created_at: datetime
+
+
+class CheckOut(BaseModel):
+    name: CheckName
+    ok: bool
+    detail: str
+
+
+class ManifestOut(BaseModel):
+    """What the uploaded package's manifest states. Shown beside the checks: only a passing signature vouches for it."""
+
+    export_id: UUID
+    exported_at: str
+    exported_by: ExportedBy
+    reason: str | None
+    filters: dict[str, Any]
+    events: EventsPart
+    chain: ChainPart
+    key: KeyPart
+
+
+class VerifyOut(BaseModel):
+    """The five checks of an uploaded package, always all five; ok when every one passed."""
+
+    ok: bool
+    checks: list[CheckOut]
+    manifest: ManifestOut | None
 
 
 class SavedViewOut(BaseModel):

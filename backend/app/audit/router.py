@@ -34,6 +34,7 @@ from app.audit.schemas import (
     SavedViewOut,
     Story,
     StoryPage,
+    VerifyOut,
     chain_out,
     event_out,
     story_out,
@@ -185,6 +186,13 @@ async def create_export(
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         background=BackgroundTask(shutil.rmtree, package.folder, ignore_errors=True),
     )
+
+
+@router.post("/exports/verify",
+             dependencies=[Depends(require_owner_or_auditor), audited(actions.AUDIT_EXPORT_VERIFIED)])
+async def verify_export(request: Request, db: DbSession, user: CurrentUser) -> VerifyOut:
+    """Checks the package sent as the request's body against its manifest. Each verification is recorded."""
+    return await exports.verify(db, request, user)
 
 
 @router.get("/export-key", dependencies=[Depends(require_owner_or_auditor)])
