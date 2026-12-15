@@ -48,6 +48,15 @@ async def test_a_text_reply_with_its_usage_and_no_price():
     assert request["body"]["tools"] == TOOLS
 
 
+async def test_a_policy_answers_once_the_script_is_empty():
+    async with ModelStub() as stub:
+        stub.script = [{"text": "First."}]
+        stub.policy = lambda messages: {"text": f"{len(messages)} messages."}
+        first = await complete(MODEL, stub.url, KEY, MESSAGES, TOOLS, TIMEOUT)
+        second = await complete(MODEL, stub.url, KEY, MESSAGES, TOOLS, TIMEOUT)
+    assert (first.text, second.text) == ("First.", "2 messages.")
+
+
 async def test_no_key_sends_no_key_of_ours():
     """A self-hosted model may take no key. LiteLLM's openai provider sends no request without one; hosted_vllm does,
     with its own stand-in for a key."""

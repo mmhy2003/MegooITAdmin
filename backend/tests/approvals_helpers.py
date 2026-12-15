@@ -49,6 +49,14 @@ async def make_tool_call(user_id: UUID, risk_class: str = "change") -> UUID:
     )
 
 
+async def end_tool_call(tool_call_id: UUID, state: str, detail: str) -> None:
+    """Ends the tool call as the owner, as the gateway ends one: its state, detail and finish time."""
+    await as_role(
+        "UPDATE tool_calls SET state = :state, detail = :detail, finished_at = now() WHERE id = :id",
+        {"id": tool_call_id, "state": state, "detail": detail},
+    )
+
+
 async def make_approval(
     tool_call_id: UUID,
     server_id: UUID | None,

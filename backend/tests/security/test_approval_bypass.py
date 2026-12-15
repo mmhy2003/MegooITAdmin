@@ -1,6 +1,7 @@
 """The approval-bypass suite (PRD §8, §13): nothing runs on a server without a person's approval. The database refuses
-every way around the rule, for every role, the owner's included, and the executor's door answers each one asked of it
-409 without inserting an execution."""
+every way around the rule, for every role, the owner's included: an execution needs an approved approval or an
+allowlist entry that matches it, and its tool call must still be pending, not ended. The executor's door answers each
+way asked of it 409 without inserting an execution."""
 
 import asyncio
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from approvals_helpers import (
     approve,
     as_role,
     decide,
+    end_tool_call,
     insert_execution,
     make_allowlist_entry,
     make_approval,
@@ -531,6 +533,33 @@ async def test_an_execution_on_an_allowlist_entry_that_names_a_secret_is_refused
     )
 
 
+ENDED = [("run", "completed"), ("rejected", "rejected"), ("blocked", "forbidden"), ("failed", "caller_gone")]
+
+
+@pytest.mark.parametrize(("state", "detail"), ENDED, ids=[state for state, _ in ENDED])
+@pytest.mark.parametrize("basis", ["approval_id", "allowlist_id"])
+@pytest.mark.parametrize("role", ROLES_THAT_EXECUTE, ids=ROLE_IDS)
+async def test_an_execution_for_a_tool_call_that_has_ended_is_refused(
+    world: World, role: str | None, basis: str, state: str, detail: str
+):
+    if basis == "approval_id":
+        tool_call, made = world.tool_call, {"approval_id": await approved(world)}
+    else:
+        tool_call = await make_tool_call(world.owner, risk_class="server_read")
+        made = {"allowlist_id": await make_allowlist_entry(world.server, RUN, world.admin)}
+    await end_tool_call(tool_call, state, detail)
+
+    await execution_refused(
+        "executions_approval_check",
+        detail="The tool call has ended.",
+        server_id=world.server,
+        command=RUN,
+        tool_call_id=tool_call,
+        role=role,
+        **made,
+    )
+
+
 async def execution_exists(execution: UUID) -> bool:
     return await as_role("SELECT EXISTS (SELECT 1 FROM executions WHERE id = :id)", {"id": execution})
 
@@ -805,6 +834,20 @@ async def _door_allowlist_entry_with_a_secret(target, other):
     return {"tool_call_id": tool_call, "allowlist_id": entry, "secrets": ["DB_PASSWORD"]}
 
 
+async def _door_ended_tool_call(target, other):
+    tool_call, approval = await approved_on(target.id, DOOR_RUN)
+    await end_tool_call(tool_call, "failed", "caller_gone")
+    return {"tool_call_id": tool_call, "approval_id": approval}
+
+
+async def _door_allowlist_entry_for_an_ended_tool_call(target, other):
+    person = await make_user(f"lister-{uuid4()}@example.com")
+    entry = await make_allowlist_entry(target.id, DOOR_RUN, person)
+    tool_call = await make_tool_call(person, risk_class="server_read")
+    await end_tool_call(tool_call, "run", "completed")
+    return {"tool_call_id": tool_call, "allowlist_id": entry}
+
+
 def _not_approved(why: str) -> dict:
     return {"detail": {"reason": "not_approved", "why": why}}
 
@@ -822,6 +865,8 @@ DOOR_BYPASSES = [
     (_door_another_tool_call, _not_approved("approval_mismatch")),
     (_door_removed_allowlist_entry, _not_approved("allowlist_removed")),
     (_door_allowlist_entry_with_a_secret, _not_approved("allowlist_mismatch")),
+    (_door_ended_tool_call, _not_approved("tool_call_ended")),
+    (_door_allowlist_entry_for_an_ended_tool_call, _not_approved("tool_call_ended")),
 ]
 
 

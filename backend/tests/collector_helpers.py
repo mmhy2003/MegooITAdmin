@@ -1,4 +1,5 @@
-"""Shared helpers of the collector tests: a server pinned to the fake server, what the collector wrote, and waiting."""
+"""Shared helpers of the collector tests: a server pinned to the fake server, what the collector wrote, waiting, and
+`collecting()`, a supervisor with an alert book."""
 
 import asyncio
 import contextlib
@@ -13,8 +14,10 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from valkey.asyncio import Valkey
 
+from app.collector.alerts.book import AlertBook
 from app.collector.state import StatusBook
 from app.collector.stream import Publisher, Stream, Timings
+from app.collector.supervisor import Supervisor
 from app.collector.writer import Writer
 from app.inventory.models import Server, ServerStatus
 from app.metrics.models import Metric
@@ -91,4 +94,32 @@ async def streaming(stream: Stream, writer: Writer) -> AsyncIterator[None]:
         for task in tasks:
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+        await writer.flush()
+
+
+@asynccontextmanager
+async def collecting(sessions, tmp_path) -> AsyncIterator[Supervisor]:
+    """A supervisor polling every half second with an alert book, and its writer, while inside."""
+    publisher, writer, status = parts(sessions)
+    alerts = AlertBook(sessions)
+    sup = Supervisor(
+        sessions=sessions,
+        publisher=publisher,
+        writer=writer,
+        status=status,
+        timings=FAST,
+        poll_every=0.5,
+        heartbeat=tmp_path / "hb",
+        alerts=alerts,
+    )
+    tasks = [asyncio.create_task(writer.run()), asyncio.create_task(sup.run())]
+    try:
+        yield sup
+    finally:
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        await sup.stop()
         await writer.flush()

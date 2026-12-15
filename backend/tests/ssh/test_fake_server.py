@@ -41,6 +41,18 @@ async def test_the_host_keys_survive_a_restart(fake_server):
 FROM = "127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,::1,fc00::/7"
 
 
+STDIN = ("readlink", "/proc/self/fd/0")
+
+
+def test_exec_attaches_stdin_only_with_something_to_send(fake_server):
+    # docker exec -i with an empty input can lose the end of stdin under load, and cat then waits forever.
+    for input in (None, ""):
+        assert not fake_server.exec(*STDIN, input=input).stdout.startswith("pipe:"), input
+    assert fake_server.exec(*STDIN, input="x").stdout.startswith("pipe:")
+    fake_server.append("/var/log/megoo-tests/empty.log", "")
+    assert fake_server.exec("stat", "-c", "%s", "/var/log/megoo-tests/empty.log").stdout.strip() == "0"
+
+
 def test_the_platform_key_is_authorized_for_every_account(fake_server):
     key = " ".join(fake_server.public_line.split()[:2])
     for user in ("megoo", "megoo-nologs", "megoo-nosudo", "megoo-wide"):

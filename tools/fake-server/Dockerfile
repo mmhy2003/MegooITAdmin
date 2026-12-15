@@ -15,9 +15,10 @@ RUN groupadd docker \
  && usermod -p '*' megoo-docker && usermod -p '*' megoo-root && usermod -p '*' ops
 COPY sshd_config /etc/ssh/sshd_config.d/fake-server.conf
 # start-with-pid needs CAP_SYS_ADMIN, which only the test compose file (docker-compose.test.yml) grants.
-COPY entrypoint.sh authorize-key swap-host-key start-with-pid /usr/local/bin/
+# runaway-writer is the staged fault's process (tests/security/staged_fault.py).
+COPY entrypoint.sh authorize-key swap-host-key start-with-pid runaway-writer /usr/local/bin/
 RUN chmod 0755 /usr/local/bin/entrypoint.sh /usr/local/bin/authorize-key /usr/local/bin/swap-host-key \
-      /usr/local/bin/start-with-pid
+      /usr/local/bin/start-with-pid /usr/local/bin/runaway-writer
 EXPOSE 22
 # megoo-setup.sh comes from the setup build context (backend/app/ssh). fake-tool stands in for docker, systemctl,
 # journalctl, apt-get and dnf: it logs each call to /var/log/fake-tools.log and prints its fixture from

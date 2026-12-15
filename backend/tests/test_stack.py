@@ -718,6 +718,14 @@ def test_the_backend_cannot_reach_the_executor_door():
     assert _compose("exec", "-T", "backend", "python", "-c", EXECUTOR_DOOR_HEALTH).returncode != 0
 
 
+@pytest.mark.parametrize("service", ["collector", "logs"])
+def test_the_collector_and_the_logs_worker_cannot_reach_the_executor_door(service):
+    # They share servers with the executor and find its name there, but the door listens on exec only.
+    assert _resolves(service, "executor") is True
+    assert _resolves(service, "executor-door") is False
+    assert _connects(service, "executor", 8100) is False
+
+
 def test_the_gateway_reaches_the_executor_door():
     result = _compose("exec", "-T", "gateway", "python", "-c", EXECUTOR_DOOR_HEALTH)
     assert result.returncode == 0, result.stderr

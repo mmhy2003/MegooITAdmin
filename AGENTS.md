@@ -70,7 +70,8 @@ Run these before any merge:
   five, and each caller only its own as `VAULT_TOKEN`. The checks prove that the internal `vault` network holds exactly
   the executor and its five callers (the backend, the collector, the logs worker, the gateway and the agent worker,
   service `agent`), that `vault-door:8101` answers
-  there and not on the executor's `servers` or `exec` address, that no caller holds `AUTH_SECRET_KEY`, and that no
+  there and not on the executor's `servers` or `exec` address, that the collector and the logs worker cannot reach
+  `executor-door`, that no caller holds `AUTH_SECRET_KEY`, and that no
   container's log holds a canary after a code sign-in and a terminal. The `model_egress` network, which has a route
   out, holds only the gateway and the agent worker: the stack set's `decision-stub` (`backend/tests/decision_stub.py`)
   stands in for the decision model there, and a container on `sandbox` reaches neither it nor the internet. Its
@@ -83,9 +84,10 @@ Run these before any merge:
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
-  socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass, audit-access and
-  gateway suites. The audit-access suite (`tests/security/test_audit_access.py`) calls every `/api/audit` read route
-  as each role and finds no event outside the reader's scope, and a hidden event answers as a missing one.
+  socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass, server-paths,
+  staged-fault, audit-access and gateway suites. The audit-access suite (`tests/security/test_audit_access.py`) calls
+  every `/api/audit` read route as each role and finds no event outside the reader's scope, and a hidden event
+  answers as a missing one.
   The socket-coverage suite pins every WebSocket route, `WS /api/ws/agent-session` included. The approval-bypass
   suite (`tests/security/test_approval_bypass.py`) tries, as the executor's role and as the owner,
   every way the design names to insert an execution without an approved, unexpired approval for the same server,
@@ -94,8 +96,21 @@ Run these before any merge:
   that a destructive approval needs a different second approver or a second factor, that executions and allowlist
   entries keep their content, and which role may insert, decide or delete what. It also tries an execution of
   another kind or for another tool call than its approval, and repeats every bypass as a request to the executor's
-  door, which answers 409 and inserts nothing. The canary suite
-  (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of every vault-held kind (the platform's SSH
+  door, which answers 409 and inserts nothing. It also refuses an execution for a tool call that has ended (`run`,
+  `rejected`, `blocked`, `failed`), for both bases, at the database and at the door (`why: tool_call_ended`).
+  `tests/security/test_approval_bypass_tools.py` tries the gateway's five server tools over MCP, as the agent worker
+  calls them: left waiting, rejected, expired, approved only after the caller left, and edited. It also tries a
+  proposal on two servers with one row approved, a destructive proposal with one approval of two, people who may not
+  approve, and a forbidden command. Nothing runs and no one signs in on the fake server.
+  `tests/security/test_server_paths.py` pins every caller of `open_connection()` and `guac.open_connection()` as
+  gated, a person's, a platform read or a fixed check, and the modules that may import the executor door's client.
+  Phase 7 declares playbook runs and jobs there, as gated, and gives them cases. The staged-fault suite
+  (`tests/security/staged_fault.py`, `test_staged_fault.py`) proves Phase 4's exit in-process against the real fake
+  server: a runaway process (`tools/fake-server/runaway-writer`) fills its disk, the in-process collector fires a disk
+  alert, and an Operator sends it to the assistant. A policy model finds the file and the process from the tools'
+  answers, and the group's Admin approves its three proposals: four approvals, four executions and four sign-ins of
+  `megoo-run`. The alert resolves, and an Auditor follows the chain from the alert to the last execution.
+  The canary suite (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of every vault-held kind (the platform's SSH
   key, a desktop password, a webhook URL, a Telegram bot token, the email
   password, a model key, an agent profile's provider key, a recording key, authenticator secrets) and an agent
   secret. It runs every feature that opens one once: a code sign-in and an enrolment, a desktop, a channel test and a
