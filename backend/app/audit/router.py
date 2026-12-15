@@ -3,19 +3,22 @@ itself recorded."""
 
 import base64
 import binascii
+import shutil
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse
 from pydantic import ValidationError
 from sqlalchemy import func, select, tuple_
+from starlette.background import BackgroundTask
 
 from app.access.deps import CurrentAccess, require_owner_or_auditor
 from app.agents.models import AgentMessage, AgentSession
 from app.approvals.models import Execution
-from app.audit import actions, approval_stories, audited, options, reading, saved_views, tree
+from app.audit import actions, approval_stories, audited, exports, options, reading, saved_views, tree
 from app.audit.events import ActorType, Result, RiskClass
 from app.audit.schemas import (
     AgentSessionPage,
@@ -24,11 +27,14 @@ from app.audit.schemas import (
     ChainOut,
     EventOut,
     EventPage,
+    ExportIn,
+    ExportKeyOut,
     OutputOut,
     SavedViewIn,
     SavedViewOut,
     Story,
     StoryPage,
+    VerifyOut,
     chain_out,
     event_out,
     story_out,
@@ -39,6 +45,7 @@ from app.audit.tree import Outcome
 from app.auth.deps import CurrentUser
 from app.auth.models import User
 from app.core.db import DbSession
+from app.vault import export_key
 
 router = APIRouter(prefix="/audit", tags=["audit"])
 
@@ -163,6 +170,39 @@ async def list_stories(
     filters = searched_filters(f) | ({"outcome": outcome} if outcome is not None else {})
     await record_search(db, request, user, "approvals", filters, f.q, len(folded))
     return StoryPage(items=[summary_out(s) for s in folded], next_before=next_before)
+
+
+@router.post("/exports", dependencies=[Depends(require_owner_or_auditor), audited(actions.AUDIT_EXPORTED)])
+async def create_export(
+    body: ExportIn, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess, f: EventFilters
+) -> FileResponse:
+    """The events the filters find as a signed package. audit.exported holds the filters, so no search is recorded.
+    The package's temporary folder goes once the answer is sent."""
+    package = await exports.export(db, request, user, access, f, body)
+    return FileResponse(
+        package.path,
+        media_type="application/zip",
+        filename=package.name,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        background=BackgroundTask(shutil.rmtree, package.folder, ignore_errors=True),
+    )
+
+
+@router.post("/exports/verify",
+             dependencies=[Depends(require_owner_or_auditor), audited(actions.AUDIT_EXPORT_VERIFIED)])
+async def verify_export(request: Request, db: DbSession, user: CurrentUser) -> VerifyOut:
+    """Checks the package sent as the request's body against its manifest. Each verification is recorded."""
+    return await exports.verify(db, request, user)
+
+
+@router.get("/export-key", dependencies=[Depends(require_owner_or_auditor)])
+async def read_export_key(db: DbSession) -> ExportKeyOut:
+    """The active audit export signing key's public half, which anyone may hold. Not a search: nothing is recorded."""
+    key = await export_key.active_public(db)
+    if key is None:
+        raise HTTPException(503, "signing_unavailable")
+    return ExportKeyOut(id=str(key.id), algorithm="ed25519", fingerprint=export_key.fingerprint(key.public_key),
+                        public_key_pem=export_key.public_pem(key.public_key), created_at=key.created_at)
 
 
 @router.get("/options")

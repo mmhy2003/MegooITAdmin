@@ -8,7 +8,17 @@ from sqlalchemy import select
 
 from app.access.permissions import PlatformRole
 from app.audit import Actor, AuditEvent, Person, Target
-from app.audit.reading import Filters, decode_cursor, encode_cursor, one, page, scope, window
+from app.audit.reading import (
+    Filters,
+    ascending,
+    count,
+    decode_cursor,
+    encode_cursor,
+    one,
+    page,
+    scope,
+    window,
+)
 from app.core.db import SessionLocal
 
 ME, OTHER = uuid4(), uuid4()
@@ -140,7 +150,62 @@ async def test_one_answers_a_hidden_event_like_a_missing_one():
             assert (caught.value.status_code, caught.value.detail) == (404, "not_found")
 
 
-NOW = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
+async def batches_of(access, f: Filters, up_to: int, **kwargs) -> list[list[int]]:
+    async with SessionLocal() as session:
+        return [
+            [event.seq for event in rows]
+            async for rows in ascending(session, access, f, up_to, now=datetime.now(UTC), **kwargs)
+        ]
+
+
+@pytest.mark.usefixtures("empty_audit_log")
+async def test_ascending_reads_oldest_first_in_batches_up_to_the_head():
+    seqs = [(await put_event()).seq for _ in range(5)]
+    owner = as_reader(ME, PlatformRole.OWNER)
+    assert await batches_of(owner, Filters(), seqs[3], batch=2) == [seqs[0:2], seqs[2:4]]
+    assert await batches_of(owner, Filters(), seqs[4], batch=2) == [seqs[0:2], seqs[2:4], seqs[4:5]]
+
+
+@pytest.mark.usefixtures("empty_audit_log")
+async def test_ascending_applies_the_filters_and_the_scope():
+    seqs = await put_events()
+    last = max(seqs.values())
+    admin = as_reader(ME, groups={GROUP_A: "admin"})
+    assert await batches_of(admin, Filters(), last) == [sorted(named(seqs, "mine", "for_me", "context_a", "target_a"))]
+    tagged = await put_event(action="server.created", actor=Actor.human(ME, "Me"))
+    owner = as_reader(OTHER, PlatformRole.AUDITOR)
+    assert await batches_of(owner, Filters(action="server.created"), tagged.seq) == [[tagged.seq]]
+    assert await batches_of(admin, Filters(action="server.created"), last) == []
+
+
+@pytest.mark.usefixtures("empty_audit_log")
+async def test_ascending_expunges_each_batch_once_it_is_taken():
+    for _ in range(3):
+        await put_event()
+    owner = as_reader(ME, PlatformRole.OWNER)
+    async with SessionLocal() as session:
+        taken = [rows async for rows in ascending(session, owner, Filters(), 3, now=datetime.now(UTC), batch=2)]
+        assert [len(rows) for rows in taken] == [2, 1]
+        assert not any(row in session for rows in taken for row in rows)
+
+
+@pytest.mark.usefixtures("empty_audit_log")
+async def test_count_matches_ascending():
+    seqs = await put_events()
+    head = max(seqs.values())
+    owner = as_reader(ME, PlatformRole.OWNER)
+    counted = []
+    for reader in (owner, as_reader(ME, groups={GROUP_A: "admin"}), as_reader(ME)):
+        for up_to in (seqs["context_a"], head):
+            read = sum(len(rows) for rows in await batches_of(reader, Filters(), up_to, batch=3))
+            async with SessionLocal() as session:
+                found = await count(session, reader, Filters(), up_to, now=datetime.now(UTC))
+            assert found == read
+            counted.append(found)
+    assert counted == [3, 8, 3, 4, 2, 2]
+
+
+NOW =datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 
 
 def test_a_relative_range_counts_back_from_now():

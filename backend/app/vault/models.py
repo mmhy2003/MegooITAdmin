@@ -149,6 +149,7 @@ OPENING_KINDS = (
     "model-key",
     "agent-key",
     "redaction",
+    "audit-export-signature",
 )
 OPENING_CALLERS = ("backend", "collector", "logs", "gateway", "agent")
 
@@ -194,3 +195,20 @@ class VaultOpening(Base):
     target_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     caller: Mapped[str] = mapped_column(Text)
     opened_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuditExportKey(Base):
+    """The Ed25519 key that signs audit export manifests: its raw public key, and the private key as a sealed blob.
+    Keys are never deleted, so old exports stay verifiable; the newest row is the active key. Only the executor's
+    role selects `sealed` (migration 0034)."""
+
+    __tablename__ = "audit_export_keys"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="audit_export_keys_pkey"),
+        CheckConstraint("octet_length(public_key) = 32", name="audit_export_keys_public_key_check"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
+    public_key: Mapped[bytes] = mapped_column(LargeBinary)
+    sealed: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

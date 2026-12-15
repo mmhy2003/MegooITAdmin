@@ -41,6 +41,7 @@ PURPOSES = frozenset(
         "totp-secret",
         "model-key",
         "agent-key",
+        "audit-export-key",
     }
 )
 _BLOB_INFO = b"megooitadmin vault "

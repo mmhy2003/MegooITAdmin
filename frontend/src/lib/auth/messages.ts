@@ -73,6 +73,10 @@ const MESSAGES: Record<string, string> = {
   bad_range: "The range must end after it starts.",
   bad_address: "This is not an address or a network, such as 10.0.0.5 or 10.0.0.0/24.",
   bad_cursor: "The list could not go on from where it was. Refresh it.",
+  export_too_large: "This search finds more than 100,000 events. Narrow the filters and export again.",
+  signing_unavailable: "The export cannot be signed right now: the executor is not answering. Try again in a moment.",
+  package_too_large: "This file is larger than an export can be.",
+  not_an_export: "This file is not an audit export: it lacks its manifest, its signature or its events file.",
   vault_unavailable:
     "Your code cannot be checked right now: the vault is not answering. Try again in a moment, or use a recovery code.",
 };

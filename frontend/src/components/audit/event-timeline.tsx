@@ -3,6 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { EventPanel } from "@/components/audit/event-panel";
+import { ExportMenu } from "@/components/audit/export-menu";
 import { type ExtraColumn, EventRows } from "@/components/audit/event-rows";
 import { FilterBar } from "@/components/audit/filter-bar";
 import { SavedViewsMenu } from "@/components/audit/views-menu";
@@ -134,6 +135,9 @@ export function EventTimeline({
         onRefresh={() => setReloads((n) => n + 1)}
       >
         {savable !== null && <SavedViewsMenu view={savable} filters={filters} />}
+        {reader.role !== null && (
+          <ExportMenu query={() => apiQuery(filters, JSON.parse(fixedKey) as Partial<AuditFilters>)} />
+        )}
       </FilterBar>
       {current?.error && <Alert variant="destructive">{messageFor(current.error)}</Alert>}
       {current === null && <p className="text-sm text-muted-foreground">Loading…</p>}

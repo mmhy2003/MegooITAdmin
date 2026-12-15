@@ -1383,6 +1383,36 @@ def test_a_saved_view_is_one_of_the_four_views_under_a_name_unique_without_case(
         _execute(f"DELETE FROM users WHERE email = '{PROBE_0033}'")
 
 
+def _export_keys_table() -> list:
+    return _fetch("SELECT to_regclass('audit_export_keys') IS NOT NULL")
+
+
+def test_0034_goes_down_and_up_and_takes_the_export_keys_with_it():
+    _execute(
+        "INSERT INTO audit_export_keys (id, public_key, sealed)"
+        " VALUES (gen_random_uuid(), decode(repeat('ab', 32), 'hex'), '\\x00')"
+    )
+    opening = (
+        "INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'audit-export-signature', 'backend')"
+    )
+    _execute(opening)
+    command.downgrade(_config(), "0033")
+    try:
+        assert _export_keys_table() == [(False,)]
+        assert _fetch("SELECT count(*) FROM vault_openings WHERE kind = 'audit-export-signature'") == [(0,)]
+        with pytest.raises(IntegrityError, match="vault_openings_kind_check"):
+            _execute(opening)
+    finally:
+        upgrade_to_head()
+    assert _export_keys_table() == [(True,)]
+    assert _fetch("SELECT count(*) FROM audit_export_keys") == [(0,)]
+
+
+def test_an_export_key_is_32_bytes():
+    with pytest.raises(IntegrityError, match="audit_export_keys_public_key_check"):
+        _execute("INSERT INTO audit_export_keys (id, public_key, sealed) VALUES (gen_random_uuid(), '\\x00', '\\x00')")
+
+
 def test_the_search_text_holds_string_values_not_keys():
     [(found,)] = _fetch(
         "SELECT audit_search_text('a.b', 'ada', NULL, 'web-01', 'why',"

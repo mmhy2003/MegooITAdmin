@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, apiFetch } from "@/lib/api";
+import { ApiError, apiDownload, apiFetch } from "@/lib/api";
 import { goTo } from "@/lib/auth/navigate";
 
 vi.mock("@/lib/auth/navigate", () => ({ goTo: vi.fn() }));
@@ -141,5 +141,81 @@ describe("apiFetch", () => {
     await failure(apiFetch("/auth/login/mfa", { body: { code: "123456" } }));
 
     expect(goTo).not.toHaveBeenCalled();
+  });
+});
+
+describe("apiFetch with raw", () => {
+  it("sends the Blob as the body with the octet-stream header, with POST", async () => {
+    answer({ ok: true });
+    const file = new Blob(["PK"], { type: "application/zip" });
+
+    await expect(apiFetch("/audit/exports/verify", { raw: file })).resolves.toEqual({ ok: true });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/audit/exports/verify");
+    expect(init.method).toBe("POST");
+    expect(init.headers).toEqual({ "content-type": "application/octet-stream" });
+    expect(init.body).toBe(file);
+  });
+});
+
+describe("apiDownload", () => {
+  function file(disposition: string | null) {
+    const headers: Record<string, string> = { "content-type": "application/zip" };
+    if (disposition !== null) headers["content-disposition"] = disposition;
+    fetchMock.mockResolvedValue(new Response("PK zip bytes", { status: 200, headers }));
+  }
+
+  it("returns the body as a Blob, and sends the body as JSON with POST", async () => {
+    file('attachment; filename="audit-export.zip"');
+
+    const { blob } = await apiDownload("/audit/exports?q=x", { body: { format: "csv", reason: null } });
+
+    expect(await blob.text()).toBe("PK zip bytes");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/audit/exports?q=x");
+    expect(init.method).toBe("POST");
+    expect(init.headers).toEqual({ "content-type": "application/json" });
+    expect(init.body).toBe(JSON.stringify({ format: "csv", reason: null }));
+  });
+
+  it("reads the quoted filename", async () => {
+    file('attachment; filename="audit-export-20261215T101500Z-1a2b3c4d.zip"');
+    const { name } = await apiDownload("/audit/exports", { body: {} });
+    expect(name).toBe("audit-export-20261215T101500Z-1a2b3c4d.zip");
+  });
+
+  it("prefers the decoded UTF-8 filename", async () => {
+    file("attachment; filename=\"fallback.zip\"; filename*=UTF-8''r%C3%A9sum%C3%A9%20export.zip");
+    const { name } = await apiDownload("/audit/exports", { body: {} });
+    expect(name).toBe("résumé export.zip");
+  });
+
+  it("gives no name without a Content-Disposition", async () => {
+    file(null);
+    const { name } = await apiDownload("/audit/exports", { body: {} });
+    expect(name).toBeNull();
+  });
+
+  it("throws an ApiError on a refusal with a JSON body", async () => {
+    answer({ detail: "export_too_large" }, 422);
+    const error = await failure(apiDownload("/audit/exports", { body: {} }));
+    expect(error.status).toBe(422);
+    expect(error.detail).toBe("export_too_large");
+  });
+
+  it("sends a signed-out person to sign-in", async () => {
+    window.history.pushState({}, "", "/audit");
+    answer({ detail: "not_signed_in" }, 401);
+
+    await failure(apiDownload("/audit/exports", { body: {} }));
+
+    expect(goTo).toHaveBeenCalledWith("/login?next=%2Faudit");
+  });
+
+  it("turns a failed fetch into ApiError(0, unreachable)", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const error = await failure(apiDownload("/audit/exports", { body: {} }));
+    expect(error.status).toBe(0);
   });
 });

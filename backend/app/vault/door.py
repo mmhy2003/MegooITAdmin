@@ -175,6 +175,21 @@ class VaultDoor:
             raise _unreadable(kind)
         return redacted, markers
 
+    async def sign_export(self, manifest: bytes) -> tuple[UUID, bytes]:
+        """The executor's signature of an audit export manifest's exact bytes, and the ID of the key that made it."""
+        kind = "audit-export-signature"
+        answer = await self._ask(
+            kind, {"manifest": base64.b64encode(manifest).decode()}, path="/internal/signatures/audit-export"
+        )
+        try:
+            key_id = UUID(_text(answer, kind, "key_id"))
+            signature = base64.b64decode(_text(answer, kind, "signature"), validate=True)
+        except (ValueError, binascii.Error):
+            raise _unreadable(kind) from None
+        if len(signature) != 64:
+            raise _unreadable(kind)
+        return key_id, signature
+
 
 def _unreadable(kind: str) -> VaultUnavailable:
     logger.debug("vault door: %s answered a body that does not fit", kind)

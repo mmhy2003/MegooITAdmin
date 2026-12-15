@@ -18,6 +18,7 @@ ACCESS_DENIED = "executor.access_denied"
 VAULT_ACCESS_DENIED = "vault.access_denied"
 SSH_KEY_CREATED = "platform.ssh_key.created"
 SSH_KEY_TAKEN_OVER = "platform.ssh_key.taken_over"
+EXPORT_KEY_CREATED = "audit.export_key_created"
 
 
 @dataclass(frozen=True)
@@ -180,3 +181,14 @@ def ssh_key_created(row_id: UUID, fp: str, purpose: str = "platform") -> Event:
 def ssh_key_taken_over(row_id: UUID, fp: str) -> Event:
     """The old key file was stored, its stored copy proven, and the file deleted. The fingerprint only."""
     return _ssh_key_event(SSH_KEY_TAKEN_OVER, row_id, {"fingerprint": fp})
+
+
+def export_key_created(row_id: UUID, fp: str) -> Event:
+    """The audit export signing key was made and stored. Its ID and fingerprint, never the key."""
+    return Event(
+        action=EXPORT_KEY_CREATED,
+        actor=EXECUTOR,
+        result=Result.SUCCESS,
+        target=Target(type="audit_export_key", id=str(row_id)),
+        result_detail={"key_id": str(row_id), "fingerprint": fp},
+    )

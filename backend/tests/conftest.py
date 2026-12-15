@@ -427,13 +427,14 @@ async def executor_door(executor, executor_sessions):
 
 @pytest.fixture
 async def vault_door(clean_vault, executor_sessions, platform_ssh_key, commands_ssh_key):
-    """This run's master key made and registered, this run's platform key and commands key stored, and every caller's
-    door() pointed at the vault door app in-process, with the backend's token. Put back to the settings' door
-    afterwards."""
+    """This run's master key made and registered, this run's platform key and commands key stored, a fresh audit
+    export signing key stored (without its event), and every caller's door() pointed at the vault door app in-process,
+    with the backend's token. Put back to the settings' door afterwards."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from sqlalchemy import delete, text
     from vault_door_helpers import caller_door, vault_app
 
-    from app.vault import keys, platform_key
+    from app.vault import export_key, keys, platform_key
     from app.vault.models import PlatformSshKey
     from app.vault.crypto import ALGORITHM
     from app.vault.door import use_door
@@ -460,6 +461,14 @@ async def vault_door(clean_vault, executor_sessions, platform_ssh_key, commands_
             await platform_key.store(session, platform_ssh_key.openssh, platform_ssh_key.public_line, "created")
             await session.commit()
     await keep_commands_key(executor_sessions, commands_ssh_key)
+    # One export signing key, sealed to the same master key. Stored as export_key.store does it, which records no
+    # event (ensure would record audit.export_key_created), so tests that count events are unchanged.
+    async with owner_session() as session:
+        await session.execute(text("DELETE FROM audit_export_keys"))
+        await session.commit()
+    async with executor_sessions() as session:
+        await export_key.store(session, Ed25519PrivateKey.generate())
+        await session.commit()
     use_door(caller_door(vault_app(executor_sessions)))
     yield
     use_door(None)

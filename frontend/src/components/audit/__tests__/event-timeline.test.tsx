@@ -21,6 +21,15 @@ vi.mock("@/lib/audit/api", async (importOriginal) => ({
   ...api,
 }));
 
+/** The Export menu, keeping the query it was given: nothing in the menu itself asks for it before an export. */
+const exportMenu = vi.hoisted(() => ({ query: null as (() => URLSearchParams) | null }));
+vi.mock("@/components/audit/export-menu", () => ({
+  ExportMenu: ({ query }: { query: () => URLSearchParams }) => {
+    exportMenu.query = query;
+    return <button type="button">Export</button>;
+  },
+}));
+
 const OPTIONS: AuditOptions = {
   people: [{ id: "u-ada", name: "Ada Admin" }],
   profiles: [],
@@ -91,6 +100,7 @@ beforeEach(() => {
   api.readOptions.mockReset().mockResolvedValue(OPTIONS);
   api.listSavedViews.mockReset().mockResolvedValue([SAVED]);
   query("");
+  exportMenu.query = null;
 });
 
 afterEach(() => {
@@ -295,5 +305,26 @@ describe("EventTimeline", () => {
     query("view=timeline&saved=v1");
     rerender(<EventTimeline basePath="/audit" baseQuery={{ view: "timeline" }} reader={READER} />);
     expect(await screen.findByText("Changed")).toBeInTheDocument();
+  });
+
+  it.each(["owner", "auditor"] as const)("offers the Export menu to the %s", async (role) => {
+    renderTimeline({ reader: { role, userId: "u-1" } });
+    expect(await screen.findByRole("button", { name: "Export" })).toBeInTheDocument();
+  });
+
+  it("does not offer the Export menu without a platform role", async () => {
+    renderTimeline({ reader: { role: null, userId: "u-1" } });
+    await screen.findByText("action.number_2");
+    expect(screen.queryByRole("button", { name: "Export" })).not.toBeInTheDocument();
+  });
+
+  it("exports an Audit tab's events with its fixed filters", async () => {
+    query("tab=audit&risk=destructive");
+    renderTimeline({ basePath: "/servers/s1", baseQuery: { tab: "audit" }, fixed: { actor_type: "agent" } });
+    expect(await screen.findByRole("button", { name: "Export" })).toBeInTheDocument();
+    const q = exportMenu.query!();
+    expect(q.get("actor_type")).toBe("agent");
+    expect(q.get("risk")).toBe("destructive");
+    expect(q.get("limit")).toBeNull();
   });
 });

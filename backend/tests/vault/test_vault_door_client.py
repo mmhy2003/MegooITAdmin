@@ -9,15 +9,19 @@ import httpx
 import pyotp
 import pytest
 from auth_helpers import make_user
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from executor.test_vault_door import (  # noqa: F401 (fixtures)
+    _manifest,
     _set_totp,
     no_platform_key,
     stored_key,
     vault_rows,
 )
-from vault_door_helpers import AGENT_TOKEN, COLLECTOR_TOKEN, GATEWAY_TOKEN, caller_door, vault_app
+from vault_door_helpers import AGENT_TOKEN, COLLECTOR_TOKEN, GATEWAY_TOKEN, caller_door, refusing_door, vault_app
 
+from app.core.db import SessionLocal
 from app.vault import door as vault_door_client
+from app.vault import export_key
 from app.vault.door import (
     NotResealed,
     OpeningNotFound,
@@ -264,6 +268,36 @@ async def test_redact_answers_that_do_not_fit_are_vault_unavailable(answer):
 
     with pytest.raises(VaultUnavailable):
         await wrong.redact(uuid.uuid4(), ["a", "b"])
+
+
+async def test_sign_export_returns_the_key_and_a_signature_that_verifies(vault_door):
+    async with SessionLocal() as session:
+        active = await export_key.active_public(session)
+    raw = _manifest(active.id)
+
+    key_id, signature = await door().sign_export(raw)
+
+    assert key_id == active.id
+    Ed25519PublicKey.from_public_bytes(active.public_key).verify(signature, raw)
+
+
+async def test_sign_export_errors_are_vault_errors():
+    def answering(status: int, body: dict) -> VaultDoor:
+        def answer(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(status, json=body)
+
+        return VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(answer))
+
+    with pytest.raises(VaultUnavailable):
+        await refusing_door().sign_export(b"{}")
+    with pytest.raises(VaultUnavailable):
+        await answering(200, {"key_id": "x", "signature": "AA=="}).sign_export(b"{}")
+    with pytest.raises(VaultUnavailable):
+        await answering(200, {"key_id": str(uuid.uuid4()), "signature": "AA=="}).sign_export(b"{}")
+    with pytest.raises(VaultUnavailable):
+        await answering(200, {"key_id": str(uuid.uuid4()), "signature": "not base64!"}).sign_export(b"{}")
+    with pytest.raises(OpeningNotFound):
+        await answering(404, {"detail": "not_found"}).sign_export(b"{}")
 
 
 async def test_the_door_answers_from_the_vault_app(vault_door, no_platform_key):

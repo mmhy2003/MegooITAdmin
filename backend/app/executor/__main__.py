@@ -1,7 +1,7 @@
 """python -m app.executor: the executor's process. It makes or checks the vault's master key, makes or takes over the
-platform's SSH key, makes the commands key, then serves two doors: the execution door on its address on the exec
-network, and the vault door on its address on the vault network. When either door stops, the other is stopped too. A
-failed start exits with status 1, so that Compose restarts the executor."""
+platform's SSH key, makes the commands key and the audit export signing key, then serves two doors: the execution
+door on its address on the exec network, and the vault door on its address on the vault network. When either door
+stops, the other is stopped too. A failed start exits with status 1, so that Compose restarts the executor."""
 
 import asyncio
 import logging
@@ -20,7 +20,7 @@ from app.executor.service import close_unfinished
 from app.executor.vault_auth import check_vault_tokens
 from app.executor.vault_door import create_vault_app
 from app.ssh import keys as ssh_keys
-from app.vault import keys, platform_key
+from app.vault import export_key, keys, platform_key
 from app.vault.cli import _MESSAGES
 from app.vault.crypto import VaultError
 
@@ -49,6 +49,8 @@ async def _start() -> None:
     async with SessionLocal() as session:
         commands = await platform_key.open_commands_key(session, key)
     ssh_keys.hold_commands(asyncssh.import_private_key(commands))
+    outcome, fp = await export_key.ensure(SessionLocal)
+    logger.info("The audit export signing key %s: %s.", fp, outcome)
     execution = uvicorn.Config(
         create_app(settings, private_half=key),
         host=exec_address(settings.database_url),

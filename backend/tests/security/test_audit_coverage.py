@@ -62,7 +62,7 @@ def test_the_gateway_app_has_exactly_its_two_routes():
     assert routes == {"POST /mcp", "GET /health"}
 
 
-def test_the_vault_door_has_exactly_its_eleven_routes():
+def test_the_vault_door_has_exactly_its_twelve_routes():
     # The vault door writes its own events and openings in its own transactions: this pins its routes.
     app = create_vault_app(vault_settings(), private_half=generate_master_key())
     routes = {f"{method} {route.path}" for route in api_routes(app) for method in route.methods}
@@ -77,6 +77,7 @@ def test_the_vault_door_has_exactly_its_eleven_routes():
         "POST /internal/openings/agent-key",
         "POST /internal/command-account-check",
         "POST /internal/redactions",
+        "POST /internal/signatures/audit-export",
         "GET /internal/health",
     }
 
@@ -102,6 +103,16 @@ def test_the_desktop_account_and_drive_routes_declare_their_events():
     assert declared[("PATCH", f"{accounts}/{{account_id}}")] == {"server.desktop_account_changed"}
     assert declared[("DELETE", f"{accounts}/{{account_id}}")] == {"server.desktop_account_removed"}
     assert declared[("PUT", "/api/remote-sessions/{session_id}/drive/content")] == {"drive.uploaded"}
+
+
+def test_the_audit_export_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("POST", "/api/audit/exports")] == {"audit.exported"}
+    assert declared[("POST", "/api/audit/exports/verify")] == {"audit.export_verified"}
 
 
 def test_the_secret_routes_declare_their_events():

@@ -323,6 +323,22 @@ def test_the_file_transfer_limit_has_its_default(monkeypatch):
     assert settings.file_transfer_max_bytes() == 1024 * 1024 * 1024
 
 
+def test_the_audit_export_limits_have_their_defaults(monkeypatch):
+    monkeypatch.delenv("AUDIT_EXPORT_MAX_EVENTS", raising=False)
+    monkeypatch.delenv("AUDIT_EXPORT_MAX_MB", raising=False)
+    settings = Settings(database_url=URL)
+    assert settings.audit_export_max_events == 100000
+    assert settings.audit_export_max_mb == 512
+    assert settings.audit_export_max_bytes() == 512 * 1024 * 1024
+
+
+@pytest.mark.parametrize("name", ["AUDIT_EXPORT_MAX_EVENTS", "AUDIT_EXPORT_MAX_MB"])
+def test_the_audit_export_limits_must_be_positive(monkeypatch, name):
+    monkeypatch.setenv(name, "0")
+    with pytest.raises(ValidationError):
+        Settings(database_url=URL)
+
+
 def test_the_file_transfer_limit_must_be_positive(monkeypatch):
     monkeypatch.setenv("FILE_TRANSFER_MAX_MB", "0")
     with pytest.raises(ValidationError):

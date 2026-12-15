@@ -3,14 +3,14 @@
 import base64
 import binascii
 import ipaddress
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import ColumnElement, Text, and_, cast, or_, select, true, tuple_
+from sqlalchemy import ColumnElement, Text, and_, cast, func, or_, select, true, tuple_
 from sqlalchemy.dialects.postgresql import CIDR
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,6 +23,8 @@ from app.audit.tree import CHAIN_CAP, ids_of
 from app.inventory.models import ServerTag
 
 RELATIVE = {"1h": timedelta(hours=1), "7d": timedelta(days=7)}
+# The events an export reads at a time.
+EXPORT_BATCH = 1000
 
 
 class Filters(BaseModel):
@@ -189,6 +191,34 @@ async def page(
         return events, None
     events = events[:limit]
     return events, encode_cursor(events[-1].time, events[-1].seq)
+
+
+async def count(db: AsyncSession, access: Access, f: Filters, up_to: int, *, now: datetime) -> int:
+    """How many events the reader may see that the filters find, numbered up to `up_to`."""
+    where = [scope(access), *conditions(f, now), AuditEvent.seq <= up_to]
+    query = select(func.count()).select_from(AuditEvent).where(*where)
+    return (await db.execute(query)).scalar_one()
+
+
+async def ascending(
+    db: AsyncSession, access: Access, f: Filters, up_to: int, *, now: datetime, batch: int = EXPORT_BATCH
+) -> AsyncIterator[list[AuditEvent]]:
+    """The events the reader may see that the filters find, numbered up to `up_to`, oldest first, in batches. Times
+    never decrease along the chain, so seq order is (time, seq) order. Each batch is expunged from the session once
+    the caller has taken it, so a large export does not keep every row in memory."""
+    where = [scope(access), *conditions(f, now), AuditEvent.seq <= up_to]
+    after = 0
+    while True:
+        query = select(AuditEvent).where(*where, AuditEvent.seq > after).order_by(AuditEvent.seq).limit(batch)
+        rows = list((await db.execute(query)).scalars())
+        if not rows:
+            return
+        yield rows
+        for row in rows:
+            db.expunge(row)
+        after = rows[-1].seq
+        if len(rows) < batch:
+            return
 
 
 async def one(db: AsyncSession, access: Access, seq: int) -> AuditEvent:

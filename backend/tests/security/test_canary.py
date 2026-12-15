@@ -13,11 +13,13 @@ canary in any place, the socket's messages included."""
 import ast
 import asyncio
 import base64
+import io
 import json
 import logging
 import os
 import urllib.parse
 import uuid
+import zipfile
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -37,7 +39,7 @@ from auth_helpers import (
     sign_in,
     signed_in,
 )
-from canary import PLACES, Canary, Seen, assert_nowhere, fresh, ssh_canaries
+from canary import PLACES, Canary, Seen, assert_nowhere, audit_events, fresh, log_records, ssh_canaries, tables
 from collector_helpers import FAST, eventually, metric_rows, parts, pinned_server, streaming
 from conftest import owner_session
 from decision_stub import DecisionStub
@@ -590,6 +592,22 @@ async def test_no_command_sent_to_the_decision_model_is_in_a_log_record(seen, de
     assert [canary.value.decode() in request["body"]["state"] for request in decision_stub.requests] == [True, True]
     await assert_nowhere([canary], seen, places=[PLACE["log_records"]])
 
+
+
+async def test_no_secret_like_reason_leaks_through_an_export(api, clock, seen):
+    canary = Canary("github-token", b"ghp_" + os.urandom(18).hex().encode())
+    token = canary.value.decode()
+
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        seen.watch(client)
+        response = await client.post("/api/audit/exports", params={"q": token}, json={"format": "csv", "reason": token})
+
+    assert response.status_code == 200, response.text
+    with zipfile.ZipFile(io.BytesIO(response.content)) as package:
+        files = {name: package.read(name) for name in package.namelist()}
+    assert canary.value not in files["manifest.json"]
+    assert canary.value not in files["events.csv"]
+    await assert_nowhere([canary], seen, [tables, audit_events, log_records])
 
 SEALED_COLUMNS = (
     ("server_desktop_accounts", "password"),
