@@ -3,19 +3,22 @@ itself recorded."""
 
 import base64
 import binascii
+import shutil
 from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse
 from pydantic import ValidationError
 from sqlalchemy import func, select, tuple_
+from starlette.background import BackgroundTask
 
 from app.access.deps import CurrentAccess, require_owner_or_auditor
 from app.agents.models import AgentMessage, AgentSession
 from app.approvals.models import Execution
-from app.audit import actions, approval_stories, audited, options, reading, saved_views, tree
+from app.audit import actions, approval_stories, audited, exports, options, reading, saved_views, tree
 from app.audit.events import ActorType, Result, RiskClass
 from app.audit.schemas import (
     AgentSessionPage,
@@ -24,6 +27,7 @@ from app.audit.schemas import (
     ChainOut,
     EventOut,
     EventPage,
+    ExportIn,
     OutputOut,
     SavedViewIn,
     SavedViewOut,
@@ -163,6 +167,22 @@ async def list_stories(
     filters = searched_filters(f) | ({"outcome": outcome} if outcome is not None else {})
     await record_search(db, request, user, "approvals", filters, f.q, len(folded))
     return StoryPage(items=[summary_out(s) for s in folded], next_before=next_before)
+
+
+@router.post("/exports", dependencies=[Depends(require_owner_or_auditor), audited(actions.AUDIT_EXPORTED)])
+async def create_export(
+    body: ExportIn, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess, f: EventFilters
+) -> FileResponse:
+    """The events the filters find as a signed package. audit.exported holds the filters, so no search is recorded.
+    The package's temporary folder goes once the answer is sent."""
+    package = await exports.export(db, request, user, access, f, body)
+    return FileResponse(
+        package.path,
+        media_type="application/zip",
+        filename=package.name,
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        background=BackgroundTask(shutil.rmtree, package.folder, ignore_errors=True),
+    )
 
 
 @router.get("/options")

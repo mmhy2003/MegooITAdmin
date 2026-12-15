@@ -188,6 +188,15 @@ class SavedViewIn(BaseModel):
         return stored | ({"outcome": outcome} if outcome is not None else {})
 
 
+class ExportIn(BaseModel):
+    """What an export asks for besides the filters of the query string."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    format: Literal["csv", "jsonl"]
+    reason: str | None = Field(None, max_length=500)
+
+
 class SavedViewOut(BaseModel):
     id: UUID
     name: str
