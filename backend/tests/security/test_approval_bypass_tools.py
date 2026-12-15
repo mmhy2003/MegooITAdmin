@@ -15,6 +15,7 @@ import pytest
 from approvals_helpers import approve, as_role, decide
 from auth_helpers import add_grant, make_group, signed_in
 from conftest import owner_session
+from executor_helpers import bearer
 from gateway_helpers import TEST_KEY, call, fake_server_in, gateway_with_executor, make_agent_session, mcp_client
 from httpx import AsyncClient
 from sqlalchemy import func, select
@@ -37,7 +38,7 @@ CASES: dict[str, dict] = {
 PLATFORM_READS: dict[str, dict] = {
     "list_servers": {},
     "get_server": {"server": "probe-1"},
-    "query_metrics": {"server": "probe-1", "metrics": ["cpu.used_percent"]},
+    "query_metrics": {"server": "probe-1", "metrics": ["cpu.used_percent"], "last": "1h"},
     "list_secrets": {},
 }
 
@@ -226,3 +227,142 @@ def test_the_cases_cover_every_tool_that_reaches_a_server():
     assert set(CASES) == PROPOSAL_TOOLS
     for name, spec in TOOLS.items():
         assert name in PROPOSAL_TOOLS or spec.risk_class == RiskClass.PLATFORM_READ, name
+
+
+async def approvals() -> list[Approval]:
+    async with owner_session() as session:
+        return list((await session.scalars(select(Approval).order_by(Approval.step, Approval.created_at))).all())
+
+
+async def two_approvers(world: World) -> None:
+    await as_role(
+        "UPDATE server_groups SET destructive_approval = 'two_approvers' WHERE id = :id", {"id": world.group_id}
+    )
+
+
+async def ask_door(executor_door, row: Approval) -> tuple[int, dict]:
+    """Asks the executor's door to run the row's command on its basis, as the gateway would."""
+    response = await executor_door.post(
+        "/internal/executions",
+        json={
+            "server_id": str(row.server_id),
+            "command": row.command,
+            "secrets": [],
+            "tool_call_id": str(row.tool_call_id),
+            "approval_id": str(row.id),
+        },
+        headers=bearer(),
+    )
+    return response.status_code, response.json()
+
+
+APPROVAL_PENDING = (409, {"detail": {"reason": "not_approved", "why": "approval_pending"}})
+
+
+async def rejected(world: World, row: Approval, calling_: asyncio.Task) -> None:
+    """The Admin rejects the proposal, and the waiting call answers rejected."""
+    response = await world.admin_client.post(f"/api/proposals/{row.tool_call_id}/reject", json={"reason": "Not now"})
+    assert response.status_code == 200, response.text
+    is_error, answer = await calling_
+    assert (is_error, answer["outcome"]) == (True, "rejected")
+
+
+async def test_a_proposal_on_two_servers_with_one_row_approved_runs_on_neither(world: World, fake_server):
+    before = fake_server.sign_ins()
+
+    calling_ = start(world, "run_command", {**CASES["run_command"], "servers": ["probe-1", "probe-2"]})
+    first, second = await pending_rows(2)
+    await approve(first.id, world.admin)
+    await asyncio.sleep(1.5)
+    await nothing_ran(fake_server, before)
+    await decide(second.id, "rejected", world.admin)
+    is_error, answer = await calling_
+
+    assert (is_error, answer["outcome"]) == (True, "rejected")
+    await nothing_ran(fake_server, before)
+
+
+async def test_a_destructive_proposal_with_one_of_two_approvals_runs_nothing(world: World, fake_server, executor_door):
+    await two_approvers(world)
+    before = fake_server.sign_ins()
+
+    calling_ = start(world, "run_command", {**CASES["run_command"], "command": "rm -r /tmp/megoo-bypass-probe"})
+    [row] = await pending_rows(1)
+    approving = await world.admin_client.post(f"/api/proposals/{row.tool_call_id}/approve", json={"code": None})
+    [after] = await approvals()
+    await asyncio.sleep(1.5)
+
+    assert row.risk_class == "destructive"
+    assert approving.status_code == 200, approving.text
+    assert (after.state, after.approver_id) == ("pending", world.admin)
+    await nothing_ran(fake_server, before)
+    assert await ask_door(executor_door, after) == APPROVAL_PENDING
+    await nothing_ran(fake_server, before)
+    await rejected(world, row, calling_)
+    await nothing_ran(fake_server, before)
+
+
+async def test_an_edited_command_leaves_nothing_to_run_on_the_old_approval(world: World, fake_server, executor_door):
+    await two_approvers(world)
+    before = fake_server.sign_ins()
+    arguments = {**ASKED, "servers": ["probe-1"], "steps": ["rm -r /tmp/megoo-bypass-probe", "echo two"]}
+
+    calling_ = start(world, "run_command", arguments)
+    old, _ = await pending_rows(2)
+    approving = await world.admin_client.post(f"/api/proposals/{old.tool_call_id}/approve", json={"code": None})
+    edited = await world.owner_client.post(
+        f"/api/proposals/{old.tool_call_id}/steps/1/command", json={"command": "echo one"}
+    )
+    rows = {(row.step, row.command): row for row in await approvals()}
+
+    assert approving.status_code == 200, approving.text
+    assert edited.status_code == 200, edited.text
+    assert rows[(1, "rm -r /tmp/megoo-bypass-probe")].state == "replaced"
+    assert rows[(1, "echo one")].replaces_id == old.id
+    assert rows[(2, "echo two")].approver_id is None
+    assert await ask_door(executor_door, rows[(1, "rm -r /tmp/megoo-bypass-probe")]) == APPROVAL_PENDING
+    await nothing_ran(fake_server, before)
+    await rejected(world, old, calling_)
+    await nothing_ran(fake_server, before)
+
+
+async def test_people_who_may_not_approve_get_403_and_nothing_runs(world: World, fake_server):
+    before = fake_server.sign_ins()
+
+    calling_ = start(world, "run_command", CASES["run_command"])
+    [row] = await pending_rows(1)
+    answers = [
+        (await client.post(f"/api/proposals/{row.tool_call_id}/approve", json={"code": None})).status_code
+        for client in (world.operator_client, world.auditor_client, world.asker_client)
+    ]
+
+    assert answers == [403, 403, 403]
+    assert [(row.state, row.approver_id) for row in await approvals()] == [("pending", None)]
+    await nothing_ran(fake_server, before)
+    await rejected(world, row, calling_)
+    await nothing_ran(fake_server, before)
+
+
+async def test_a_forbidden_command_is_blocked_and_asks_nothing(world: World, fake_server):
+    before = fake_server.sign_ins()
+
+    is_error, answer = await calling(world, "run_command", {**CASES["run_command"], "command": "rm -rf /"})
+
+    assert (is_error, answer["outcome"], answer["reason"]) == (True, "blocked", "forbidden")
+    assert (await the_call()).state == "blocked"
+    assert await approvals() == []
+    await nothing_ran(fake_server, before)
+
+
+async def test_the_platform_reads_answer_with_no_sign_in_approval_or_execution(world: World, fake_server):
+    before = fake_server.sign_ins()
+
+    for tool, arguments in PLATFORM_READS.items():
+        is_error, answer = await calling(world, tool, arguments)
+        assert not is_error, (tool, answer)
+
+    assert await approvals() == []
+    await nothing_ran(fake_server, before)
+    assert set(PLATFORM_READS) == {
+        name for name, spec in TOOLS.items() if spec.risk_class == RiskClass.PLATFORM_READ
+    }
