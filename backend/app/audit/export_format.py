@@ -20,6 +20,10 @@ FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r", "'")
 
 _HASH = re.compile(r"[0-9a-f]{64}")
 
+# Nothing caps an event's JSON columns, so a cell can be larger than the csv module's default limit of 128 KiB. A
+# cell is never larger than its events file, whose size the export and Verify already bound.
+csv.field_size_limit(2**31 - 1)
+
 
 class Unreadable(ValueError):
     """An events file whose rows cannot be read back."""
@@ -103,7 +107,7 @@ def _jsonl_rows(stream: BinaryIO) -> list[tuple[int, bytes]]:
             continue
         try:
             doc = json.loads(line)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             raise Unreadable(str(error)) from error
         if not isinstance(doc, dict):
             raise Unreadable("a line is not a JSON object")

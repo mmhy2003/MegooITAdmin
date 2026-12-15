@@ -137,6 +137,17 @@ async def test_read_rows_reads_back_seq_and_hash_from_json_lines():
     assert rows == [(e.seq, e.hash) for e in events]
 
 
+@pytest.mark.usefixtures("empty_audit_log")
+async def test_read_rows_reads_back_a_csv_cell_larger_than_the_csv_modules_default_limit():
+    event = await put_event(result_detail={"out": "x" * (131072 + 1)})
+    text = io.StringIO(newline="")
+    writer = csv.writer(text, lineterminator="\n")
+    writer.writerow(csv_header())
+    writer.writerow(csv_row(event))
+
+    assert read_rows("csv", io.BytesIO(text.getvalue().encode())) == [(event.seq, event.hash)]
+
+
 def a_csv(*rows: list[str]) -> io.BytesIO:
     text = io.StringIO(newline="")
     csv.writer(text, lineterminator="\n").writerows(rows)
@@ -158,6 +169,7 @@ def a_row(seq: str = "1", hash: str = "ab" * 32) -> list[str]:
         pytest.param("csv", io.BytesIO(b"\xff\xfe"), id="not utf-8"),
         pytest.param("jsonl", io.BytesIO(b'[1, "ab"]\n'), id="line not an object"),
         pytest.param("jsonl", io.BytesIO(b"{not json\n"), id="line not json"),
+        pytest.param("jsonl", io.BytesIO(b"[" * 100000 + b"\n"), id="line nested too deep"),
         pytest.param("jsonl", io.BytesIO(b'{"hash": "' + b"ab" * 32 + b'"}\n'), id="no seq"),
         pytest.param("jsonl", io.BytesIO(b'{"seq": true, "hash": "' + b"ab" * 32 + b'"}\n'), id="seq a bool"),
         pytest.param("jsonl", io.BytesIO(b'{"seq": 1, "hash": "' + b"AB" * 32 + b'"}\n'), id="hash not lower hex"),
