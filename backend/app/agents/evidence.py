@@ -1,7 +1,7 @@
-"""Evidence a person attaches to a message: text selected in their own terminal, or log lines of a server whose logs
-they may view. Each piece is checked against the limits and the person's rights, redacted by the vault door from the
-secrets allowed on its server, then masked where the secret scan still finds secret-like text. Nothing here logs a
-piece's text."""
+"""Evidence a person attaches to a message: text selected in their own terminal, log lines of a server whose logs
+they may view, or an alert of a server they see, whose text is built here from the alert's row. Each piece is checked
+against the limits and the person's rights, redacted by the vault door from the secrets allowed on its server, then
+masked where the secret scan still finds secret-like text. Nothing here logs a piece's text."""
 
 from dataclasses import dataclass
 from uuid import UUID
@@ -12,7 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.deps import NOT_FOUND
 from app.access.permissions import Access, Permission
 from app.agents import prompt
-from app.agents.schemas import EvidenceIn, TerminalEvidenceIn
+from app.agents.schemas import AlertEvidenceIn, EvidenceIn, TerminalEvidenceIn
+from app.alerts.models import Alert
 from app.auth.models import User
 from app.inventory.models import Server
 from app.remote.models import RemoteSession
@@ -27,11 +28,12 @@ DOOR_TEXTS = 5  # the most texts the vault door redacts in one call
 
 @dataclass(frozen=True)
 class Piece:
-    kind: str  # "terminal" | "logs"
+    kind: str  # "terminal" | "logs" | "alert"
     server_id: UUID
     server: str
-    label: str  # logs: the browser's label; terminal: f"Terminal as {account}"
+    label: str  # logs: the browser's label; terminal: f"Terminal as {account}"; alert: f"Alert: {rule_name}"
     text: str
+    alert_id: UUID | None = None
 
 
 def lines_of(text: str) -> int:
@@ -53,16 +55,47 @@ async def _terminal(db: AsyncSession, user: User, access: Access, piece: Termina
     return Piece("terminal", server.id, server.name, f"Terminal as {remote.account}", piece.text)
 
 
+def _alert_text(alert: Alert) -> str:
+    condition = [] if alert.comparison is None else [f"Condition: {alert.comparison} {alert.threshold:g}"]
+    lines = [
+        f"Rule: {alert.rule_name}",
+        f"Metric: {alert.metric}",
+        f"Instance: {alert.instance or 'whole server'}",
+        *condition,
+        f"Value: {'-' if alert.value is None else f'{alert.value:g}'}",
+        f"Severity: {alert.severity}",
+        f"State: {alert.state}",
+        f"Fired: {alert.fired_at.isoformat()}",
+        f"Resolved: {'-' if alert.resolved_at is None else alert.resolved_at.isoformat()}",
+    ]
+    return "\n".join(lines)
+
+
+async def _alert(db: AsyncSession, access: Access, piece: AlertEvidenceIn) -> Piece:
+    """Any alert of a server the person sees, firing or not: one that resolved before the message still goes."""
+    alert = await db.get(Alert, piece.alert_id)
+    server = None if alert is None else await db.get(Server, alert.server_id)
+    if alert is None or server is None or not access.sees(server.server_group_id):
+        raise HTTPException(404, NOT_FOUND)
+    return Piece("alert", server.id, server.name, f"Alert: {alert.rule_name}", _alert_text(alert), alert.id)
+
+
 async def resolve(db: AsyncSession, user: User, access: Access, pieces: list[EvidenceIn]) -> list[Piece]:
-    """422 too_large for a text over MAX_BYTES (UTF-8) or MAX_LINES. 404 not_found for a terminal session that is not
-    the person's own SSH session, whose server is gone or whose server the person may no longer connect to by SSH, and
-    for a server that does not exist or whose logs the person may not view."""
-    if not all(_fits(piece.text) for piece in pieces):
+    """422 too_many_alerts for more than one alert, then too_large for a text over MAX_BYTES (UTF-8) or MAX_LINES. 404
+    not_found for a terminal session that is not the person's own SSH session, whose server is gone or whose server the
+    person may no longer connect to by SSH, for a server that does not exist or whose logs the person may not view, and
+    for an alert that does not exist or whose server the person does not see."""
+    if sum(isinstance(piece, AlertEvidenceIn) for piece in pieces) > 1:
+        raise HTTPException(422, "too_many_alerts")
+    if not all(_fits(piece.text) for piece in pieces if not isinstance(piece, AlertEvidenceIn)):
         raise HTTPException(422, "too_large")
     resolved = []
     for piece in pieces:
         if isinstance(piece, TerminalEvidenceIn):
             resolved.append(await _terminal(db, user, access, piece))
+            continue
+        if isinstance(piece, AlertEvidenceIn):
+            resolved.append(await _alert(db, access, piece))
             continue
         server = await db.get(Server, piece.server_id)
         if server is None or not access.allows(Permission.VIEW_LOGS, server.server_group_id):
@@ -102,6 +135,7 @@ async def redact(pieces: list[Piece]) -> tuple[list[dict], list[dict]]:
         masked_label, masked_in_label = secret_scan.mask(label)
         masked = masked_in_text + masked_in_label
         lines = lines_of(piece.text)
+        alert = {} if piece.alert_id is None else {"alert_id": str(piece.alert_id)}
         stored.append(
             {
                 "kind": piece.kind,
@@ -113,6 +147,7 @@ async def redact(pieces: list[Piece]) -> tuple[list[dict], list[dict]]:
                 "redacted": markers,
                 "masked": masked,
                 "nonce": prompt.new_nonce(),
+                **alert,
             }
         )
         events.append(
@@ -124,6 +159,7 @@ async def redact(pieces: list[Piece]) -> tuple[list[dict], list[dict]]:
                 "lines": lines,
                 "markers": markers,
                 "masked": masked,
+                **alert,
             }
         )
     return stored, events

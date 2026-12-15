@@ -1,10 +1,12 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render as renderBare, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRouter, useSearchParams } from "next/navigation";
+import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { installFakeWebSocket, type FakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { installIntersectionObserver } from "@/__tests__/helpers/intersection-observer";
 import { DashboardPage } from "@/components/dashboard/dashboard-page";
+import { TerminalProvider } from "@/components/terminal/terminal-provider";
 import { useRefresh } from "@/hooks/use-refresh";
 import type { ServerGroup } from "@/lib/access";
 import type { Alert } from "@/lib/alerts";
@@ -136,6 +138,11 @@ async function show(ids: string[]) {
 }
 
 const TEN = Array.from({ length: 10 }, (_, i) => server(`fleet-${String(i + 1).padStart(2, "0")}`, "reachable"));
+
+/** Renders inside the terminal provider, as the app shell does: a firing alert's row asks the assistant. */
+function render(ui: ReactElement) {
+  return renderBare(ui, { wrapper: TerminalProvider });
+}
 
 beforeEach(() => {
   vi.mocked(apiFetch).mockReset();

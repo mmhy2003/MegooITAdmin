@@ -2,7 +2,7 @@
 
 import { Bot, ChevronDown } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { useTerminals, useTerminalStore } from "@/components/terminal/terminal-provider";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,21 +17,27 @@ type Piece = Omit<EvidenceDraft, "id">;
 const MAX_LINES = 200;
 const MAX_BYTES = 64 * 1024;
 export const EVIDENCE_LIMIT_TEXT = "Select at most 200 lines or 64 KiB";
+export const ONE_ALERT_TEXT = "This chat holds an alert already";
 
 const encoder = new TextEncoder();
 
+/** An alert carries no text from the browser: the API writes it, so only text pieces are measured. */
 function tooLarge(piece: Piece): boolean {
+  if (piece.kind === "alert") return false;
   return piece.lines > MAX_LINES || encoder.encode(piece.text).length > MAX_BYTES;
 }
 
 /**
  * "Send to assistant": attaches `pieces` to the draft of a chat tab. With no chat tab open (ended ones aside) it opens
  * one, with one it uses it, with several it asks which. The chat is shown and, outside Sessions, the browser goes
- * there. `pieces` is read when drawn and when sent; `disabledReason` says why there is nothing to send.
+ * there. `pieces` is read when drawn and when sent; `disabledReason` says why there is nothing to send. A chat
+ * holds one alert at most.
  */
-export function SendToAssistant({ pieces, disabledReason }: {
+export function SendToAssistant({ pieces, disabledReason, label = "Send to assistant", size = "sm" }: {
   pieces: () => Piece[];
   disabledReason: string | null;
+  label?: string;
+  size?: ComponentProps<typeof Button>["size"];
 }) {
   const store = useTerminalStore();
   const { sessions } = useTerminals();
@@ -59,6 +65,11 @@ export function SendToAssistant({ pieces, disabledReason }: {
         setNotice(`This chat holds ${held} ${held === 1 ? "piece" : "pieces"} of evidence already`);
         return;
       }
+      const hasAlert = existing.chat.snapshot().draft.evidence.some((piece) => piece.kind === "alert");
+      if (hasAlert && list.some((piece) => piece.kind === "alert")) {
+        setNotice(ONE_ALERT_TEXT);
+        return;
+      }
       for (const piece of list) existing.chat.addEvidence(piece);
       if (!store.snapshot().shownIds.includes(existing.id)) store.toggleShown(existing.id);
       store.focus(existing.id);
@@ -79,13 +90,13 @@ export function SendToAssistant({ pieces, disabledReason }: {
   const button = (
     <Button
       variant="outline"
-      size="sm"
+      size={size}
       disabled={reason !== null}
       title={reason ?? undefined}
       onClick={several ? undefined : () => send(chats[0]?.id ?? null)}
     >
       <Bot aria-hidden />
-      Send to assistant
+      {label}
       {several && <ChevronDown aria-hidden />}
     </Button>
   );

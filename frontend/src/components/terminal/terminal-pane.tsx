@@ -71,6 +71,7 @@ export function TerminalPane({ snapshot, focused }: { snapshot: SessionSnapshot;
     return [{
       kind: "terminal" as const,
       remoteSessionId: snapshot.sessionId,
+      alertId: null,
       serverId: info.serverId,
       serverName: info.serverName,
       label: `Terminal as ${info.account}`,

@@ -66,6 +66,13 @@ const MESSAGES: Record<string, string> = {
   redaction_unavailable:
     "The evidence cannot be redacted right now: the vault is not answering. Try again, or send without it.",
   too_large: "A piece of evidence is too large. Select at most 200 lines or 64 KiB.",
+  too_many_alerts: "Send at most one alert with a message.",
+  audit_busy: "The audit log is busy right now. Try again in a moment.",
+  search_too_short: "Each search word needs at least 3 letters.",
+  search_too_long: "Search for at most 8 words and 200 characters.",
+  bad_range: "The range must end after it starts.",
+  bad_address: "This is not an address or a network, such as 10.0.0.5 or 10.0.0.0/24.",
+  bad_cursor: "The list could not go on from where it was. Refresh it.",
   vault_unavailable:
     "Your code cannot be checked right now: the vault is not answering. Try again in a moment, or use a recovery code.",
 };

@@ -1307,5 +1307,93 @@ def test_0032_goes_down_and_up_with_alert_and_proposal_deliveries():
         _execute("DELETE FROM server_groups WHERE name = 'Migration probe group 0032'")
 
 
+PROBE_0033 = "probe-0033@example.com"
+AUDIT_PAGE_INDEXES = {
+    "audit_log_search_idx",
+    "audit_log_context_idx",
+    "audit_log_actor_id_time_idx",
+    "audit_log_on_behalf_of_id_time_idx",
+    "audit_log_target_time_idx",
+    "audit_log_action_time_idx",
+}
+SEARCH_TEXT_SIGNATURE = "audit_search_text(text, text, text, text, text, jsonb, jsonb)"
+
+
+def _audit_page_objects() -> list:
+    return _fetch(
+        f"SELECT to_regclass('audit_saved_views') IS NOT NULL, to_regprocedure('{SEARCH_TEXT_SIGNATURE}') IS NOT NULL"
+    )
+
+
+def _audit_log_indexes() -> set[str]:
+    return {row[0] for row in _fetch("SELECT indexname FROM pg_indexes WHERE tablename = 'audit_log'")}
+
+
+def test_0033_goes_down_and_up_with_a_saved_view():
+    _execute(
+        "INSERT INTO users (id, email, name, password_changed_at)"
+        f" VALUES (gen_random_uuid(), '{PROBE_0033}', 'Probe 0033', now())"
+    )
+    try:
+        _execute(
+            "INSERT INTO audit_saved_views (id, owner_id, name, view, filters)"
+            f" SELECT gen_random_uuid(), id, 'Night on web-01', 'timeline', '{{}}' FROM users"
+            f" WHERE email = '{PROBE_0033}'"
+        )
+        assert _audit_page_objects() == [(True, True)]
+
+        command.downgrade(_config(), "0032")
+        try:
+            assert _audit_page_objects() == [(False, False)]
+            assert not AUDIT_PAGE_INDEXES & _audit_log_indexes()
+        finally:
+            upgrade_to_head()
+        assert _audit_page_objects() == [(True, True)]
+        assert AUDIT_PAGE_INDEXES <= _audit_log_indexes()
+    finally:
+        # The person's saved views cascade.
+        _execute(f"DELETE FROM users WHERE email = '{PROBE_0033}'")
+
+
+def test_a_saved_view_is_one_of_the_four_views_under_a_name_unique_without_case():
+    _execute(
+        "INSERT INTO users (id, email, name, password_changed_at)"
+        f" VALUES (gen_random_uuid(), '{PROBE_0033}', 'Probe 0033', now())"
+    )
+
+    def insert(name: str, view: str) -> None:
+        _execute(
+            "INSERT INTO audit_saved_views (id, owner_id, name, view, filters)"
+            f" SELECT gen_random_uuid(), id, '{name}', '{view}', '{{}}' FROM users WHERE email = '{PROBE_0033}'"
+        )
+
+    try:
+        insert("Night", "approvals")
+        with pytest.raises(IntegrityError, match="audit_saved_views_owner_id_name_key"):
+            insert("NIGHT", "timeline")
+        with pytest.raises(IntegrityError, match="audit_saved_views_view_check"):
+            insert("Sessions", "sessions")
+        with pytest.raises(IntegrityError, match="audit_saved_views_name_check"):
+            insert("", "timeline")
+        assert _fetch(
+            "SELECT v.shared FROM audit_saved_views v JOIN users u ON u.id = v.owner_id"
+            f" WHERE u.email = '{PROBE_0033}'"
+        ) == [(False,)]
+    finally:
+        _execute(f"DELETE FROM users WHERE email = '{PROBE_0033}'")
+
+
+def test_the_search_text_holds_string_values_not_keys():
+    [(found,)] = _fetch(
+        "SELECT audit_search_text('a.b', 'ada', NULL, 'web-01', 'why',"
+        """ '{"cmd": "df -h", "n": 3}', '{"before": {"x": "old"}}')"""
+    )
+    assert "df -h" in found
+    assert "old" in found
+    assert "a.b ada web-01 why" in found
+    assert "cmd" not in found
+    assert "before" not in found
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

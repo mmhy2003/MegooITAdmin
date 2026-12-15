@@ -182,7 +182,7 @@ export function LogPane({
     return [...byServer].map(([id, held]) => ({
       kind: "logs", serverId: id, serverName: held.name, label: `${held.name} · ${entry ? label : "Merged"}`,
       text: downloadText(held.rows, { utc, labels: merged?.labels ?? null }), lines: held.rows.length,
-      remoteSessionId: null,
+      remoteSessionId: null, alertId: null,
     }));
   }
   const servers = new Set(selectedRows.map((r) => serverOf(r.source).id)).size;

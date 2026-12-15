@@ -1,8 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render as renderBare, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ServerAlertBanner } from "@/components/alerts/server-alert-banner";
 import { ServerAlertsTab } from "@/components/alerts/server-alerts-tab";
+import { TerminalProvider } from "@/components/terminal/terminal-provider";
 import type { Alert } from "@/lib/alerts";
 import { ApiError, apiFetch } from "@/lib/api";
 
@@ -56,6 +58,11 @@ function rowIds(element: HTMLElement = document.body): (string | null)[] {
   return [...element.querySelectorAll("[data-alert-id]")].map((row) => row.getAttribute("data-alert-id"));
 }
 
+/** Renders inside the terminal provider, as the app shell does: a firing alert's row asks the assistant. */
+function render(ui: ReactElement) {
+  return renderBare(ui, { wrapper: TerminalProvider });
+}
+
 beforeEach(() => {
   vi.mocked(apiFetch).mockReset();
 });
@@ -95,6 +102,8 @@ describe("ServerAlertsTab", () => {
     const history = within(screen.getByRole("region", { name: "History" }));
     expect(rowIds(firing.getByRole("table"))).toEqual(["a-1"]);
     expect(rowIds(history.getByRole("table"))).toEqual(["c-0", "c-1"]);
+    expect(firing.getAllByRole("button", { name: "Ask the assistant" })).toHaveLength(1);
+    expect(history.queryByRole("button", { name: "Ask the assistant" })).not.toBeInTheDocument();
     expect(
       screen
         .getByRole("heading", { name: "Firing" })

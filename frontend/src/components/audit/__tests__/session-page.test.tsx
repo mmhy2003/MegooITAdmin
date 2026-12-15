@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { useSearchParams } from "next/navigation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { stubGuacFactory, type StubGuacClient } from "@/__tests__/helpers/stub-guacamole";
@@ -119,6 +120,7 @@ beforeEach(() => {
   vi.mocked(listFileActions).mockReset();
   vi.mocked(listFileActions).mockResolvedValue({ items: [], truncated: false });
   StubSessionRecording.instances = [];
+  vi.mocked(useSearchParams).mockReturnValue(new URLSearchParams() as unknown as ReturnType<typeof useSearchParams>);
 });
 
 afterEach(() => {
@@ -142,7 +144,7 @@ describe("SessionPage", () => {
     expect(fact("End reason")).toBe("Ended by an Owner");
     expect(screen.getByText("Ended by Olive Owner")).toBeInTheDocument();
     expect(screen.getByText("Note: Use the runbook instead")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit");
+    expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit?view=sessions");
   });
 
   it.each([
@@ -175,6 +177,41 @@ describe("SessionPage", () => {
     expect(screen.queryByTestId("terminal")).not.toBeInTheDocument();
     expect(fetchRecording).toHaveBeenCalledWith("s-1", expect.any(Function));
     expect(await screen.findByRole("heading", { name: "File and clipboard actions" })).toBeInTheDocument();
+  });
+
+  // ENDED lasts 42:05 from 09:00:00; the stub's recording, 50 minutes, is longer, so only the page clamps.
+  it.each([
+    ["30 seconds in", "2026-11-30T09:00:30Z", 30_000],
+    ["before the start", "2026-11-30T08:59:00Z", 0],
+    ["after the end", "2026-11-30T10:00:00Z", 2_525_000],
+  ])("starts the replay at ?at=, %s", async (_case, at, ms) => {
+    vi.mocked(useSearchParams).mockReturnValue(
+      new URLSearchParams({ at }) as unknown as ReturnType<typeof useSearchParams>,
+    );
+    vi.mocked(fetchRecording).mockResolvedValue(new TextEncoder().encode(`4.sync,1.0;${RECORDING_MARKER}`));
+    renderPage({ ...ENDED, protocol: "rdp" });
+    await screen.findByRole("button", { name: "Play" });
+
+    act(() => {
+      StubSessionRecording.instances[0].progress(3_000_000);
+      StubSessionRecording.instances[0].load();
+    });
+
+    expect(StubSessionRecording.instances[0].position).toBe(ms);
+  });
+
+  it("starts the replay at the beginning without ?at=", async () => {
+    vi.mocked(fetchRecording).mockResolvedValue(new TextEncoder().encode(`4.sync,1.0;${RECORDING_MARKER}`));
+    renderPage({ ...ENDED, protocol: "rdp" });
+    await screen.findByRole("button", { name: "Play" });
+    const seek = vi.spyOn(StubSessionRecording.instances[0], "seek");
+
+    act(() => {
+      StubSessionRecording.instances[0].progress(3_000_000);
+      StubSessionRecording.instances[0].load();
+    });
+
+    expect(seek).not.toHaveBeenCalled();
   });
 
   it("says what is missing from a session's facts", async () => {
@@ -315,7 +352,7 @@ describe("SessionPage", () => {
     render(<SessionPage sessionId="s-1" createTerminal={factory} />);
 
     expect(await screen.findByText("This session does not exist.")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit");
+    expect(screen.getByRole("link", { name: "Back to sessions" })).toHaveAttribute("href", "/audit?view=sessions");
   });
 
   it("gives an Admin the placeholder and does not read the session", async () => {

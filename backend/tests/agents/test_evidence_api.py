@@ -1,12 +1,15 @@
-"""Evidence on /api/agent-sessions: a person attaches text from their own terminal or from logs they may view. It is
-stored redacted by the vault door from the secrets allowed on its server, then masked where the secret scan finds
-secret-like text; the person's own words are scanned, never redacted."""
+"""Evidence on /api/agent-sessions: a person attaches text from their own terminal or from logs they may view, or an
+alert of a server they see, built from its row. It is stored redacted by the vault door from the secrets allowed on
+its server, then masked where the secret scan finds secret-like text; the person's own words are scanned, never
+redacted."""
 
 import json
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
 from agents_helpers import make_profile
+from alerts_helpers import make_alert
 from auth_helpers import add_grant, events, make_group, make_server, make_user, signed_in
 from conftest import owner_session
 from executor_helpers import stored_secret
@@ -301,3 +304,98 @@ async def test_the_person_s_own_words_are_not_redacted(api, clock, place):
     (row,) = await user_rows(started.json()["id"])
     assert row.content["text"] == message
     assert row.content["evidence"][0]["text"] == "login ok [REDACTED:DB_PASS]\npassword=[SECRET-LIKE]\n"
+
+
+FIRED = datetime(2026, 12, 14, 22, 15, tzinfo=UTC)
+
+
+def alert(alert_id) -> dict:
+    return {"kind": "alert", "alert_id": str(alert_id)}
+
+
+async def test_an_alert_of_a_visible_server_is_stored_with_its_facts_and_joins_the_chain(api, clock, place):
+    group, server, profile = place
+    fired = await make_alert(server.id, fired_at=FIRED, instance="")
+    async with signed_in(api, clock, "op@example.com") as (user, client):
+        await add_grant(user.id, group.id, role="operator", view_logs=False, connect_ssh=False)
+        started = await client.post(SESSIONS, json=start_body(profile, [alert(fired.id)]))
+        session_id = started.json()["id"]
+        await replied(session_id)
+        sent = await client.post(
+            f"{SESSIONS}/{session_id}/messages", json={"message": "And now?", "evidence": [alert(fired.id)]}
+        )
+
+    assert started.status_code == 200, started.text
+    assert sent.status_code == 200, sent.text
+    first, _ = await user_rows(session_id)
+    (piece,) = first.content["evidence"]
+    assert (piece["kind"], piece["server_id"], piece["server"], piece["label"], piece["alert_id"]) == (
+        "alert",
+        str(server.id),
+        "web-1",
+        "Alert: Test rule",
+        str(fired.id),
+    )
+    assert piece["text"] == (
+        "Rule: Test rule\nMetric: disk.used_percent\nInstance: whole server\nCondition: above 50\nValue: 93.4\n"
+        f"Severity: critical\nState: firing\nFired: {FIRED.isoformat()}\nResolved: -"
+    )
+    context = {"alert_id": str(fired.id), "server_group_id": str(group.id)}
+    (started_event,) = await events("agent_session.started")
+    (sent_event,) = await events("agent_session.message_sent")
+    assert started_event.context == context
+    assert sent_event.context == context
+    assert started_event.result_detail["evidence"][0]["alert_id"] == str(fired.id)
+    assert started_event.result_detail["evidence"][0]["kind"] == "alert"
+
+
+async def test_a_message_without_an_alert_carries_no_context(api, clock, place):
+    _, server, profile = place
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, [logs(server.id)]))
+
+    assert started.status_code == 200, started.text
+    (event,) = await events("agent_session.started")
+    assert event.context == {}
+    assert "alert_id" not in event.result_detail["evidence"][0]
+
+
+async def test_a_resolved_alert_still_goes(api, clock, place):
+    _, server, profile = place
+    resolved = await make_alert(
+        server.id, state="resolved", fired_at=FIRED, resolved_at=FIRED + timedelta(minutes=20), instance="/var"
+    )
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, [alert(resolved.id)]))
+
+    assert started.status_code == 200, started.text
+    (row,) = await user_rows(started.json()["id"])
+    text = row.content["evidence"][0]["text"]
+    assert "Instance: /var\n" in text and "State: resolved\n" in text
+    assert text.endswith(f"Resolved: {(FIRED + timedelta(minutes=20)).isoformat()}")
+
+
+@pytest.mark.parametrize("case", ["missing", "unseen_group"])
+async def test_an_alert_gone_or_out_of_sight_is_not_found(api, clock, place, case):
+    group, server, profile = place
+    elsewhere = await make_server((await make_group("elsewhere")).id, "db-1")
+    fired = await make_alert(elsewhere.id, fired_at=FIRED)
+    async with signed_in(api, clock, "op@example.com") as (user, client):
+        await add_grant(user.id, group.id, role="admin")
+        alert_id = uuid4() if case == "missing" else fired.id
+        started = await client.post(SESSIONS, json=start_body(profile, [alert(alert_id)]))
+
+    assert (started.status_code, started.json()) == (404, {"detail": "not_found"})
+    assert await stored_sessions() == []
+    assert await events("agent_session.started") == []
+
+
+async def test_two_alerts_in_one_message_are_too_many(api, clock, place):
+    _, server, profile = place
+    one = await make_alert(server.id, fired_at=FIRED, instance="/")
+    two = await make_alert(server.id, fired_at=FIRED, instance="/var")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        started = await client.post(SESSIONS, json=start_body(profile, [alert(one.id), alert(two.id)]))
+
+    assert (started.status_code, started.json()) == (422, {"detail": "too_many_alerts"})
+    assert await stored_sessions() == []

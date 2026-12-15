@@ -157,11 +157,11 @@ describe("Composer", () => {
     act(() => {
       chat.addEvidence({
         kind: "terminal", serverId: "srv1", serverName: "web-1", label: "Terminal selection", text: "a\nb\nc",
-        lines: 3, remoteSessionId: "rs1",
+        lines: 3, remoteSessionId: "rs1", alertId: null,
       });
       chat.addEvidence({
         kind: "logs", serverId: "srv2", serverName: "db-1", label: "nginx.service", text: "error", lines: 1,
-        remoteSessionId: null,
+        remoteSessionId: null, alertId: null,
       });
     });
 
@@ -176,6 +176,22 @@ describe("Composer", () => {
 
     expect(screen.getAllByTestId("evidence-chip")).toHaveLength(1);
     expect(chat.snapshot().draft.evidence.map((e) => e.label)).toEqual(["nginx.service"]);
+  });
+
+  it("shows an alert chip as the alert, with no line count", () => {
+    const { chat } = renderComposer();
+    act(() => {
+      chat.addEvidence({
+        kind: "alert", serverId: "srv1", serverName: "web-1", label: "Alert: Filesystem almost full", text: "",
+        lines: 0, remoteSessionId: null, alertId: "al1",
+      });
+    });
+
+    const [chip] = screen.getAllByTestId("evidence-chip");
+    expect(chip).toHaveTextContent("Alert: Filesystem almost full");
+    expect(chip).toHaveTextContent("web-1");
+    expect(chip).not.toHaveTextContent("line");
+    expect(chip.querySelector("svg.lucide-bell")).not.toBeNull();
   });
 
   it("disables Send while the text is empty and while sending", async () => {

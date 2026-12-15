@@ -193,6 +193,7 @@ describe("TerminalPane", () => {
         id: "e1",
         kind: "terminal",
         remoteSessionId: "r-1",
+        alertId: null,
         serverId: "id-web-1",
         serverName: "web-1",
         label: "Terminal as ops",

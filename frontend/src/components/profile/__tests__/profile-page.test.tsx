@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useRouter, useSearchParams } from "next/navigation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { formatTime, ProfilePage, type Me } from "@/components/profile/profile-page";
 import type { GrantOut } from "@/lib/access";
@@ -33,15 +34,42 @@ const STAGING_ADMIN: GrantOut = {
 
 const ENROLMENT = { secret: "ABCDEFGHIJKLMNOP", uri: "otpauth://totp/x?secret=ABCDEFGHIJKLMNOP" };
 
+let replace: ReturnType<typeof vi.fn>;
+
 beforeEach(() => {
   vi.mocked(apiFetch).mockReset();
+  replace = vi.fn();
+  vi.mocked(useRouter).mockReturnValue({ push: vi.fn(), replace, refresh: vi.fn() } as unknown as ReturnType<
+    typeof useRouter
+  >);
+  setTab(null);
 });
+
+function setTab(tab: string | null) {
+  vi.mocked(useSearchParams).mockReturnValue(
+    new URLSearchParams(tab ? { tab } : {}) as unknown as ReturnType<typeof useSearchParams>,
+  );
+}
+
+const EMPTY_OPTIONS = {
+  people: [],
+  profiles: [],
+  models: [],
+  systems: [],
+  categories: [],
+  actions: [],
+  servers: [],
+  groups: [],
+  tags: [],
+};
 
 function mockApi(password: () => Promise<unknown> = async () => ({ status: "ok" }), me: Me = ME) {
   vi.mocked(apiFetch).mockImplementation(async (path: string) => {
     if (path === "/auth/me") return me;
     if (path === "/auth/sessions") return [];
     if (path === "/auth/password") return password();
+    if (path === "/audit/options") return EMPTY_OPTIONS;
+    if (path.startsWith("/audit/events?")) return { items: [], next_before: null };
     throw new Error(`unexpected ${path}`);
   });
 }
@@ -194,6 +222,42 @@ describe("ProfilePage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Password changed. Your other sessions were signed out.");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(vi.mocked(apiFetch).mock.calls.filter(([path]) => path === "/auth/me")).toHaveLength(2);
+  });
+});
+
+describe("ProfilePage tabs", () => {
+  it("shows the Profile and Audit tabs, with Profile selected", async () => {
+    mockApi();
+    render(<ProfilePage />);
+
+    expect(await screen.findByText("Ada Owner")).toBeInTheDocument();
+    expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Profile", "Audit"]);
+    expect(screen.getByRole("tab", { name: "Profile" })).toHaveAttribute("aria-selected", "true");
+    expect(apiFetch).not.toHaveBeenCalledWith(expect.stringMatching(/^\/audit\/events/));
+  });
+
+  it("switches tabs by replacing the address without scrolling", async () => {
+    mockApi();
+    render(<ProfilePage />);
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("tab", { name: "Audit" }));
+    expect(replace).toHaveBeenLastCalledWith("/profile?tab=audit", { scroll: false });
+    await user.click(screen.getByRole("tab", { name: "Profile" }));
+    expect(replace).toHaveBeenLastCalledWith("/profile", { scroll: false });
+  });
+
+  it("lists one's own events with person=<me> on ?tab=audit", async () => {
+    setTab("audit");
+    mockApi();
+    render(<ProfilePage />);
+
+    expect(await screen.findByText("No events match these filters")).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Audit" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByText("Ada Owner")).not.toBeInTheDocument();
+    const reads = vi.mocked(apiFetch).mock.calls.map(([path]) => path).filter((p) => p.startsWith("/audit/events?"));
+    expect(reads.length).toBeGreaterThan(0);
+    for (const path of reads) expect(new URLSearchParams(path.split("?")[1]).get("person")).toBe("u1");
   });
 });
 

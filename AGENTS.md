@@ -83,7 +83,9 @@ Run these before any merge:
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
-  socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass and gateway suites.
+  socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass, audit-access and
+  gateway suites. The audit-access suite (`tests/security/test_audit_access.py`) calls every `/api/audit` read route
+  as each role and finds no event outside the reader's scope, and a hidden event answers as a missing one.
   The socket-coverage suite pins every WebSocket route, `WS /api/ws/agent-session` included. The approval-bypass
   suite (`tests/security/test_approval_bypass.py`) tries, as the executor's role and as the owner,
   every way the design names to insert an execution without an approved, unexpired approval for the same server,

@@ -30,6 +30,7 @@ import {
   type ProposalSummary,
   readProposal,
   type SessionHeader,
+  type TranscriptRow,
 } from "@/lib/assistant/api";
 import type { Chat } from "@/lib/assistant/chat";
 import { riskOf } from "@/lib/assistant/risk";
@@ -48,6 +49,8 @@ type Props = {
   onOpenInSessions?: () => void;
   /** Leave an ended session for a new chat. */
   onNewChat?: () => void;
+  /** A moment to open the transcript at: its first item at or after it, else its end. */
+  at?: string;
 };
 
 export const REFUSED_TEXT = "This agent session does not exist, or you cannot see it.";
@@ -197,6 +200,32 @@ function useSecretContext(): { canStore: boolean; dialog: SecretDialogContext } 
   return { canStore, dialog: { groups: scopes?.groups ?? [], platform: scopes?.platform ?? false, servers, onOpen } };
 }
 
+/** When each transcript item happened: its row's time, a call's row's time, a card's proposal's time. */
+function itemTimes(rows: TranscriptRow[], proposals: Record<string, ProposalSummary | Proposal>) {
+  const byKey = new Map<string, string>();
+  for (const row of rows) {
+    byKey.set(`row-${row.seq}`, row.created_at);
+    if (row.role !== "assistant") continue;
+    for (const call of row.content.tool_calls) byKey.set(`call-${call.id}`, row.created_at);
+  }
+  for (const proposal of Object.values(proposals)) byKey.set(`card-${proposal.id}`, proposal.created_at);
+  return byKey;
+}
+
+/** Once the transcript first shows items, scrolls the first at or after `at` into view, else the last. */
+function useOpenAt(log: React.RefObject<HTMLDivElement | null>, at: string | undefined, shown: number) {
+  const done = useRef(false);
+  useEffect(() => {
+    if (done.current || at === undefined || shown === 0 || log.current === null) return;
+    done.current = true;
+    const moment = Date.parse(at);
+    const items = Array.from(log.current.querySelectorAll<HTMLElement>("[data-row-time]"));
+    const first = items.find((item) => Date.parse(item.dataset.rowTime ?? "") >= moment);
+    if (first !== undefined) first.scrollIntoView({ block: "center" });
+    else items.at(-1)?.scrollIntoView({ block: "end" });
+  }, [log, at, shown]);
+}
+
 /** The agent profiles a new chat may start with, read once the chat is new. */
 function useProfiles(wanted: boolean): PickableProfile[] {
   const [profiles, setProfiles] = useState<PickableProfile[] | null>(null);
@@ -219,7 +248,7 @@ function useProfiles(wanted: boolean): PickableProfile[] {
 }
 
 /** One chat: its header, the transcript with its cards and the partial reply, and the input. */
-export function Conversation({ chat, place, readOnly, onOpenInSessions, onNewChat }: Props) {
+export function Conversation({ chat, place, readOnly, onOpenInSessions, onNewChat, at }: Props) {
   const snapshot = useSyncExternalStore(
     (listener) => chat.subscribe(listener),
     () => chat.snapshot(),
@@ -229,6 +258,9 @@ export function Conversation({ chat, place, readOnly, onOpenInSessions, onNewCha
   const { canStore, dialog } = useSecretContext();
   const profiles = useProfiles(!readOnly && snapshot.sessionId === null);
   const { session, sessionId, rows, proposals, partial } = snapshot;
+  const log = useRef<HTMLDivElement>(null);
+  const items = snapshot.refused ? [] : timeline(rows, Object.values(proposals));
+  useOpenAt(log, at, items.length);
 
   if (snapshot.refused) {
     return (
@@ -238,7 +270,7 @@ export function Conversation({ chat, place, readOnly, onOpenInSessions, onNewCha
     );
   }
 
-  const items = timeline(rows, Object.values(proposals));
+  const times = itemTimes(rows, proposals);
 
   function card(proposal: Proposal) {
     return (
@@ -291,9 +323,18 @@ export function Conversation({ chat, place, readOnly, onOpenInSessions, onNewCha
         onOpenInSessions={onOpenInSessions}
         onEnd={() => setEnding(true)}
       />
-      <div role="log" aria-label="Transcript" className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+      <div
+        ref={log}
+        role="log"
+        aria-label="Transcript"
+        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3"
+      >
         {items.map((item) => (
-          <div key={item.key} data-testid={`item-${item.kind === "proposing" ? "read" : item.kind}`}>
+          <div
+            key={item.key}
+            data-testid={`item-${item.kind === "proposing" ? "read" : item.kind}`}
+            data-row-time={times.get(item.key)}
+          >
             {draw(item)}
           </div>
         ))}

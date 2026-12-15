@@ -83,6 +83,7 @@ const TERMINAL: Omit<EvidenceDraft, "id"> = {
   text: "disk full",
   lines: 1,
   remoteSessionId: "rs1",
+  alertId: null,
 };
 const LOGS: Omit<EvidenceDraft, "id"> = {
   kind: "logs",
@@ -92,6 +93,17 @@ const LOGS: Omit<EvidenceDraft, "id"> = {
   text: "error 502",
   lines: 1,
   remoteSessionId: null,
+  alertId: null,
+};
+const ALERT: Omit<EvidenceDraft, "id"> = {
+  kind: "alert",
+  serverId: "srv1",
+  serverName: "web-1",
+  label: "Alert: Filesystem almost full",
+  text: "",
+  lines: 0,
+  remoteSessionId: null,
+  alertId: "al1",
 };
 
 function answer(status: number, body: unknown): Promise<Response> {
@@ -277,6 +289,14 @@ describe("evidence", () => {
     expect(chat.snapshot().draft.evidence).toHaveLength(MAX_EVIDENCE);
   });
 
+  it("refuses a second alert", () => {
+    chat = new Chat();
+    expect(chat.addEvidence(ALERT)).toBe(true);
+    expect(chat.addEvidence({ ...ALERT, alertId: "al2" })).toBe(false);
+    expect(chat.addEvidence(LOGS)).toBe(true);
+    expect(chat.snapshot().draft.evidence.map((e) => e.kind)).toEqual(["alert", "logs"]);
+  });
+
   it("removes a piece by its id", () => {
     chat = new Chat();
     chat.addEvidence(TERMINAL);
@@ -292,11 +312,13 @@ describe("evidence", () => {
     fetchMock.mockImplementation(() => answer(200, { ...HEADER, messages: [userRow(1, "Look")] }));
     chat.addEvidence(TERMINAL);
     chat.addEvidence(LOGS);
+    chat.addEvidence(ALERT);
     chat.setText("Look");
     await chat.send();
     expect(sentBody().evidence).toEqual([
       { kind: "terminal", remote_session_id: "rs1", text: "disk full" },
       { kind: "logs", server_id: "srv1", label: "nginx", text: "error 502" },
+      { kind: "alert", alert_id: "al1" },
     ]);
     expect(chat.snapshot().draft.evidence).toEqual([]);
   });

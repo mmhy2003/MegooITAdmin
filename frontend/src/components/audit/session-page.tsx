@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { DesktopPlayer } from "@/components/audit/desktop-player";
 import { DesktopWatchPane } from "@/components/audit/desktop-watch-pane";
@@ -25,15 +26,26 @@ import { createViewXterm, type ViewTerminalFactory } from "@/lib/terminal/xterm"
 function BackLink() {
   return (
     <Button variant="outline" asChild>
-      <Link href="/audit">Back to sessions</Link>
+      <Link href="/audit?view=sessions">Back to sessions</Link>
     </Button>
   );
 }
 
 /**
+ * Where a replay starts for `?at=`: ms from the session's start, never before it nor after its end. Time zero of a
+ * desktop recording is only near the start. Undefined without a readable `at`.
+ */
+function startAtOf(session: RemoteSession, at: string | null): number | undefined {
+  const ms = at === null ? NaN : Date.parse(at) - Date.parse(session.started_at);
+  if (Number.isNaN(ms)) return undefined;
+  const duration = session.ended_at === null ? NaN : Date.parse(session.ended_at) - Date.parse(session.started_at);
+  return Math.max(0, Number.isNaN(duration) ? ms : Math.min(ms, duration));
+}
+
+/**
  * `/audit/sessions/[sessionId]`, where every event of a session links: its facts, then the watch of a live session
  * for an Owner (a terminal's or a desktop's, which has its own End session button), or the replay of an ended one (a terminal's or a desktop's player, by its protocol), and its file
- * actions. Only Owners and Auditors read sessions; anyone else gets the placeholder.
+ * actions. Only Owners and Auditors read sessions; anyone else gets the placeholder. `?at=` starts the replay there.
  */
 export function SessionPage({
   sessionId,
@@ -46,6 +58,7 @@ export function SessionPage({
   createPlayer?: PlayerFactory;
   createGuacClient?: GuacClientFactory;
 }) {
+  const at = useSearchParams().get("at");
   // `undefined` while /auth/me is read; `null` for a person with no platform role.
   const [role, setRole] = useState<PlatformRole | null | undefined>(undefined);
   const [session, setSession] = useState<RemoteSession | null>(null);
@@ -98,6 +111,7 @@ export function SessionPage({
   const live = session.ended_at === null;
   const owner = role === "owner";
   const desktop = session.protocol !== "ssh";
+  const startAt = startAtOf(session, at);
   return (
     <div className="space-y-6">
       {error && <Alert variant="destructive">{messageFor(error)}</Alert>}
@@ -130,9 +144,9 @@ export function SessionPage({
         ))}
       {session.recording_state === "available" &&
         (desktop ? (
-          <DesktopPlayer sessionId={session.id} createPlayer={createPlayer} />
+          <DesktopPlayer sessionId={session.id} createPlayer={createPlayer} startAt={startAt} />
         ) : (
-          <RecordingPlayer sessionId={session.id} createTerminal={createTerminal} />
+          <RecordingPlayer sessionId={session.id} createTerminal={createTerminal} startAt={startAt} />
         ))}
       {session.recording_state === "deleted" && (
         <p className="text-muted-foreground">{RECORDING_TEXTS.recording_deleted}</p>

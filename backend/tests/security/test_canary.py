@@ -59,7 +59,7 @@ from model_stub import ModelStub
 from remote_helpers import next_text, open_terminal, terminal_server
 from sinks import HttpSink, SmtpSink
 from socket_helpers import connect, serving
-from sqlalchemy import text
+from sqlalchemy import delete, text, update
 from vault_door_helpers import (
     AGENT_TOKEN,
     BACKEND_TOKEN,
@@ -76,6 +76,7 @@ from websockets.exceptions import ConnectionClosed
 from app.agents import actions as agent_actions
 from app.agents.live import Live
 from app.agents.worker.runner import Runner
+from app.alerts.models import Alert
 from app.audit import Actor, Event
 from app.audit.writer import record_alone
 from app.audit import RiskClass
@@ -848,10 +849,30 @@ async def test_no_agent_secret_leaks_through_evidence_a_secret_like_message_or_t
             await client.aclose()
         await eventually(lambda: _socket_got_the_reply(seen))
 
+        # 4. An alert whose rule name holds the agent's secret, sent as evidence: the server builds its text from the
+        # row and the vault door redacts it like the logs.
+        fired = await make_alert(target.id, fired_at=datetime(2026, 12, 14, 22, 15, tzinfo=UTC))
+        async with owner_session() as session:
+            await session.execute(update(Alert).where(Alert.id == fired.id).values(rule_name=f"disk {value}"))
+            await session.commit()
+        sent = await starter.post(
+            f"/api/agent-sessions/{session_id}/messages",
+            json={"message": "And this alert?", "evidence": [{"kind": "alert", "alert_id": str(fired.id)}]},
+        )
+        assert sent.status_code == 200, sent.text
+        # The planted row holds the value by design: what is checked is everywhere it might have spread to.
+        async with owner_session() as session:
+            await session.execute(delete(Alert).where(Alert.id == fired.id))
+            await session.commit()
+
     roles = await roles_of(session_id)
-    assert [role for role, _ in roles] == ["user", "assistant"]
+    assert [role for role, _ in roles] == ["user", "assistant", "user"]
     assert roles[0][1]["evidence"][0]["redacted"] == 4
-    assert roles[-1][1]["text"] == "Those lines hold a secret, redacted."
+    assert roles[1][1]["text"] == "Those lines hold a secret, redacted."
+    (alert_piece,) = roles[2][1]["evidence"]
+    assert alert_piece["label"] == "Alert: disk [REDACTED:CANARY_SECRET]"
+    assert alert_piece["text"].startswith("Rule: disk [REDACTED:CANARY_SECRET]\n")
+    assert alert_piece["redacted"] == 2
     kinds = [json.loads(message)["type"] for message in seen.socket_messages]
     assert "session" in kinds and "text" in kinds
     assert any("[REDACTED:CANARY_SECRET]" in json.dumps(request["body"]) for request in stub.requests)
