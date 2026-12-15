@@ -1,11 +1,13 @@
 """Searches of the audit log are themselves audited: one audit.searched event per person and search, however
 many pages of it they read. Valkey remembers the searches recorded in the last KEY_SECONDS."""
 
+import asyncio
 import hashlib
 import json
 from typing import Literal
 
 from fastapi import HTTPException, Request
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
 from valkey.exceptions import ValkeyError
 
@@ -57,10 +59,31 @@ async def record_search(
     detail = {"kind": kind, "filters": filters, "q": masked_q, "rows": rows, "fingerprint": fp}
     try:
         await record(db, auth_event(request, AUDIT_SEARCHED, actor_of(user), mfa=True, detail=detail))
-    except AuditChainBusy as exc:
+    except BaseException as exc:
         if stored:
             await _forget(key)
-        raise HTTPException(503, "audit_busy") from exc
+        if isinstance(exc, AuditChainBusy):
+            raise HTTPException(503, "audit_busy") from exc
+        raise
+    if stored:
+        # The event is stored only once db commits: a rollback instead (a failed commit) forgets the search too.
+        event.listen(db.sync_session, "after_soft_rollback", lambda *_: _forget_soon(key), once=True)
+
+
+_forgetting: set[asyncio.Task] = set()
+
+
+def _forget_soon(key: str) -> None:
+    """Forgets the key from the session's synchronous rollback hook, on the running loop."""
+    task = asyncio.get_running_loop().create_task(_forget(key))
+    _forgetting.add(task)
+    task.add_done_callback(_forgetting.discard)
+
+
+async def forgotten() -> None:
+    """Waits until the keys of rolled back searches are forgotten."""
+    while _forgetting:
+        await asyncio.gather(*_forgetting)
 
 
 async def _forget(key: str) -> None:

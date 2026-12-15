@@ -24,7 +24,9 @@ import {
   readOptions,
   readStory,
 } from "@/lib/audit/api";
-import { type AuditFilters, type Outcome, addressOf, apiQuery, filtersFrom } from "@/lib/audit/filters";
+import {
+  type AuditFilters, type Outcome, addressOf, apiQuery, filterAddressOf, filtersFrom,
+} from "@/lib/audit/filters";
 import { OUTCOME_LABELS, actorTypeOf, shortId } from "@/lib/audit/format";
 import type { Reader } from "@/lib/audit/links";
 import { messageFor } from "@/lib/auth/messages";
@@ -269,20 +271,21 @@ export function ApprovalsView({ reader }: { reader: Reader }) {
   const router = useRouter();
   const params = useSearchParams();
   const address = params.toString();
-  const filters = useMemo(() => filtersFrom(new URLSearchParams(address)), [address]);
+  /** The filters change only with a filter of the address, not with the proposal, event or saved view open. */
+  const filterAddress = useMemo(() => filterAddressOf(address), [address]);
+  const filters = useMemo(() => filtersFrom(new URLSearchParams(filterAddress)), [filterAddress]);
   const proposal = new URLSearchParams(address).get("proposal") || null;
   const saved = new URLSearchParams(address).get("saved") || null;
   const open = seqOf(new URLSearchParams(address).get("event"));
-  const query = useMemo(() => {
-    const q = apiQuery(filters, {});
-    q.set("limit", PAGE);
-    return q.toString();
-  }, [filters]);
-
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [options, setOptions] = useState<AuditOptions | null>(null);
   const [reloads, setReloads] = useState(0);
-  const key = `${reloads}:${query}`;
+  /** A new search, or the same one after Refresh: "today" ends at the moment of either, not of a row opening. */
+  const { key, query } = useMemo(() => {
+    const q = apiQuery(filters, {});
+    q.set("limit", PAGE);
+    return { key: `${reloads}:${q}`, query: q.toString() };
+  }, [filters, reloads]);
   const current = loaded?.key === key ? loaded : null;
   const next = current?.next ?? null;
   /** The key and cursor of the last page asked for, so the sentinel asks for each page once. */

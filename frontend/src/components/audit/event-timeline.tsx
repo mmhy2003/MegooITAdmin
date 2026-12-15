@@ -10,7 +10,7 @@ import { Alert } from "@/components/ui/alert";
 import { useOnScreen } from "@/hooks/use-on-screen";
 import { ApiError } from "@/lib/api";
 import { type AuditEvent, type AuditOptions, type SavableView, listEvents, readOptions } from "@/lib/audit/api";
-import { type AuditFilters, addressOf, apiQuery, filtersFrom } from "@/lib/audit/filters";
+import { type AuditFilters, addressOf, apiQuery, filterAddressOf, filtersFrom } from "@/lib/audit/filters";
 import type { Reader } from "@/lib/audit/links";
 import { messageFor } from "@/lib/auth/messages";
 
@@ -50,23 +50,26 @@ export function EventTimeline({
   const router = useRouter();
   const params = useSearchParams();
   const address = params.toString();
-  const filters = useMemo(() => filtersFrom(new URLSearchParams(address)), [address]);
+  /** The filters change only with a filter of the address, not with the event, saved view or proposal open. */
+  const filterAddress = useMemo(() => filterAddressOf(address), [address]);
+  const filters = useMemo(() => filtersFrom(new URLSearchParams(filterAddress)), [filterAddress]);
   const open = seqOf(new URLSearchParams(address).get("event"));
   /** Saved views belong to the Audit page, not to an Audit tab elsewhere. */
   const savable = basePath === "/audit" ? (SAVABLE.find((v) => v === baseQuery.view) ?? null) : null;
   const saved = savable !== null ? new URLSearchParams(address).get("saved") || null : null;
   const fixedKey = JSON.stringify(fixed);
-  const query = useMemo(() => {
-    const q = apiQuery(filters, JSON.parse(fixedKey) as Partial<AuditFilters>);
-    q.set("limit", PAGE);
-    return q.toString();
-  }, [filters, fixedKey]);
-
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [options, setOptions] = useState<AuditOptions | null>(null);
   const [reloads, setReloads] = useState(0);
-  /** The first page this render wants: a new search, or the same one after Refresh. */
-  const key = `${reloads}:${query}`;
+  /**
+   * The first page this render wants: a new search, or the same one after Refresh. "Today" ends at the moment of
+   * either, so opening an event neither moves it nor drops the pages read since.
+   */
+  const { key, query } = useMemo(() => {
+    const q = apiQuery(filters, JSON.parse(fixedKey) as Partial<AuditFilters>);
+    q.set("limit", PAGE);
+    return { key: `${reloads}:${q}`, query: q.toString() };
+  }, [filters, fixedKey, reloads]);
   const current = loaded?.key === key ? loaded : null;
   const next = current?.next ?? null;
   /** The key and cursor of the last page asked for, so the sentinel asks for each page once. */

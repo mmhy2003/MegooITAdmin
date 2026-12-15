@@ -4,6 +4,7 @@ import {
   FILTER_KEYS,
   addressOf,
   apiQuery,
+  filterAddressOf,
   filtersFrom,
   sameFilters,
   savedFilters,
@@ -108,11 +109,26 @@ describe("apiQuery", () => {
   });
 });
 
+describe("filterAddressOf", () => {
+  it("keeps the filters of an address and drops the rest", () => {
+    expect(filterAddressOf("view=timeline&event=2&saved=v1&proposal=tc-1&range=today&risk=change")).toBe(
+      "range=today&risk=change",
+    );
+  });
+});
+
 describe("sameFilters", () => {
   it("compares every filter", () => {
     expect(sameFilters(DEFAULT_FILTERS, { ...DEFAULT_FILTERS })).toBe(true);
     expect(sameFilters(DEFAULT_FILTERS, { ...DEFAULT_FILTERS, tag: "prod" })).toBe(false);
     expect(sameFilters({ ...DEFAULT_FILTERS, q: "a" }, { ...DEFAULT_FILTERS, q: "b" })).toBe(false);
+  });
+
+  it("compares instants by the moment they name, however they are written", () => {
+    const browser = { ...DEFAULT_FILTERS, range: "custom" as const, since: "2026-12-01T09:00:00.000Z" };
+    expect(sameFilters(browser, { ...browser, since: "2026-12-01T09:00:00Z" })).toBe(true);
+    expect(sameFilters(browser, { ...browser, since: "2026-12-01T09:01:00Z" })).toBe(false);
+    expect(sameFilters(browser, { ...browser, since: null })).toBe(false);
   });
 });
 

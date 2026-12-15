@@ -133,6 +133,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -300,6 +301,22 @@ describe("ApprovalsView", () => {
     expect(await screen.findByText("du -sh /var/log # tc-2")).toBeInTheDocument();
     expect(screen.getByText("du -sh /var/log # tc-1")).toBeInTheDocument();
     expect(api.listStories.mock.calls[1][1]).toBe("cursor-1");
+  });
+
+  it("keeps today's search while a proposal and its event open", async () => {
+    query("view=approvals&range=today");
+    const { rerender } = render(<ApprovalsView reader={READER} />);
+    await screen.findByText("du -sh /var/log # tc-1");
+
+    vi.setSystemTime(Date.now() + 60_000);
+    query("view=approvals&range=today&proposal=tc-1");
+    rerender(<ApprovalsView reader={READER} />);
+    await screen.findByRole("list", { name: "Story" });
+    query("view=approvals&range=today&proposal=tc-1&event=4");
+    rerender(<ApprovalsView reader={READER} />);
+    await screen.findByRole("dialog");
+
+    expect(api.listStories).toHaveBeenCalledTimes(1);
   });
 
   it("reloads the first page on Refresh", async () => {

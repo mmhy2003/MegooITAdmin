@@ -94,6 +94,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -140,6 +141,38 @@ describe("EventTimeline", () => {
     expect(api.listEvents).toHaveBeenCalledTimes(2);
     expect(api.listEvents.mock.calls[1][1]).toBeUndefined();
     expect(screen.queryByText("action.number_2")).not.toBeInTheDocument();
+  });
+
+  it("keeps today's search and its later pages while an event opens", async () => {
+    const io = installIntersectionObserver();
+    api.listEvents
+      .mockResolvedValueOnce({ items: [event(3), event(2)], next_before: "cursor-1" })
+      .mockResolvedValueOnce({ items: [event(1)], next_before: null });
+    query("view=timeline&range=today");
+    const { rerender } = renderTimeline();
+    await screen.findByText("action.number_3");
+    act(() => io.show(["end"]));
+    await screen.findByText("action.number_1");
+
+    vi.setSystemTime(Date.now() + 60_000);
+    query("view=timeline&range=today&event=2");
+    rerender(<EventTimeline basePath="/audit" baseQuery={{ view: "timeline" }} reader={READER} />);
+    await screen.findByRole("dialog");
+
+    expect(api.listEvents).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByRole("row", { hidden: true })).toHaveLength(4);
+  });
+
+  it("asks today's search again up to the new moment on Refresh", async () => {
+    const user = userEvent.setup();
+    query("view=timeline&range=today");
+    renderTimeline();
+    await screen.findByText("action.number_2");
+    vi.setSystemTime(Date.now() + 60_000);
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(api.listEvents).toHaveBeenCalledTimes(2));
+    const [first, second] = api.listEvents.mock.calls.map(([q]) => Date.parse(q.get("until") ?? ""));
+    expect(second).toBeGreaterThan(first);
   });
 
   it("puts a clicked event in the address, keeping the base query", async () => {

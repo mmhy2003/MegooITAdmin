@@ -157,3 +157,41 @@ async def test_a_busy_chain_answers_503_and_forgets_the_search(reader, monkeypat
     # The next read of the same search is recorded, since the busy one was not.
     await search(reader, WEEK)
     assert len(await searched()) == 1
+
+
+async def keys_of(reader: Reader) -> list:
+    client = valkey_client()
+    try:
+        return await client.keys(f"audit:searched:{reader.id}:*")
+    finally:
+        await client.aclose()
+
+
+async def test_a_failed_record_forgets_the_search(reader, monkeypatch):
+    async def broken(*args, **kwargs):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(searches, "record", broken)
+    async with SessionLocal() as session:
+        with pytest.raises(RuntimeError):
+            await record_search(session, request(), reader, "events", WEEK, None, 0)
+
+    assert await keys_of(reader) == []
+
+
+async def test_a_search_whose_transaction_rolls_back_is_forgotten_and_recorded_on_the_next_read(reader):
+    async with SessionLocal() as session:
+        await record_search(session, request(), reader, "events", WEEK, None, 0)
+        await session.rollback()  # the commit failed: the request's session rolls back
+    await searches.forgotten()
+
+    assert await keys_of(reader) == []
+    await search(reader, WEEK)
+    assert len(await searched()) == 1
+
+
+async def test_a_committed_search_is_remembered(reader):
+    await search(reader, WEEK)
+    await searches.forgotten()
+
+    assert len(await keys_of(reader)) == 1

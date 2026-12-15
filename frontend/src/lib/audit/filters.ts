@@ -102,6 +102,11 @@ export function addressOf(f: AuditFilters): URLSearchParams {
   return params;
 }
 
+/** The filters of an address and nothing else, written as addressOf writes them. */
+export function filterAddressOf(address: string): string {
+  return addressOf(filtersFrom(new URLSearchParams(address))).toString();
+}
+
 function localMidnight(now: Date): Date {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate());
 }
@@ -129,8 +134,17 @@ export function apiQuery(f: AuditFilters, fixed: Partial<AuditFilters>, now: Dat
   return params;
 }
 
+/**
+ * Whether two sets of filters are the same: an instant by the moment it names, as the browser and the server write
+ * the same one differently ("…:00.000Z" and "…:00Z").
+ */
 export function sameFilters(a: AuditFilters, b: AuditFilters): boolean {
-  return FILTER_KEYS.every((key) => a[key] === b[key]);
+  return FILTER_KEYS.every((key) => {
+    const x = a[key];
+    const y = b[key];
+    if ((key === "since" || key === "until") && x !== null && y !== null) return Date.parse(x) === Date.parse(y);
+    return x === y;
+  });
 }
 
 /** The filters as a saved view keeps them: those set, the range always, and a relative range without instants. */
