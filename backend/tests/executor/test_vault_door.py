@@ -18,6 +18,7 @@ import pytest
 from alerts_helpers import make_channel
 from auth_helpers import make_group, make_server, make_user
 from conftest import owner_session
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from executor_helpers import stored_secret
 from security.test_secret_leak import assert_no_form
 from sqlalchemy import func, text
@@ -37,13 +38,15 @@ from vault_door_helpers import (
 )
 
 from app.agents.models import AgentProfile
+from app.audit import manifest
 from app.desktop.models import DesktopAccount
 from app.executor import openings
 from app.executor.openings import OpeningFailed, Openings
 from app.executor.vault_door import create_vault_app
 from app.remote.models import RemoteSession
-from app.vault import keys, platform_key, sealing
+from app.vault import export_key, keys, platform_key, sealing
 from app.vault.crypto import generate_master_key
+from app.vault.models import AuditExportKey
 
 SSH_KEY = "/internal/openings/ssh-key"
 TOKENS = {"backend": BACKEND_TOKEN, "collector": COLLECTOR_TOKEN, "logs": LOGS_TOKEN}
@@ -281,7 +284,7 @@ def test_the_allow_list():
         "agent-key",
     }
     assert openings.ALLOWED == {
-        "backend": openings.KINDS | {"totp-check", "command-account-check", "redaction"},
+        "backend": openings.KINDS | {"totp-check", "command-account-check", "redaction", "audit-export-signature"},
         "collector": {"ssh-key"},
         "logs": {"ssh-key"},
         "gateway": {"model-key"},
@@ -798,3 +801,128 @@ async def test_a_redaction_that_does_not_fit_gives_422(door, redaction_server, t
 
     assert response.status_code == 422, response.text
     assert await opening_rows() == []
+
+
+SIGNATURE = "/internal/signatures/audit-export"
+
+
+@pytest.fixture
+async def no_export_key(executor):
+    async with owner_session() as session:
+        await session.execute(text("DELETE FROM audit_export_keys"))
+        await session.commit()
+
+
+@pytest.fixture
+async def export_key_row(executor_sessions, no_export_key) -> AuditExportKey:
+    """The signing key made as at the executor's first start: its whole row."""
+    await export_key.ensure(executor_sessions)
+    async with executor_sessions() as session:
+        return await export_key.active(session)
+
+
+def _manifest(key_id: uuid.UUID) -> bytes:
+    """A manifest of this format naming the key key_id, as the bytes the backend asks to be signed."""
+    m = manifest.Manifest(
+        format=manifest.FORMAT,
+        export_id=uuid.uuid4(),
+        exported_at="2026-12-15T10:00:00.000Z",
+        exported_by=manifest.ExportedBy(id=str(uuid.uuid4()), name="Auditor"),
+        reason=None,
+        filters={},
+        events=manifest.EventsPart(file="events.jsonl", format="jsonl", count=0, sha256="0" * 64),
+        chain=manifest.ChainPart(
+            head=manifest.HeadRef(seq=0, hash="0" * 64), first=None, last=None, hashes_sha256="0" * 64
+        ),
+        key=manifest.KeyPart(id=key_id, algorithm="ed25519", fingerprint="SHA256:" + "0" * 64),
+    )
+    return manifest.manifest_bytes(m)
+
+
+def _asked(data: bytes) -> dict[str, str]:
+    return {"manifest": base64.b64encode(data).decode()}
+
+
+async def test_the_backend_gets_a_manifest_signed_and_the_opening_recorded(door, export_key_row):
+    data = _manifest(export_key_row.id)
+
+    response = await door.post(SIGNATURE, json=_asked(data), headers=bearer())
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    answered = response.json()
+    assert list(answered) == ["key_id", "signature"]
+    assert answered["key_id"] == str(export_key_row.id)
+    signature = base64.b64decode(answered["signature"], validate=True)
+    assert len(signature) == 64
+    Ed25519PublicKey.from_public_bytes(export_key_row.public_key).verify(signature, data)
+    assert [tuple(row) for row in await opening_rows()] == [("audit-export-signature", export_key_row.id, "backend")]
+
+
+@pytest.mark.parametrize("caller", ["collector", "logs", "gateway", "agent"])
+async def test_every_other_caller_is_refused_a_signature(door, export_key_row, caller):
+    token = {**TOKENS, "gateway": GATEWAY_TOKEN, "agent": AGENT_TOKEN}[caller]
+
+    response = await door.post(SIGNATURE, json=_asked(_manifest(export_key_row.id)), headers=bearer(token))
+
+    assert (response.status_code, response.json()) == (403, {"detail": "not_allowed"})
+    [denied] = await denied_rows()
+    assert denied.result_detail == {"caller": caller, "kind": "audit-export-signature"}
+    assert await opening_rows() == []
+
+
+def _another_format(key_id: uuid.UUID) -> str:
+    document = json.loads(_manifest(key_id))
+    document["format"] = "megooitadmin.audit-export.v2"
+    return base64.b64encode(json.dumps(document).encode()).decode()
+
+
+def _too_long(key_id: uuid.UUID) -> str:
+    data = _manifest(key_id)
+    return base64.b64encode(data + b" " * (manifest.MAX_MANIFEST + 1 - len(data))).decode()
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        lambda _: base64.b64encode(b"hello").decode(),
+        lambda key_id: base64.b64encode(json.dumps([json.loads(_manifest(key_id))]).encode()).decode(),
+        _another_format,
+        _too_long,
+        lambda key_id: _asked(_manifest(key_id))["manifest"][:-2] + "!=",
+    ],
+    ids=["hello", "array", "another-format", "64-kib-and-one", "bad-base64"],
+)
+async def test_bytes_that_are_not_a_manifest_of_this_format_are_refused(door, export_key_row, asked):
+    response = await door.post(SIGNATURE, json={"manifest": asked(export_key_row.id)}, headers=bearer())
+
+    assert (response.status_code, response.json()) == (422, {"detail": "not_a_manifest"})
+    assert await opening_rows() == []
+
+
+async def test_a_manifest_naming_another_key_is_refused(door, export_key_row):
+    response = await door.post(SIGNATURE, json=_asked(_manifest(uuid.uuid4())), headers=bearer())
+
+    assert (response.status_code, response.json()) == (409, {"detail": "not_the_active_key"})
+    assert await opening_rows() == []
+
+
+async def test_no_key_gives_404(door, no_export_key):
+    response = await door.post(SIGNATURE, json=_asked(_manifest(uuid.uuid4())), headers=bearer())
+
+    assert (response.status_code, response.json()) == (404, {"detail": "not_found"})
+    assert await opening_rows() == []
+
+
+async def test_no_log_record_holds_the_manifest_or_the_signature(door, export_key_row, caplog):
+    asked = _asked(_manifest(export_key_row.id))
+
+    with caplog.at_level(logging.DEBUG):
+        response = await door.post(SIGNATURE, json=asked, headers=bearer())
+
+    assert response.status_code == 200, response.text
+    assert "vault door: backend audit-export-signature signed" in caplog.text
+    logged = caplog.text + "".join(str(record.args) for record in caplog.records)
+    signature = response.json()["signature"]
+    for value in (asked["manifest"], signature, base64.b64decode(signature).hex()):
+        assert value not in logged

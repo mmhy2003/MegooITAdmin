@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.models import AgentProfile
-from app.audit import record, source_of
+from app.audit import manifest, record, source_of
 from app.auth import clock, totp
 from app.auth.models import User
 from app.decision.models import DecisionModelSettings
@@ -20,7 +20,7 @@ from app.executor import audit
 from app.inventory.models import Server
 from app.notify.models import NotificationChannel, NotificationEmail
 from app.remote.models import RemoteSession
-from app.vault import crypto
+from app.vault import crypto, export_key
 from app.vault.backend import DatabaseSecretBackend
 from app.vault.crypto import MasterKey, ValueUndecryptable, VaultError
 from app.vault.models import PlatformSshKey, Secret, SecretGrant, VaultOpening
@@ -34,9 +34,11 @@ KINDS = frozenset(
 )
 # A redaction opens the values of every secret allowed on a server, not one blob: it is not one of KINDS.
 REDACTION = "redaction"
+# A signature opens the audit export signing key to sign a manifest; the key never leaves.
+SIGNATURE = "audit-export-signature"
 ALLOWED: dict[str, frozenset[str]] = {
     # totp-check and command-account-check open no value: they are checks only the backend may ask for.
-    "backend": frozenset(KINDS | {"totp-check", "command-account-check", REDACTION}),
+    "backend": frozenset(KINDS | {"totp-check", "command-account-check", REDACTION, SIGNATURE}),
     "collector": frozenset({"ssh-key"}),
     "logs": frozenset({"ssh-key"}),
     "gateway": frozenset({"model-key"}),
@@ -170,6 +172,31 @@ class Openings:
         redacted = [redactor.redact_counted(text) for text in texts]
         logger.info("vault door: %s %s %s", caller, REDACTION, "redacted")
         return [text for text, _ in redacted], [markers for _, markers in redacted]
+
+    async def sign_export(self, caller: str, data: bytes) -> tuple[UUID, bytes]:
+        """The active signing key's ID and its signature of data, which must be a manifest of this format naming that
+        key. The opening is committed before the key is opened: if it cannot be, nothing is signed."""
+        try:
+            parsed = manifest.parse(data)
+        except manifest.NotAManifest:
+            raise self._failed(caller, SIGNATURE, 422, "not_a_manifest") from None
+        try:
+            async with self._sessions() as session:
+                row = await export_key.active(session)
+                if row is None:
+                    raise self._failed(caller, SIGNATURE, 404, "not_found")
+                if row.id != parsed.key.id:
+                    raise self._failed(caller, SIGNATURE, 409, "not_the_active_key")
+                await record_opening(session, caller, SIGNATURE, row.id)
+        except (SQLAlchemyError, OSError):
+            logger.exception("vault door: %s %s %s", caller, SIGNATURE, "database_unavailable")
+            raise OpeningFailed(503, "database_unavailable") from None
+        try:
+            signature = export_key.sign(row, self._master_key, data)
+        except ValueUndecryptable:
+            raise self._failed(caller, SIGNATURE, 409, "undecryptable") from None
+        logger.info("vault door: %s %s %s", caller, SIGNATURE, "signed")
+        return row.id, signature
 
     def _checked(self, caller: str, kind: str, found: tuple[str, bytes | None] | None) -> tuple[str, bytes]:
         """The row the blob is bound to and the blob: 404 not_found for no row or no value, 409 not_resealed for a

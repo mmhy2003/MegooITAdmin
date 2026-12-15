@@ -1,10 +1,12 @@
 """The executor's vault door: openings for the backend, the collector, the logs worker, the gateway and the agent
 worker, each behind its own token, the backend's try of a server's command account with the commands key, which never
-leaves, the backend's redaction of texts with the secrets allowed on a server, and a health route. A second app of the
-executor's process, on the vault network. It serves no documentation, every answer carries Cache-Control: no-store,
-and its logs name the caller, the kind and the outcome, never a value."""
+leaves, the backend's redaction of texts with the secrets allowed on a server, the backend's signature of an audit
+export manifest with the signing key, which never leaves either, and a health route. A second app of the executor's
+process, on the vault network. It serves no documentation, every answer carries Cache-Control: no-store, and its logs
+name the caller, the kind and the outcome, never a value."""
 
 import base64
+import binascii
 import logging
 from typing import Annotated, Literal
 from uuid import UUID
@@ -19,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.executor import audit
-from app.executor.openings import OpeningFailed, Openings
+from app.executor.openings import SIGNATURE, OpeningFailed, Openings
 from app.executor.vault_auth import caller_of, check_vault_tokens
 from app.inventory.connection import ConnectionRefused, open_connection
 from app.inventory.models import Server
@@ -83,6 +85,12 @@ class RedactionAsked(BaseModel):
     texts: list[Annotated[str, Field(max_length=65536)]] = Field(min_length=1, max_length=5)
 
 
+class SignatureAsked(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    manifest: str = Field(max_length=87384)  # base64 of at most 64 KiB and one byte: parse refuses the byte
+
+
 class PasswordOpened(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -118,6 +126,13 @@ class Redacted(BaseModel):
 
     texts: list[str]
     markers: list[int]  # the markers written in each text
+
+
+class Signed(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key_id: UUID
+    signature: str  # base64 of the 64-byte Ed25519 signature
 
 
 class CommandAccountChecked(BaseModel):
@@ -260,6 +275,23 @@ def create_vault_app(
         except OpeningFailed as failed:
             raise HTTPException(failed.status, failed.detail) from None
         return Redacted(texts=texts, markers=markers)
+
+    @app.post("/internal/signatures/audit-export")
+    async def audit_export_signature(
+        body: SignatureAsked, request: Request, caller: str = Depends(caller_of)
+    ) -> Signed:
+        openings: Openings = request.app.state.openings
+        try:
+            await openings.require(request, caller, SIGNATURE)
+            try:
+                data = base64.b64decode(body.manifest, validate=True)
+            except binascii.Error:
+                logger.info("vault door: %s %s %s", caller, SIGNATURE, "not_a_manifest")
+                raise OpeningFailed(422, "not_a_manifest") from None
+            key_id, signature = await openings.sign_export(caller, data)
+        except OpeningFailed as failed:
+            raise HTTPException(failed.status, failed.detail) from None
+        return Signed(key_id=key_id, signature=base64.b64encode(signature).decode())
 
     @app.get("/internal/health")
     async def health(request: Request) -> dict[str, str]:
