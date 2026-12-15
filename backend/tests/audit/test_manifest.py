@@ -212,6 +212,27 @@ def test_a_changed_hash_at_an_end_fails_range():
     assert checks["range"].detail == "the last event's hash differs from the manifest's"
 
 
+@pytest.mark.parametrize("seq", [0, -1], ids=["zero", "negative"])
+@pytest.mark.parametrize("end", ["first", "last"])
+def test_an_event_number_below_one_at_an_end_fails_range(seq, end):
+    rows = some_rows(2)
+    tampered = [(seq, rows[0][1]), rows[1]] if end == "first" else [rows[0], (seq, rows[1][1])]
+
+    checks = run(manifest(rows), tampered)
+
+    assert oks(checks) == {"signature": True, "file": True, "count": True, "range": False, "hashes": True}
+    stated = rows[0][0] if end == "first" else rows[1][0]
+    assert checks["range"].detail == f"the {end} event is {seq}, the manifest says {stated}"
+
+
+def test_a_chain_names_both_ends_or_neither():
+    data = json.loads(manifest_bytes(manifest(some_rows())))
+    data["chain"]["last"] = None
+
+    with pytest.raises(NotAManifest):
+        parse(json.dumps(data).encode())
+
+
 def test_rows_in_a_file_the_manifest_says_is_empty_fail_range():
     rows = some_rows(1)
 

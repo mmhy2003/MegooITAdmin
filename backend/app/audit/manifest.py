@@ -14,7 +14,7 @@ from uuid import UUID
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 FORMAT = "megooitadmin.audit-export.v1"
 MAX_MANIFEST = 64 * 1024
@@ -41,10 +41,18 @@ class HeadRef(_Frozen):
 
 
 class ChainPart(_Frozen):
+    """Where the exported events sit in the chain: first and last are both None for an empty export, or neither."""
+
     head: HeadRef
     first: Ref | None
     last: Ref | None
     hashes_sha256: str = Field(pattern=_HEX64)
+
+    @model_validator(mode="after")
+    def _both_ends_or_neither(self) -> "ChainPart":
+        if (self.first is None) != (self.last is None):
+            raise ValueError("a chain range names both its first and last event, or neither")
+        return self
 
 
 class EventsPart(_Frozen):
@@ -150,27 +158,29 @@ def _count(m: Manifest, rows: Sequence[tuple[int, bytes]]) -> Check:
     return Check("count", False, f"{len(rows):,} in the file, the manifest says {m.events.count:,}")
 
 
-def _end(which: str, found: Ref, stated: Ref) -> str | None:
-    """What differs between an end of the file and the manifest's, or None when they are the same."""
-    if found.seq != stated.seq:
-        return f"the {which} event is {found.seq}, the manifest says {stated.seq}"
-    if found.hash != stated.hash:
+def _end(which: str, found: tuple[int, bytes], stated: Ref) -> str | None:
+    """What differs between an end of the file and the manifest's, or None when they are the same.
+
+    The file's rows are compared as they are, not as a Ref: a tampered file may hold any event number.
+    """
+    seq, h = found
+    if seq != stated.seq:
+        return f"the {which} event is {seq}, the manifest says {stated.seq}"
+    if h.hex() != stated.hash:
         return f"the {which} event's hash differs from the manifest's"
     return None
 
 
 def _range(m: Manifest, rows: Sequence[tuple[int, bytes]]) -> Check:
     first, last = m.chain.first, m.chain.last
-    if not rows:
-        if first is None and last is None:
-            return Check("range", True, "no events")
-        stated = f"{first.seq if first else '?'} to {last.seq if last else '?'}"
-        return Check("range", False, f"the file holds no events, the manifest says {stated}")
-    found_first, found_last = Ref(seq=rows[0][0], hash=rows[0][1].hex()), Ref(seq=rows[-1][0], hash=rows[-1][1].hex())
     if first is None or last is None:
+        if not rows:
+            return Check("range", True, "no events")
         return Check("range", False,
-                     f"the file holds events {found_first.seq} to {found_last.seq}, the manifest says it holds none")
-    differs = _end("first", found_first, first) or _end("last", found_last, last)
+                     f"the file holds events {rows[0][0]} to {rows[-1][0]}, the manifest says it holds none")
+    if not rows:
+        return Check("range", False, f"the file holds no events, the manifest says {first.seq} to {last.seq}")
+    differs = _end("first", rows[0], first) or _end("last", rows[-1], last)
     if differs:
         return Check("range", False, differs)
     return Check("range", True, f"events {first.seq} to {last.seq}")
