@@ -206,8 +206,9 @@ EXECUTOR_COLUMN_GRANTS = (
     | {("remote_sessions", column, "SELECT") for column in ("id", "recording_key")}
     | {("users", column, "SELECT") for column in ("id", "totp_secret", "totp_pending_secret")}
     | {("executions", column, "UPDATE") for column in RESULT_COLUMNS}
-    # Its execution events name who asked: the tool call's session and that session's person, read by itself.
-    | {("tool_calls", column, "SELECT") for column in ("id", "session_id")}
+    # Its execution events name who asked: the tool call's session and that session's person, read by itself. The
+    # executions trigger reads the tool call's state as the inserting role.
+    | {("tool_calls", column, "SELECT") for column in ("id", "session_id", "state")}
     | {("agent_sessions", column, "SELECT") for column in ("id", "user_id", "profile_name", "model")}
     | {("users", "name", "SELECT")}
     # It opens an agent profile's provider key for the worker.

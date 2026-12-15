@@ -1413,6 +1413,22 @@ def test_an_export_key_is_32_bytes():
         _execute("INSERT INTO audit_export_keys (id, public_key, sealed) VALUES (gen_random_uuid(), '\\x00', '\\x00')")
 
 
+def _ended_call_rule() -> list:
+    return _fetch(
+        "SELECT has_column_privilege('megooitadmin_executor', 'tool_calls', 'state', 'SELECT'),"
+        " position('The tool call has ended.' in pg_get_functiondef('executions_check_approval'::regproc)) > 0"
+    )
+
+
+def test_0035_goes_down_and_up():
+    command.downgrade(_config(), "0034")
+    try:
+        assert _ended_call_rule() == [(False, False)]
+    finally:
+        upgrade_to_head()
+    assert _ended_call_rule() == [(True, True)]
+
+
 def test_the_search_text_holds_string_values_not_keys():
     [(found,)] = _fetch(
         "SELECT audit_search_text('a.b', 'ada', NULL, 'web-01', 'why',"

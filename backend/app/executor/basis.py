@@ -17,7 +17,7 @@ from app.auth.models import User
 NOT_APPROVED = "not_approved"
 APPROVAL_USED = "approval_used"
 
-# The DETAIL of executions_approval_check (migration 0028), matched by a piece of its text, to the reason why.
+# The DETAIL of executions_approval_check (migrations 0028 and 0035), matched by a piece of its text, to the reason why.
 _DETAILS = (
     ("The approval does not exist.", "approval_missing"),
     ("The allowlist entry does not exist.", "allowlist_missing"),
@@ -28,6 +28,7 @@ _DETAILS = (
     ("kind differs", "approval_mismatch"),
     ("tool call differs", "approval_mismatch"),
     ("is removed.", "allowlist_removed"),
+    ("The tool call has ended.", "tool_call_ended"),
 )
 
 
