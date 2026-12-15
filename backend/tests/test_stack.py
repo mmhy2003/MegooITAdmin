@@ -3,12 +3,15 @@ built the stack from this checkout through docker-compose.build.yml and waited u
 
 import base64
 import hashlib
+import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import time
 import urllib.parse
+import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from functools import cache
@@ -2002,6 +2005,47 @@ def test_no_container_log_holds_a_canary_after_a_code_sign_in_and_a_terminal(own
         for form in _forms(value):
             leaked = form in logs.stdout or form in flat
             assert not leaked, f"a {kind} canary in the containers' logs"
+
+
+def _openssl_3_or_later() -> bool:
+    if shutil.which("openssl") is None:
+        return False
+    version = subprocess.run(["openssl", "version"], capture_output=True, text=True).stdout
+    match = re.match(r"OpenSSL (\d+)\.", version)
+    return bool(match) and int(match[1]) >= 3
+
+
+def test_an_export_verifies_with_sha256sum_and_openssl(owner, tmp_path):
+    # The README's own commands, run on a package exported through Caddy: the executor made the key at its start.
+    if not _openssl_3_or_later() or shutil.which("sha256sum") is None:
+        pytest.skip("needs sha256sum and OpenSSL 3 or later")
+    response = owner.post("/api/audit/exports", params={"range": "7d"}, json={"format": "jsonl", "reason": None},
+                          timeout=60)
+    assert response.status_code == 200, response.text
+    package = response.content
+    with zipfile.ZipFile(io.BytesIO(package)) as archive:
+        archive.extractall(tmp_path)
+    manifest = json.loads((tmp_path / "manifest.json").read_bytes())
+    response = owner.get("/api/audit/export-key")
+    assert response.status_code == 200, response.text
+    (tmp_path / "platform-key.pem").write_text(response.json()["public_key_pem"])
+
+    digest = subprocess.run(["sha256sum", "events.jsonl"], cwd=tmp_path, capture_output=True, text=True, check=True)
+    assert digest.stdout.split()[0] == manifest["events"]["sha256"]
+    verify = ["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", "platform-key.pem", "-rawin",
+              "-in", "manifest.json", "-sigfile", "manifest.sig"]
+    result = subprocess.run(verify, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    tampered = bytearray((tmp_path / "manifest.json").read_bytes())
+    tampered[10] ^= 0x01
+    (tmp_path / "manifest.json").write_bytes(bytes(tampered))
+    result = subprocess.run(verify, cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode != 0, result.stdout
+
+    response = owner.post("/api/audit/exports/verify", content=package, timeout=60)
+    assert response.status_code == 200, response.text
+    assert response.json()["ok"] is True, response.json()
 
 
 def test_after_sign_out_pages_redirect_to_login(owner):
