@@ -1,4 +1,4 @@
-import { apiFetch } from "@/lib/api";
+import { apiDownload, apiFetch } from "@/lib/api";
 import type { AuditView } from "@/lib/audit/filters";
 
 /** The Audit page's API, `/api/audit/...`: each read answers only what the reader's scope allows. */
@@ -129,6 +129,43 @@ export type SavedViewBody = {
   filters: Record<string, string>;
 };
 
+/** The events file of an export: CSV, or JSON Lines that keep every text exactly as recorded. */
+export type ExportFormat = "csv" | "jsonl";
+
+/** One of the five checks Verify runs on a package, always in this order. */
+export type ExportCheck = {
+  name: "signature" | "file" | "count" | "range" | "hashes";
+  ok: boolean;
+  detail: string;
+};
+
+/** An event of the hash chain, by number and hash. */
+export type ChainRef = { seq: number; hash: string };
+
+/** What a package's manifest states: only a passing signature vouches for it. */
+export type ExportManifest = {
+  export_id: string;
+  exported_at: string;
+  exported_by: { id: string; name: string };
+  reason: string | null;
+  filters: Record<string, unknown>;
+  events: { file: "events.csv" | "events.jsonl"; format: ExportFormat; count: number; sha256: string };
+  chain: { head: ChainRef; first: ChainRef | null; last: ChainRef | null; hashes_sha256: string };
+  key: { id: string; algorithm: "ed25519"; fingerprint: string };
+};
+
+/** The five checks of an uploaded package; ok when every one passed. */
+export type VerifyResult = { ok: boolean; checks: ExportCheck[]; manifest: ExportManifest | null };
+
+/** The public half of the key that signs exports. */
+export type ExportKey = {
+  id: string;
+  algorithm: "ed25519";
+  fingerprint: string;
+  public_key_pem: string;
+  created_at: string;
+};
+
 function withBefore(q: URLSearchParams, before?: string): string {
   const params = new URLSearchParams(q);
   if (before) params.set("before", before);
@@ -186,4 +223,22 @@ export function updateSavedView(id: string, body: SavedViewBody): Promise<SavedV
 
 export function deleteSavedView(id: string): Promise<void> {
   return apiFetch<void>(`/audit/views/${id}`, { method: "DELETE" });
+}
+
+/** The events a search finds, as a signed package; the server records the export. */
+export async function exportEvents(
+  q: URLSearchParams,
+  body: { format: ExportFormat; reason: string | null },
+): Promise<{ blob: Blob; name: string }> {
+  const { blob, name } = await apiDownload(`/audit/exports?${q}`, { body });
+  return { blob, name: name ?? "audit-export.zip" };
+}
+
+/** Checks a package against its manifest; the server records the check. */
+export function verifyExport(file: Blob): Promise<VerifyResult> {
+  return apiFetch<VerifyResult>("/audit/exports/verify", { raw: file });
+}
+
+export function readExportKey(): Promise<ExportKey> {
+  return apiFetch<ExportKey>("/audit/export-key");
 }
