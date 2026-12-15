@@ -72,6 +72,8 @@ API_GRANTS: dict[str, frozenset[str]] = {
     # The API shows the platform's public key and never selects its sealed half; the executor records each opening.
     "platform_ssh_keys": frozenset(),
     "vault_openings": frozenset({"SELECT"}),
+    # The API shows the export signing key's public half and never selects its sealed half.
+    "audit_export_keys": frozenset(),
     # The Owner and the Admins add, change and delete agent profiles.
     "agent_profiles": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
     # The Owner ticks and unticks the profiles a group on "Only these" allows; a tick is never changed in place.
@@ -133,6 +135,7 @@ API_COLUMN_GRANTS = (
     | {("secret_values", "secret_id", "SELECT")}
     | {("secret_values", column, "UPDATE") for column in ("vault_key_id", "wrapped_key", "ciphertext")}
     | {("platform_ssh_keys", column, "SELECT") for column in ("id", "public_key", "origin", "created_at", "purpose")}
+    | {("audit_export_keys", column, "SELECT") for column in ("id", "public_key", "created_at")}
     # A conversation is renamed and ended in place, nothing else of it.
     | {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at")}
     | {("approvals", column, "UPDATE") for column in DECISION_COLUMNS}
@@ -187,6 +190,8 @@ EXECUTOR_GRANTS: dict[str, frozenset[str]] = {
     # It makes or takes over the platform's SSH key, and deletes it again when a takeover's proof fails (MITA-44).
     "platform_ssh_keys": frozenset({"SELECT", "INSERT", "DELETE"}),
     "vault_openings": frozenset({"INSERT"}),
+    # It makes the audit export signing key at its start, and signs export manifests with it (MITA-52).
+    "audit_export_keys": frozenset({"SELECT", "INSERT"}),
     "approvals": frozenset({"SELECT"}),
     "executions": frozenset({"SELECT", "INSERT"}),
     "command_allowlist": frozenset({"SELECT"}),
@@ -404,8 +409,9 @@ async def test_the_executor_roles_table_grants_are_the_declared_ones():
     )
 
 
-async def test_the_executor_records_a_redaction_and_the_api_cannot():
-    insert = text("INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'redaction', 'backend')")
+@pytest.mark.parametrize("kind", ["redaction", "audit-export-signature"])
+async def test_the_executor_records_a_redaction_or_an_export_signature_and_the_api_cannot(kind: str):
+    insert = text(f"INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), '{kind}', 'backend')")
     async with owner_session() as session:
         await session.execute(text(f"SET LOCAL ROLE {EXECUTOR_ROLE}"))
         await session.execute(insert)
@@ -415,6 +421,15 @@ async def test_the_executor_records_a_redaction_and_the_api_cannot():
         await session.execute(text(f"SET LOCAL ROLE {API_ROLE}"))
         with pytest.raises(DBAPIError) as exc:
             await session.execute(insert)
+        await session.rollback()
+    assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+async def test_the_api_role_cannot_read_a_sealed_export_key():
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {API_ROLE}"))
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(text("SELECT sealed FROM audit_export_keys"))
         await session.rollback()
     assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
 
