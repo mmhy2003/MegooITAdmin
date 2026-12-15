@@ -87,6 +87,10 @@ class Settings(BaseSettings):
     recording_max_mb: int = Field(default=256, ge=1)
     # The largest upload or download of the Files panel, in MiB.
     file_transfer_max_mb: int = Field(default=1024, ge=1)
+    # The most events one audit export holds; a search that finds more is refused export_too_large.
+    audit_export_max_events: int = Field(default=100000, ge=1)
+    # The largest events file an export writes, and the largest package Verify takes, in MiB.
+    audit_export_max_mb: int = Field(default=512, ge=1)
     # The guacd daemon that opens RDP and VNC desktops. It takes passwords without authentication, so it is on the
     # internal desktop network with the backend only.
     guacd_host: str = "guacd"
@@ -139,6 +143,9 @@ class Settings(BaseSettings):
 
     def file_transfer_max_bytes(self) -> int:
         return self.file_transfer_max_mb * 1024 * 1024
+
+    def audit_export_max_bytes(self) -> int:
+        return self.audit_export_max_mb * 1024 * 1024
 
     def executor_max_output_bytes(self) -> int:
         return self.executor_max_output_kb * 1024
