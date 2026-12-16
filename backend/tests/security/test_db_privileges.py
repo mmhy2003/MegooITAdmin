@@ -1,6 +1,6 @@
 """The API role megooitadmin_api, the collector role megooitadmin_collector, the logs role megooitadmin_logs, the
-executor role megooitadmin_executor, the agent worker's role megooitadmin_agent and the gateway's role
-megooitadmin_gateway have only the grants declared here.
+executor role megooitadmin_executor, the agent worker's role megooitadmin_agent, the gateway's role
+megooitadmin_gateway and the model relay's role megooitadmin_relay have only the grants declared here.
 A migration that creates a table grants the API role what the table needs, and adds the table to API_GRANTS (an empty
 set keeps a table closed on purpose)."""
 
@@ -279,6 +279,19 @@ GATEWAY_COLUMN_GRANTS = (
     | {("users", column, "SELECT") for column in ("id", "name", "platform_role", "disabled_at")}
     | {("decision_model", column, "SELECT") for column in ("id", "enabled", "model", "api_base", "updated_at")}
 )
+RELAY_ROLE = "megooitadmin_relay"
+# The model relay audits each refusal, as the gateway does, and reads only what it serves a session by: whether the
+# session is open, whether its person is disabled, and its profile's API base and whether a key is saved. It opens the
+# key through the vault door, and never reads a transcript.
+RELAY_GRANTS: dict[str, frozenset[str]] = {
+    "audit_log": frozenset({"INSERT"}),
+    "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
+}
+RELAY_COLUMN_GRANTS = (
+    {("agent_sessions", column, "SELECT") for column in ("id", "user_id", "agent_profile_id", "ended_at")}
+    | {("agent_profiles", column, "SELECT") for column in ("id", "api_base", "key_changed_at")}
+    | {("users", column, "SELECT") for column in ("id", "disabled_at")}
+)
 ROLE_OID = "(SELECT oid FROM pg_roles WHERE rolname = :role)"
 TABLE_GRANTS_SQL = (
     "SELECT c.relname, a.privilege_type FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
@@ -376,6 +389,7 @@ async def test_the_column_grants_are_the_declared_ones():
     assert set(await _rows(COLUMN_GRANTS_SQL, EXECUTOR_ROLE)) == EXECUTOR_COLUMN_GRANTS
     assert set(await _rows(COLUMN_GRANTS_SQL, AGENT_ROLE)) == AGENT_COLUMN_GRANTS
     assert set(await _rows(COLUMN_GRANTS_SQL, GATEWAY_ROLE)) == GATEWAY_COLUMN_GRANTS
+    assert set(await _rows(COLUMN_GRANTS_SQL, RELAY_ROLE)) == RELAY_COLUMN_GRANTS
 
 
 async def test_the_logs_role_is_not_a_superuser_and_owns_nothing():
@@ -435,8 +449,8 @@ async def test_the_api_role_cannot_read_a_sealed_export_key():
     assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
 
 
-@pytest.mark.parametrize("role", [AGENT_ROLE, GATEWAY_ROLE], ids=["agent", "gateway"])
-async def test_the_agent_and_gateway_roles_are_not_superusers_and_own_nothing(role: str):
+@pytest.mark.parametrize("role", [AGENT_ROLE, GATEWAY_ROLE, RELAY_ROLE], ids=["agent", "gateway", "relay"])
+async def test_the_agent_gateway_and_relay_roles_are_not_superusers_and_own_nothing(role: str):
     rows = await _rows(
         "SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = :role",
         role,
@@ -446,9 +460,11 @@ async def test_the_agent_and_gateway_roles_are_not_superusers_and_own_nothing(ro
 
 
 @pytest.mark.parametrize(
-    ("role", "grants"), [(AGENT_ROLE, AGENT_GRANTS), (GATEWAY_ROLE, GATEWAY_GRANTS)], ids=["agent", "gateway"]
+    ("role", "grants"),
+    [(AGENT_ROLE, AGENT_GRANTS), (GATEWAY_ROLE, GATEWAY_GRANTS), (RELAY_ROLE, RELAY_GRANTS)],
+    ids=["agent", "gateway", "relay"],
 )
-async def test_the_agent_and_gateway_roles_table_grants_are_the_declared_ones(role: str, grants: dict):
+async def test_the_agent_gateway_and_relay_roles_table_grants_are_the_declared_ones(role: str, grants: dict):
     actual = _by_table(await _rows(TABLE_GRANTS_SQL, role))
     assert actual == {t: set(p) for t, p in grants.items()}, (
         f"{role}'s grants differ from its declared grants: grant only what its service needs"
@@ -643,3 +659,56 @@ async def test_the_agent_role_cannot_read_a_key_a_tool_call_or_an_approval_nor_c
             await session.execute(text(sql))
         await session.rollback()
     assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT api_key FROM agent_profiles",
+        "SELECT system_instructions FROM agent_profiles",
+        "SELECT * FROM agent_messages",
+        "SELECT * FROM tool_calls",
+        "SELECT * FROM approvals",
+        "SELECT * FROM secret_values",
+        "SELECT * FROM vault_keys",
+        "SELECT * FROM platform_ssh_keys",
+        "SELECT * FROM executions",
+        "SELECT password_hash FROM users",
+        "UPDATE agent_sessions SET ended_at = now()",
+        "DELETE FROM audit_log",
+    ],
+    ids=[
+        "provider-key",
+        "system-instructions",
+        "transcript",
+        "tool-calls",
+        "approvals",
+        "secret-values",
+        "vault-keys",
+        "platform-ssh-keys",
+        "executions",
+        "password-hash",
+        "end-session",
+        "delete-audit",
+    ],
+)
+async def test_the_relay_role_cannot_read_a_key_a_transcript_a_tool_call_a_secret_or_credentials(sql: str):
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {RELAY_ROLE}"))
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(text(sql))
+        await session.rollback()
+    assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+async def test_a_vault_opening_may_name_the_relay_and_no_unknown_caller():
+    async with owner_session() as session:
+        await session.execute(
+            text("INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'agent-key', 'relay')")
+        )
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(
+                text("INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'agent-key', 'nobody')")
+            )
+        await session.rollback()
+    assert exc.value.orig.sqlstate == "23514"
