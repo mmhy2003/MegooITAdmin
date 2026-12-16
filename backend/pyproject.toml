@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "MegooITAdmin backend API"
 requires-python = ">=3.12"
 dependencies = [
+    "aiodocker>=0.24",
     "alembic>=1.20.1",
     "argon2-cffi>=25.1.0",
     "asyncpg>=0.32.0",
