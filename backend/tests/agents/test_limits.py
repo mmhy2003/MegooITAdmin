@@ -73,6 +73,40 @@ def test_the_wait_ends_even_when_the_call_raises():
     assert b.remaining_seconds() == 500
 
 
+def test_set_waiting_stops_the_clock_until_it_is_released():
+    clock = FakeClock()
+    b = budget(clock, timeout_seconds=10)
+    clock.advance(3)
+    b.set_waiting(True)
+    clock.advance(100)
+    assert b.remaining_seconds() == 7
+    b.set_waiting(False)
+    clock.advance(2)
+    assert b.remaining_seconds() == 5
+
+
+def test_a_wait_still_running_is_left_out():
+    clock = FakeClock()
+    b = budget(clock, timeout_seconds=10)
+    b.set_waiting(True)
+    clock.advance(1_000)
+    assert b.remaining_seconds() == 10
+    assert b.timed_out() is False
+
+
+def test_set_waiting_twice_starts_one_wait():
+    clock = FakeClock()
+    b = budget(clock, timeout_seconds=10)
+    b.set_waiting(True)
+    clock.advance(4)
+    b.set_waiting(True)
+    clock.advance(4)
+    b.set_waiting(False)
+    b.set_waiting(False)
+    clock.advance(1)
+    assert b.remaining_seconds() == 9
+
+
 def test_the_budget_counts_no_proposals():
     assert not hasattr(TurnBudget, "take_proposal")
 
