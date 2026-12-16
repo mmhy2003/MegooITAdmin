@@ -14,6 +14,8 @@ WHOLE_LIMIT = 16 * 1024 * 1024  # a non-streamed answer is parsed whole up to th
 
 _ENDINGS = (("/messages", ANTHROPIC_MESSAGES), ("/chat/completions", OPENAI_CHAT), ("/responses", OPENAI_RESPONSES))
 _ANTHROPIC_INPUT = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+# A Responses stream ends with one of these, and each carries the response's usage.
+_RESPONSES_ENDINGS = ("response.completed", "response.incomplete", "response.failed")
 
 
 def family_of(method: str, path: str) -> str | None:
@@ -62,7 +64,7 @@ def _count(value: Any) -> int:
 class UsageReader:
     """Fed the answer's bytes as they pass; gives the tokens read so far. `streamed` when the answer's content type is
     text/event-stream: SSE `data:` lines are parsed one by one (a line may span chunks); otherwise the body is
-    buffered up to WHOLE_LIMIT and parsed in finish()."""
+    buffered up to WHOLE_LIMIT and parsed in finish(). A streamed line longer than WHOLE_LIMIT is dropped."""
 
     def __init__(self, family: str, streamed: bool):
         self.family = family
@@ -70,9 +72,9 @@ class UsageReader:
         self.input_tokens = 0
         self.output_tokens = 0
         self.seen = False  # any usage was read
-        self.complete = False  # the stream's terminal event was seen (message_stop, [DONE], response.completed)
+        self.complete = False  # the stream's terminal event was seen (message_stop, [DONE], a Responses ending)
         self._pending = bytearray()  # a streamed line not ended yet, or the whole answer so far
-        self._over = False  # the whole answer passed WHOLE_LIMIT: it is not parsed
+        self._over = False  # the whole answer, or the streamed line being read, passed WHOLE_LIMIT: it is not parsed
 
     def feed(self, chunk: bytes) -> None:
         if not self.streamed:
@@ -84,9 +86,18 @@ class UsageReader:
                 return
             self._pending += chunk
             return
+        if self._over:
+            start = chunk.find(b"\n")
+            if start < 0:
+                return
+            self._over = False
+            chunk = chunk[start + 1 :]
         self._pending += chunk
         end = self._pending.rfind(b"\n")
         if end < 0:
+            if len(self._pending) > WHOLE_LIMIT:
+                self._over = True
+                self._pending = bytearray()
             return
         lines = bytes(self._pending[:end])
         del self._pending[: end + 1]
@@ -97,7 +108,8 @@ class UsageReader:
         rest = bytes(self._pending)
         self._pending = bytearray()
         if self.streamed:
-            self._line(rest)
+            if not self._over:
+                self._line(rest)
         elif not self._over:
             self._whole(rest)
 
@@ -130,7 +142,7 @@ class UsageReader:
                 self.complete = True
         elif self.family == OPENAI_CHAT:
             self._openai(event.get("usage"), "prompt_tokens", "completion_tokens")
-        elif self.family == OPENAI_RESPONSES and event.get("type") == "response.completed":
+        elif self.family == OPENAI_RESPONSES and event.get("type") in _RESPONSES_ENDINGS:
             response = event.get("response")
             if isinstance(response, dict):
                 self._openai(response.get("usage"), "input_tokens", "output_tokens")
@@ -141,7 +153,9 @@ class UsageReader:
             return
         if start or any(usage.get(field) is not None for field in _ANTHROPIC_INPUT):
             self.input_tokens = sum(_count(usage.get(field)) for field in _ANTHROPIC_INPUT)
-        self.output_tokens = _count(usage.get("output_tokens"))
+        output = usage.get("output_tokens")
+        if isinstance(output, int) and not isinstance(output, bool):
+            self.output_tokens = output
         self.seen = True
 
     def _openai(self, usage: Any, input_field: str, output_field: str) -> None:

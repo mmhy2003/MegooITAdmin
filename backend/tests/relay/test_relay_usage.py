@@ -132,6 +132,17 @@ def test_an_anthropic_message_delta_with_input_fields_replaces_the_input():
     assert (reader.input_tokens, reader.output_tokens) == (7, 2)
 
 
+@pytest.mark.parametrize("usage_field", [{}, {"output_tokens": None}, {"output_tokens": "many"}])
+def test_an_anthropic_message_delta_without_an_output_count_keeps_the_output(usage_field):
+    body = _sse(
+        ANTHROPIC_START,
+        ("message_delta", {"type": "message_delta", "usage": {"output_tokens": 4}}),
+        ("message_delta", {"type": "message_delta", "usage": usage_field}),
+    )
+    reader = _read(ANTHROPIC_MESSAGES, True, body)
+    assert (reader.input_tokens, reader.output_tokens) == (10, 4)
+
+
 def test_a_whole_anthropic_answer_is_read_in_finish():
     body = json.dumps(
         {"id": "msg_1", "usage": {"input_tokens": 5, "cache_read_input_tokens": 3, "output_tokens": 6}}
@@ -181,6 +192,17 @@ def test_a_responses_stream_is_read_at_response_completed():
     )
     reader = _read(OPENAI_RESPONSES, True, body)
     assert (reader.input_tokens, reader.output_tokens) == (20, 8)
+    assert reader.seen and reader.complete
+
+
+@pytest.mark.parametrize("ending", ["response.incomplete", "response.failed"])
+def test_a_responses_stream_that_ends_short_is_still_read(ending):
+    body = _sse(
+        ("response.created", {"type": "response.created", "response": {"id": "r1", "usage": None}}),
+        (ending, {"type": ending, "response": {"id": "r1", "usage": {"input_tokens": 20, "output_tokens": 3}}}),
+    )
+    reader = _read(OPENAI_RESPONSES, True, body)
+    assert (reader.input_tokens, reader.output_tokens) == (20, 3)
     assert reader.seen and reader.complete
 
 
@@ -245,3 +267,22 @@ def test_a_whole_answer_over_the_limit_is_not_parsed():
         tracemalloc.stop()
     assert not reader.seen
     assert peak < usage.WHOLE_LIMIT * 1.5
+
+
+def test_a_streamed_line_over_the_limit_is_dropped():
+    piece = b"x" * (1024 * 1024)
+    pieces = usage.WHOLE_LIMIT // len(piece) * 2
+    reader = UsageReader(OPENAI_CHAT, True)
+    tracemalloc.start()
+    try:
+        reader.feed(b'data: {"usage": {"prompt_tokens": 1, "completion_tokens": 1}, "pad": "')
+        for _ in range(pieces):
+            reader.feed(piece)
+        reader.feed(b'"}\n\ndata: {"usage": {"prompt_tokens": 7, "completion_tokens": 2}}\n\ndata: [DONE]\n\n')
+        reader.finish()
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < usage.WHOLE_LIMIT * 1.5
+    assert (reader.input_tokens, reader.output_tokens) == (7, 2)
+    assert reader.complete
