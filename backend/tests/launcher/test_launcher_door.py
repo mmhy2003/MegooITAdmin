@@ -191,11 +191,14 @@ async def test_a_running_sandbox_of_the_session_is_refused_and_left_alone():
     ("error", "reason"),
     [(DockerUnavailable("no socket"), "docker_unavailable"), (RuntimeFailed("Docker answered 500"), "start_failed")],
 )
-async def test_a_docker_failure_is_refused(error, reason):
+async def test_a_docker_failure_is_refused_and_what_it_may_have_created_is_removed(error, reason):
+    # A start can fail after the create succeeded, and an unstarted container is never removed by Docker itself.
     runtime = FakeRuntime()
     runtime.fail_with = error
-    assert await _refusal(runtime, _first(uuid.uuid4())) == reason
+    session_id = uuid.uuid4()
+    assert await _refusal(runtime, _first(session_id)) == reason
     assert runtime.started == []
+    assert runtime.removed == [f"{PROJECT}-sandbox-{session_id}"]
 
 
 async def test_a_text_frame_after_the_start_ends_the_sandbox():
@@ -280,3 +283,32 @@ async def test_leaving_the_server_while_connected_removes_the_sandbox():
     assert runtime.removed == [f"{PROJECT}-sandbox-{session_id}"]
     assert app.state.live == set()
     await ws.close()
+
+
+class SlowRemoval(FakeRuntime):
+    """Records a name only once its removal has taken a while, so a cancel can land in the middle of it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.removing = asyncio.Event()
+
+    async def remove(self, name: str) -> None:
+        self.removing.set()
+        await asyncio.sleep(0.3)
+        await super().remove(name)
+
+
+async def test_a_shutdown_during_a_removal_waits_for_it():
+    runtime = SlowRemoval()
+    session_id = uuid.uuid4()
+    app = _app(runtime)
+    async with running(app) as url:
+        async with _connect(url) as ws:
+            await ws.send(_first(session_id))
+            assert await _event(ws) == {"type": "started"}
+            ws.transport.abort()
+        await asyncio.wait_for(runtime.removing.wait(), 2)
+        assert len(app.state.live) == 1
+        for connection in app.state.live:
+            connection.cancel()
+    assert runtime.removed == [f"{PROJECT}-sandbox-{session_id}"]

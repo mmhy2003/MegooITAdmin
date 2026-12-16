@@ -126,6 +126,19 @@ async def _refuse(websocket: WebSocket, reason: str) -> None:
     await websocket.close(1000)
 
 
+async def _end(runtime: Runtime, tasks: list[asyncio.Task], name: str | None) -> None:
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+    if name is None:
+        return
+    try:
+        await runtime.remove(name)
+    except (DockerUnavailable, RuntimeFailed):
+        # The next start's sweep removes it.
+        logger.warning("sandbox %s could not be removed", name, exc_info=True)
+
+
 def create_app(settings: LauncherSettings, runtime: Runtime, project: str, network: str) -> FastAPI:
     check_token_setting(settings)
 
@@ -135,14 +148,16 @@ def create_app(settings: LauncherSettings, runtime: Runtime, project: str, netwo
         live = set(app.state.live)
         for connection in live:
             connection.cancel()
-        # Each connection removes its sandbox as it ends.
         await asyncio.gather(*live, return_exceptions=True)
+        # Each connection removes its sandbox as it ends, even when cancelled while removing it.
+        await asyncio.gather(*set(app.state.ending), return_exceptions=True)
 
     app = FastAPI(
         title="MegooITAdmin sandbox launcher", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan
     )
     app.state.settings = settings
     app.state.live = set()
+    app.state.ending = set()
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -192,15 +207,14 @@ def create_app(settings: LauncherSettings, runtime: Runtime, project: str, netwo
                     session_id=session_id,
                     relay_token=relay_token,
                 )
-                started_name = container_name(project, session_id)
+                # From here the name is this connection's: a start that fails after its create leaves a container
+                # Docker never removes. Only AlreadyRunning names another connection's sandbox, which stays.
+                name = container_name(project, session_id)
                 try:
-                    running = await runtime.start(started_name, config)
-                except RuntimeFailed:
-                    # A create that succeeded may have left the container behind; AlreadyRunning is another
-                    # connection's sandbox and stays.
-                    name = started_name
+                    running = await runtime.start(name, config)
+                except AlreadyRunning:
+                    name = None
                     raise
-                name = started_name
             except Refused as refused:
                 await _refuse(websocket, refused.reason)
                 return
@@ -222,15 +236,13 @@ def create_app(settings: LauncherSettings, runtime: Runtime, project: str, netwo
         except WebSocketDisconnect:
             pass
         finally:
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            if name is not None:
-                try:
-                    await runtime.remove(name)
-                except (DockerUnavailable, RuntimeFailed):
-                    # The next start's sweep removes it.
-                    logger.warning("sandbox %s could not be removed", name, exc_info=True)
-            app.state.live.discard(connection)
+            # Shielded, so a cancel (the lifespan's) cannot cut the removal short; the lifespan waits for it.
+            ending = asyncio.create_task(_end(runtime, tasks, name))
+            app.state.ending.add(ending)
+            ending.add_done_callback(app.state.ending.discard)
+            try:
+                await asyncio.shield(ending)
+            finally:
+                app.state.live.discard(connection)
 
     return app
