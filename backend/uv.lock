@@ -1583,6 +1583,7 @@ dependencies = [
     { name = "tzdata" },
     { name = "uvicorn", extra = ["standard"] },
     { name = "valkey" },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
@@ -1591,7 +1592,6 @@ dev = [
     { name = "pytest-asyncio" },
     { name = "pytest-xdist" },
     { name = "pyyaml" },
-    { name = "websockets" },
 ]
 
 [package.metadata]
@@ -1612,6 +1612,7 @@ requires-dist = [
     { name = "tzdata", specifier = ">=2026.6" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0" },
     { name = "valkey", specifier = ">=6.2.0" },
+    { name = "websockets", specifier = ">=17.4" },
 ]
 
 [package.metadata.requires-dev]
@@ -1620,7 +1621,6 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=1.5.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "pyyaml", specifier = ">=6.0.4" },
-    { name = "websockets", specifier = ">=17.4" },
 ]
 
 [[package]]
