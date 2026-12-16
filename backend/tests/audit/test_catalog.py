@@ -7,14 +7,14 @@ from audit_helpers import put_event
 from sqlalchemy import select
 
 from app.audit import AuditEvent
-from app.audit.catalog import CATEGORIES, OTHER, category_condition, category_of
+from app.audit.catalog import CATEGORIES, OTHER, SYSTEM_COMPONENTS, category_condition, category_of
 from app.audit.events import ACTION_PATTERN
 from app.core.db import SessionLocal
 
 APP = Path(__file__).resolve().parents[2] / "app"
 ACTION_MODULES = sorted(
     {f"app.{path.parent.name}.actions" for path in APP.glob("*/actions.py")}
-    | {"app.gateway.audit", "app.executor.audit", "app.agents.actions"}
+    | {"app.gateway.audit", "app.executor.audit", "app.agents.actions", "app.relay.audit"}
 )
 
 
@@ -57,6 +57,10 @@ def test_category_keys_are_unique_and_other_stands_apart():
     assert OTHER.key not in keys
 
 
+def test_the_relay_is_a_system_component():
+    assert "relay" in SYSTEM_COMPONENTS
+
+
 def test_an_unknown_category_is_refused():
     with pytest.raises(ValueError):
         category_condition("nope")
@@ -67,6 +71,7 @@ ROWS = {
     "user.created": "accounts",
     "access.denied": "blocked",
     "gateway.access_denied": "blocked",
+    "relay.access_denied": "blocked",
     "tool_call.blocked": "blocked",
     "execution.refused": "blocked",
     "tool_call.run": "agents",

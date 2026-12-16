@@ -26,6 +26,7 @@ CATEGORIES: tuple[Category, ...] = (
             {
                 "access.denied",
                 "gateway.access_denied",
+                "relay.access_denied",
                 "executor.access_denied",
                 "vault.access_denied",
                 "tool_call.blocked",
@@ -55,7 +56,7 @@ CATEGORIES: tuple[Category, ...] = (
 )
 OTHER = Category("other", "Other", ())
 # The names a system actor goes by, for the actor filter.
-SYSTEM_COMPONENTS = ("backend", "cli", "collector", "executor", "gateway", "approvals", "logs")
+SYSTEM_COMPONENTS = ("backend", "cli", "collector", "executor", "gateway", "approvals", "logs", "relay")
 
 _BY_KEY = {category.key: category for category in CATEGORIES}
 _EXPLICIT = {action: category for category in CATEGORIES for action in category.actions}
