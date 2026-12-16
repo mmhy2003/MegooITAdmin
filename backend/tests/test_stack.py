@@ -4,10 +4,12 @@ built the stack from this checkout through docker-compose.build.yml and waited u
 import base64
 import hashlib
 import io
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import time
 import urllib.parse
@@ -26,12 +28,16 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 from websockets.typing import Origin
 
+import sandbox_probe
+from app.relay import tokens as relay_tokens
+
 pytestmark = pytest.mark.stack
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = ROOT / "docker-compose.yml"
 BUILD_FILE = ROOT / "docker-compose.build.yml"
 FAKE_SERVER_FILE = ROOT / "tools" / "fake-server" / "docker-compose.stack.yml"
+FAKE_DESKTOP_FILE = ROOT / "tools" / "fake-desktop" / "docker-compose.stack.yml"
 # SANDBOXES=on adds the launcher, the model relay and their networks; the stack set always runs them.
 SANDBOXES_FILE = ROOT / "docker-compose.sandboxes.yml"
 SANDBOX_STACK_FILE = ROOT / "tools" / "sandbox" / "docker-compose.stack.yml"
@@ -2115,6 +2121,56 @@ print(urllib.request.urlopen("http://127.0.0.1:8091/received", timeout=5).read()
 """
 
 
+def _relay_session(owner: httpx.Client, name: str, api_base: str) -> tuple[UUID, str]:
+    """(session ID, provider key) of a new litellm profile with a fresh key and a session of it, inserted as a row: no
+    worker turn runs for it."""
+    key = "stack-provider-key-not-a-secret-" + uuid4().hex
+    profile = {
+        "name": name, "backend": "litellm", "model": "openai/megoo-stub", "api_base": api_base,
+        "api_key": key, "system_instructions": None,
+        "timeout_seconds": 600, "max_commands": 20, "token_budget": 2_000_000,
+    }
+    created = owner.post("/api/agent-profiles", json=profile)
+    assert created.status_code == 201, created.text
+    profile_id = UUID(created.json()["id"])
+    session_id = uuid4()
+    _owner_sql(
+        "INSERT INTO agent_sessions (id, user_id, agent_profile_id, profile_name, backend, started_at) "
+        f"SELECT '{session_id}', id, '{profile_id}', '{name}', 'litellm', now() FROM users "
+        f"WHERE email = '{OWNER_EMAIL}'"
+    )
+    return session_id, key
+
+
+def _relay_question(token: str) -> dict:
+    body = {"model": "megoo-stub", "messages": [{"role": "user", "content": "Hello?"}]}
+    return {
+        "op": "http", "method": "POST", "url": "http://model-relay:8400/chat/completions",
+        "headers": {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, "body": json.dumps(body),
+    }
+
+
+def test_a_model_request_through_the_relay_reaches_the_stub_with_the_real_key(owner):
+    # After the agent done-when tests, which assert that every request the stub got carried their own key.
+    session_id, key = _relay_session(owner, "Stack relay stub", "http://model-stub:8091")
+    token = relay_tokens.make(_env("RELAY_SESSION_KEY"), session_id)
+    [answer] = _probe([_relay_question(token)])
+    assert (answer["ok"], answer["status"]) == (True, 200), answer
+    received = _compose_with_fake_server("exec", "-T", "model-stub", "python", "-c", READ_MODEL_STUB)
+    assert received.returncode == 0, received.stderr
+    requests = json.loads(received.stdout)
+    assert (requests[-1]["authorization"] == f"Bearer {key}") is True
+    assert (token not in json.dumps(requests)) is True
+
+    _owner_sql(f"UPDATE agent_sessions SET ended_at = now() WHERE id = '{session_id}'")
+    gateway_session, _ = _relay_session(owner, "Stack relay gateway", "http://gateway-core:8200")
+    ended, gateway = _probe(
+        [_relay_question(token), _relay_question(relay_tokens.make(_env("RELAY_SESSION_KEY"), gateway_session))]
+    )
+    assert (ended["status"], json.loads(ended["body"])) == (403, {"error": "session_ended"})
+    assert (gateway["status"], json.loads(gateway["body"])) == (409, {"error": "upstream_not_allowed"})
+
+
 def test_no_container_log_holds_a_canary_after_a_code_sign_in_and_a_terminal(owner):
     # The steps of a code are 30 s: the owner fixture's confirmation used one, which is refused a second time.
     _wait(lambda: int(time.time()) // 30 > ENROLMENT["step"], 35, "the next authenticator step", every=1)
@@ -2190,6 +2246,186 @@ def test_an_export_verifies_with_sha256sum_and_openssl(owner, tmp_path):
     response = owner.post("/api/audit/exports/verify", content=package, timeout=60)
     assert response.status_code == 200, response.text
     assert response.json()["ok"] is True, response.json()
+
+
+# Each service of the stack and the ports it may listen on: a probe sandbox tries each one on each address.
+PORTS = {
+    "caddy": [80],
+    "frontend": [3000],
+    "backend": [8000],
+    "collector": [],
+    "logs": [],
+    "executor": [8100, 8101],
+    "gateway": [8200],
+    "agent": [],
+    "db": [5432],
+    "valkey": [6379],
+    "guacd": [4822],
+    "launcher": [8300],
+    "relay": [8400],
+    "fake-server": [22],
+    "fake-desktop": [3389, 5900],
+    "sink": [2525, 8080],
+    "decision-stub": [8090],
+    "model-stub": [8091],
+    "probe-agent": [],
+}
+# What a sandbox reaches: MCP on the gateway's sandbox address, and the relay on its own.
+SANDBOX_REACHES = [("gateway", "sandbox", 8200), ("relay", "sandbox", 8400)]
+# By the names the stack's services use: none of them is found or answers from a sandbox.
+UNREACHABLE_NAMES = [
+    ("meilisearch", 7700), ("db", 5432), ("valkey", 6379), ("vault-door", 8101), ("executor-door", 8100),
+    ("launcher-door", 8300), ("gateway-core", 8200), ("fake-server", 22),
+]
+MEGOO_NAMES = {"MEGOO_RELAY_URL", "MEGOO_RELAY_TOKEN", "MEGOO_GATEWAY_URL"}
+# Mounts the kernel or Docker make, which hold nothing of the host.
+VIRTUAL_MOUNTS = {"overlay", "proc", "sysfs", "tmpfs", "devpts", "mqueue", "cgroup", "cgroup2"}
+
+
+def _probe(questions: list[dict]) -> list[dict]:
+    files = [COMPOSE_FILE, BUILD_FILE, FAKE_SERVER_FILE, FAKE_DESKTOP_FILE, SANDBOXES_FILE, SANDBOX_STACK_FILE]
+    return sandbox_probe.ask(_env("MEGOO_SERVICES_PROJECT"), files, uuid4(), questions)
+
+
+def _docker_json(*args: str) -> list[dict]:
+    result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+def _sandbox_network() -> dict:
+    [network] = _docker_json("network", "inspect", f"{_env('MEGOO_SERVICES_PROJECT')}_sandbox")
+    return network
+
+
+def _stack_addresses() -> list[tuple[str, str, str]]:
+    """(service, network, IPv4) of each running container of the stack on each of its networks, sandboxes left out."""
+    project = _env("MEGOO_SERVICES_PROJECT")
+    listed = subprocess.run(
+        ["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={project}"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert listed.returncode == 0, listed.stderr
+    addresses = []
+    for container in _docker_json("inspect", *listed.stdout.split()):
+        labels = container["Config"]["Labels"]
+        if "megooitadmin.sandbox" in labels:
+            continue
+        service = labels["com.docker.compose.service"]
+        for name, network in container["NetworkSettings"]["Networks"].items():
+            if network["IPAddress"]:
+                addresses.append((service, name.removeprefix(f"{project}_"), network["IPAddress"]))
+    return addresses
+
+
+def _host_addresses() -> list[str]:
+    """Every IPv4 address of the Docker host, where these checks run, loopback left out."""
+    result = subprocess.run(["ip", "-j", "-4", "addr", "show"], capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+    addresses = [a["local"] for link in json.loads(result.stdout) for a in link.get("addr_info", [])]
+    return [address for address in addresses if not ipaddress.ip_address(address).is_loopback]
+
+
+def test_the_docker_engine_is_28_or_newer():
+    # From 28 on, a bridge's gateway_mode_ipv4 isolated leaves the sandbox network without an address on the host.
+    result = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"], capture_output=True, text=True,
+                            timeout=30)
+    assert result.returncode == 0, result.stderr
+    assert int(result.stdout.strip().split(".")[0]) >= 28, result.stdout
+
+
+def test_the_running_sandbox_network_is_internal_and_has_no_address_on_the_host():
+    network = _sandbox_network()
+    assert network["Internal"] is True
+    assert network["Options"].get("com.docker.network.bridge.gateway_mode_ipv4") == "isolated"
+    # Isolated, Docker records no gateway and gives the bridge no address: no address of the host is in the subnet.
+    [config] = network["IPAM"]["Config"]
+    subnet = ipaddress.ip_network(config["Subnet"])
+    assert [address for address in _host_addresses() if ipaddress.ip_address(address) in subnet] == []
+    if config.get("Gateway"):
+        with socket.socket() as listener, pytest.raises(OSError):
+            listener.bind((config["Gateway"], 0))
+
+
+def test_a_probe_sandbox_cannot_reach_any_container_of_the_stack():
+    addresses = _stack_addresses()
+    undeclared = sorted({service for service, _, _ in addresses} - PORTS.keys())
+    assert not undeclared, f"declare the ports of {undeclared} in PORTS"
+    targets = [(service, network, ip, port) for service, network, ip in addresses for port in PORTS[service]]
+    answers = _probe([{"op": "connect", "host": ip, "port": port} for _, _, ip, port in targets])
+    reached = sorted((service, network, port) for (service, network, _, port), a in zip(targets, answers) if a["ok"])
+    assert reached == SANDBOX_REACHES
+    answers = _probe([{"op": "connect", "host": host, "port": port} for host, port in UNREACHABLE_NAMES])
+    assert [name for name, answer in zip(UNREACHABLE_NAMES, answers) if answer["ok"]] == []
+
+
+def test_a_probe_sandbox_cannot_reach_the_internet_the_model_stub_or_the_host():
+    # The sandbox network has no gateway address (see above): the host is tried on every address it has, at a port this
+    # test listens on everywhere and at 22.
+    [config] = _sandbox_network()["IPAM"]["Config"]
+    hosts = sorted(set(_host_addresses()) | ({config["Gateway"]} if config.get("Gateway") else set()))
+    assert hosts
+    listener = socket.socket()
+    try:
+        listener.bind(("0.0.0.0", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        targets = [("1.1.1.1", 443), ("model-stub", 8091)] + [(host, p) for host in hosts for p in (port, 22)]
+        *connects, resolved = _probe(
+            [{"op": "connect", "host": host, "port": p} for host, p in targets]
+            + [{"op": "resolve", "name": "example.com"}]
+        )
+    finally:
+        listener.close()
+    assert [target for target, answer in zip(targets, connects) if answer["ok"]] == []
+    assert not resolved["ok"] or resolved["addresses"] == [], resolved
+
+
+def test_a_probe_sandbox_reaches_the_gateway_and_the_relay():
+    json_type = {"Content-Type": "application/json"}
+    questions = [
+        {"op": "http", "method": "POST", "url": "http://gateway-sandbox:8200/mcp", "headers": json_type, "body": "{}"},
+        {"op": "http", "method": "GET", "url": "http://model-relay:8400/health"},
+        {"op": "http", "method": "POST", "url": "http://model-relay:8400/chat/completions", "headers": json_type,
+         "body": "{}"},
+    ]
+    answers = _probe(questions)
+    assert [(answer["ok"], answer["status"]) for answer in answers] == [(True, 401), (True, 200), (True, 401)]
+    assert json.loads(answers[2]["body"]) == {"error": "invalid_token"}
+
+
+def test_inside_a_probe_sandbox_nothing_of_the_host_is_there():
+    questions = [
+        {"op": "whoami"},
+        {"op": "files", "path": "/workspace"},
+        {"op": "write", "path": "/workspace/probe"},
+        {"op": "write", "path": "/probe"},
+        {"op": "write", "path": "/tmp/probe"},
+        {"op": "files", "path": "/var/run"},
+        {"op": "mounts"},
+        {"op": "env"},
+    ]
+    who, workspace, in_workspace, in_root, in_tmp, run, mounts, env = _probe(questions)
+    assert (who["uid"], who["gid"]) == (65534, 65534)
+    assert (workspace["ok"], workspace["names"]) == (True, [])
+    assert (in_workspace["ok"], in_root["ok"], in_tmp["ok"]) == (True, False, True)
+    assert "docker.sock" not in run["names"]
+    points = [mount["point"] for mount in mounts["mounts"]]
+    assert not [point for point in points if "docker.sock" in point]
+    bound = {mount["point"]: mount for mount in mounts["mounts"] if mount["type"] not in VIRTUAL_MOUNTS}
+    # Docker's own files, and its init (the sandbox's Init: true), read-only.
+    assert sorted(bound) == ["/etc/hostname", "/etc/hosts", "/etc/resolv.conf", "/usr/sbin/docker-init"], mounts
+    assert bound["/usr/sbin/docker-init"]["options"].split(",")[0] == "ro", bound
+    [image] = _docker_json("image", "inspect", f"megooitadmin-probe-agent:{_env('MEGOO_SERVICES_PROJECT')}")
+    image_names = {variable.split("=", 1)[0] for variable in image["Config"]["Env"] or []}
+    assert sorted(env["names"]) == sorted(image_names | {"PATH", "HOSTNAME", "HOME"} | MEGOO_NAMES)
+
+
+def test_the_worker_has_no_docker_socket():
+    worker = _running("agent")
+    assert not [mount for mount in worker["Mounts"] if "docker.sock" in mount.get("Source", "")
+                or "docker.sock" in mount.get("Destination", "")]
+    assert _compose("exec", "-T", "agent", "test", "-e", DOCKER_SOCKET).returncode != 0
 
 
 def test_after_sign_out_pages_redirect_to_login(owner):
