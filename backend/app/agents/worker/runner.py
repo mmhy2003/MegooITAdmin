@@ -1,8 +1,10 @@
 """The runner: one owed turn of an agent session at a time per session, under its advisory lock, so a second worker
 leaves it alone. It checks the session, its person and its profile, opens the provider key through the vault door, runs
 the driver of the profile's backend and writes each event to the transcript with its audit event. A check that fails,
-a stop, a limit or an error ends the turn with a note. With a live channel, the answer being written is published in
-pieces, and "changed" after each row or note. Nothing here logs a message, an answer or a key."""
+a stop, a limit or an error ends the turn with a note. An ACP turn's sandbox start and end are audit events with no row;
+when a stop or an error cuts the driver short, the runner writes the end itself. With a live channel, the answer being
+written is published in pieces, and "changed" after each row or note. Nothing here logs a message, an answer or a
+key."""
 
 import asyncio
 import logging
@@ -152,7 +154,8 @@ class Runner:
         self, s: SessionNow, profile: ProfileNow, driver: AgentDriver, transcript: tuple, tokens_used: int
     ) -> None:
         key = None
-        if profile.key_set:
+        # The relay opens an ACP profile's key: the worker never holds it for an ACP turn.
+        if profile.key_set and profile.backend != "acp":
             try:
                 key = await self._vault().agent_key(profile.id)
             except OpeningNotFound:
@@ -171,10 +174,21 @@ class Runner:
             model_timeout=float(self.settings.agent_model_timeout_seconds),
         )
         gatherer = TextGatherer(self._live, s.id)
+        open_agent: str | None = None
+        cut = "error"  # the sandbox's end when the driver stops short of it, unless a stop cut the turn
         try:
             async for event in driver.run_turn(turn):
+                if isinstance(event, SandboxStarted):
+                    open_agent = event.agent
+                elif isinstance(event, SandboxEnded):
+                    open_agent = None
                 await self._write(s, event, gatherer)
+        except asyncio.CancelledError:
+            cut = "stopped"
+            raise
         finally:
+            if open_agent is not None:
+                await asyncio.shield(self._write_sandbox_event(s, SandboxEnded(open_agent, None, cut)))
             await gatherer.close()
 
     async def _write(self, s: SessionNow, event: TurnEvent, gatherer: TextGatherer) -> None:
@@ -184,6 +198,7 @@ class Runner:
             return
         await gatherer.flush()
         if isinstance(event, (SandboxStarted, SandboxEnded)):
+            await self._write_sandbox_event(s, event)
             return
         if isinstance(event, TurnEnded):
             await self._note(s, event.event, event.reason, end_session=event.end_session)
@@ -194,6 +209,10 @@ class Runner:
             elif isinstance(event, ToolAnswered):
                 await store.write_answered(db, s, event)
         await self._changed(s)
+
+    async def _write_sandbox_event(self, s: SessionNow, event: SandboxStarted | SandboxEnded) -> None:
+        async with self.sessions() as db:
+            await store.write_sandbox_event(db, s, event)
 
     async def _note(self, s: SessionNow, event: str, reason: str | None = None, *, end_session: bool = False) -> None:
         async with self.sessions() as db:
