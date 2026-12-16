@@ -8,7 +8,9 @@ API and answered by the worker, which lists the secrets and runs an approved com
 neither that canary nor its profile's provider key in a prompt, a transcript or any other place; the key reaches the
 model only in the Authorization header. Model requests sent through the model relay with a relay token reach the
 provider with the provider key, and leave neither the key in an answer, a log or any other place, nor the token at the
-provider or, once refused, in the audit log. A message holding a secret-like token is refused, evidence holding the
+provider or, once refused, in the audit log. An ACP turn, whose test agent holds the session token and the relay
+token in its sandbox, leaves neither token nor the provider key in any place, and the key reaches the model only in
+the Authorization header. A message holding a secret-like token is refused, evidence holding the
 agent's secret in several forms is stored redacted, and the reply written through the session socket leaves neither
 canary in any place, the socket's messages included."""
 
@@ -28,7 +30,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from agents_helpers import ASKED, make_session, pending, profile_body, roles_of
+from acp_helpers import acp_world, make_acp_profile
+from agents_helpers import ASK, ASKED, LIST_SERVERS, make_session, pending, profile_body, roles_of
 from alerts_helpers import make_alert, make_rule
 from auth_helpers import (
     PASSWORD,
@@ -75,6 +78,7 @@ from vault_door_helpers import (
     LOGS_TOKEN,
     caller_door,
     open_column,
+    refusing_door,
     vault_app,
     vault_client,
 )
@@ -93,6 +97,7 @@ from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.core.valkey import valkey_client
 from app.decision.client import TEST_TIMEOUT_SECONDS
+from app.gateway import tokens as gateway_tokens
 from app.gateway.classifier import classify
 from app.gateway.decision import DecisionModels, LiteLlmModel
 from app.logs.sources import SOURCES, source_key
@@ -837,6 +842,38 @@ async def test_no_provider_key_leaks_through_the_model_relay(
 
     await assert_nowhere([provider_key], seen)
     await assert_nowhere([provider_key, Canary("relay-token", token.encode())], seen, [audit_events])
+
+
+async def test_no_provider_key_or_turn_token_leaks_through_an_acp_turn(
+    api, seen, worker_sessions, gateway_sessions, relay_sessions, executor_sessions, executor, fake_server
+):
+    provider_key = fresh("provider-key")
+    key = provider_key.value.decode()
+
+    async with acp_world(gateway_sessions, executor_sessions, relay_sessions, worker_sessions) as world:
+        seen.hear(world.stub)
+        await fake_server_in(fake_server, world.inventory.staging.server_group_id, "app-1")
+        profile_id = await make_acp_profile(api_base=world.stub.url, key=key)
+        session_id = await make_session(world.inventory.admin, profile_id, ASK, backend="acp")
+        world.stub.script = [LIST_SERVERS, {"text": "Done."}]
+        settings = get_settings().model_copy(update={"gateway_url": world.gateway_url, "gateway_session_key": TEST_KEY})
+
+        # The test agent in a loopback sandbox asks the stub through the relay with the relay token, and the gateway
+        # with the session token; the runner never opens the provider key (its door refuses every opening).
+        driver = world.driver()
+        runner = Runner(worker_sessions, settings, vault=refusing_door, drivers=lambda backend: driver)
+        await asyncio.wait_for(runner.run_turn(session_id), 60)
+
+    roles = await roles_of(session_id)
+    assert [role for role, _ in roles] == ["user", "assistant", "tool", "assistant"]
+    assert roles[-1][1]["text"] == "Done."
+    session_token = Canary("session-token", gateway_tokens.make(TEST_KEY, session_id).encode())
+    relay_token = Canary("relay-token", relay_tokens.make(RELAY_KEY, session_id).encode())
+
+    assert {request["authorization"] for request in world.stub.requests} == {f"Bearer {key}"}
+    assert not any(key in json.dumps(request["body"]) for request in world.stub.requests)
+    assert relay_token.value.decode() not in json.dumps(world.stub.requests)
+    await assert_nowhere([provider_key, session_token, relay_token], seen)
 
 
 @asynccontextmanager
