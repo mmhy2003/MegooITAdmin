@@ -1,5 +1,5 @@
-"""The budget of one turn: the profile's active time, its proposals and the session's tokens, plus a fixed cap on model
-calls. The time a proposal waits for a person is not active time."""
+"""The budget of one turn: the profile's active time and the session's tokens, plus a fixed cap on model calls. The
+command limit is the gateway's. The time a proposal waits for a person is not active time."""
 
 import time
 from collections.abc import Callable, Iterator
@@ -14,20 +14,17 @@ class TurnBudget:
         self,
         *,
         timeout_seconds: int | None,
-        max_commands: int | None,
         token_budget: int | None,
         tokens_used: int,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._timeout = timeout_seconds
-        self._max_commands = max_commands
         self._token_budget = token_budget
         self._tokens_used = tokens_used
         self._clock = clock
         self._started = clock()
         self._waited = 0.0
         self._model_calls = 0
-        self._proposals = 0
 
     def remaining_seconds(self) -> float | None:
         """None without a timeout; never below 0."""
@@ -53,13 +50,6 @@ class TurnBudget:
         if self._model_calls >= MODEL_CALLS_PER_TURN:
             return "model_calls"
         self._model_calls += 1
-        return None
-
-    def take_proposal(self) -> str | None:
-        """Gives "max_commands" once max_commands proposals are taken; else None, and the proposal is counted."""
-        if self._max_commands is not None and self._proposals >= self._max_commands:
-            return "max_commands"
-        self._proposals += 1
         return None
 
     def add_tokens(self, n: int) -> None:

@@ -1,5 +1,5 @@
-"""The turn budget: active time without the time a proposal waits for a person, proposals, model calls and the
-session's tokens."""
+"""The turn budget: active time without the time a proposal waits for a person, model calls and the session's tokens.
+The command limit is the gateway's."""
 
 from app.agents.limits import LIMITS, MODEL_CALLS_PER_TURN, TurnBudget
 
@@ -17,10 +17,9 @@ class FakeClock:
         self.now[0] += seconds
 
 
-def budget(clock: FakeClock, *, timeout_seconds=None, max_commands=None, token_budget=None, tokens_used=0):
+def budget(clock: FakeClock, *, timeout_seconds=None, token_budget=None, tokens_used=0):
     return TurnBudget(
         timeout_seconds=timeout_seconds,
-        max_commands=max_commands,
         token_budget=token_budget,
         tokens_used=tokens_used,
         clock=clock,
@@ -74,14 +73,8 @@ def test_the_wait_ends_even_when_the_call_raises():
     assert b.remaining_seconds() == 500
 
 
-def test_proposals_stop_at_max_commands():
-    b = budget(FakeClock(), max_commands=2)
-    assert [b.take_proposal() for _ in range(3)] == [None, None, "max_commands"]
-
-
-def test_no_max_commands_never_stops_proposals():
-    b = budget(FakeClock())
-    assert all(b.take_proposal() is None for _ in range(1_000))
+def test_the_budget_counts_no_proposals():
+    assert not hasattr(TurnBudget, "take_proposal")
 
 
 def test_model_calls_stop_past_fifty():
