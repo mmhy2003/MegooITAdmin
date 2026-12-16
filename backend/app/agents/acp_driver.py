@@ -39,6 +39,8 @@ from app.agents.driver import (
     TurnEnded,
     TurnEvent,
 )
+from app.agents.limits import TurnBudget
+from app.agents.models import PROPOSAL_TOOLS
 from app.agents.sandbox_client import SandboxRefused, open_sandbox
 from app.agents.worker import store
 from app.core.config import Settings
@@ -97,6 +99,12 @@ class AcpDriver:
         self._start_timeout = start_timeout
 
     async def run_turn(self, turn: Turn) -> AsyncIterator[TurnEvent]:
+        async with self._sessions() as db:
+            rows_in, rows_out, _ = await store.read_totals(db, turn.session_id)
+            usage = await store.read_usage(db, turn.session_id)
+        if _spent(turn, usage):
+            yield _ended(turn, "limit_reached", "token_budget", end_session=True)
+            return
         agent = turn.profile.launch_command or ""
         end = _End()
         started = False
@@ -104,7 +112,7 @@ class AcpDriver:
             async with self._sandboxes(self._settings, agent, turn.session_id) as sandbox:
                 started = True
                 yield SandboxStarted(agent)
-                async with aclosing(self._converse(turn, sandbox, end)) as events:
+                async with aclosing(self._converse(turn, sandbox, end, _Tokens(rows_in, rows_out))) as events:
                     async for event in events:
                         yield event
         except SandboxRefused as refused:
@@ -118,20 +126,25 @@ class AcpDriver:
         else:
             yield end.ended
 
-    async def _converse(self, turn: Turn, sandbox: SandboxLike, end: _End) -> AsyncIterator[TurnEvent]:
-        """The ACP session in the sandbox: its rows as they come. How it ended goes into `end`."""
+    async def _converse(self, turn: Turn, sandbox: SandboxLike, end: _End, given: _Tokens) -> AsyncIterator[TurnEvent]:
+        """The ACP session in the sandbox: its rows as they come. How it ended goes into `end`. A limit or a failure
+        ends it with the calls the agent reported no result for, as a last row of calls."""
         session_id = turn.session_id
-        async with self._sessions() as db:
-            rows_in, rows_out, _ = await store.read_totals(db, session_id)
+        profile = turn.profile
         key = self._settings.relay_session_key
         secrets = [turn.session_token, relay_tokens.make(key, session_id) if key else ""]
         assembler = Assembler(secrets)
-        given = _Tokens(rows_in, rows_out)
         watch = await Watch.start(self._sessions, session_id)
+        budget = TurnBudget(timeout_seconds=profile.timeout_seconds, token_budget=None, tokens_used=0)
+        linked: set[UUID] = set()
         updates: asyncio.Queue[Update] = asyncio.Queue()
         client = AcpClient(sandbox, updates.put_nowait)
         prompting: asyncio.Task[str] | None = None
         getter: asyncio.Future[Update] | None = None
+
+        async def refresh() -> None:
+            await watch.refresh()
+            budget.set_waiting(watch.pending)
 
         async def rows(events: list) -> AsyncIterator[TurnEvent]:
             """The events with the watch read again before the first row: tokens on agent rows, links on tool rows."""
@@ -141,18 +154,38 @@ class AcpDriver:
                     yield event
                     continue
                 if not refreshed:
-                    await watch.refresh()
+                    await refresh()
                     refreshed = True
                 if isinstance(event, AgentSaid):
                     yield given.give(event, watch.usage)
                 elif isinstance(event, ToolAnswered):
-                    linked = watch.link(event.tool, assembler.arguments(event.call_id))
-                    yield replace(event, tool_call_id=linked)
+                    row_id = watch.link(event.tool, assembler.arguments(event.call_id))
+                    if row_id is not None:
+                        linked.add(row_id)
+                    yield replace(event, tool_call_id=row_id)
+
+        def reached(*, settled: bool) -> TurnEnded | None:
+            """The first limit the watch and the clock show reached, in the order token budget, command limit,
+            timeout. The command limit waits until the agent has reported each of the turn's proposals, so the
+            gateway's refusal is in the transcript before the note, unless `settled`: the agent went quiet or ended."""
+            if _spent(turn, watch.usage):
+                return _ended(turn, "limit_reached", "token_budget", end_session=True)
+            if profile.max_commands is not None and watch.proposals > profile.max_commands:
+                proposals = [row.id for row in watch.rows if row.tool in PROPOSAL_TOOLS]
+                if settled or linked.issuperset(proposals):
+                    return _ended(turn, "limit_reached", "max_commands")
+            if budget.timed_out():
+                return _ended(turn, "limit_reached", "timeout")
+            return None
 
         try:
-            instructions = replay.instructions(turn.profile.system_instructions)
+            instructions = replay.instructions(profile.system_instructions)
             try:
-                took = await client.start(f"{self._gateway_url}/mcp", turn.session_token, instructions)
+                async with asyncio.timeout(self._start_timeout):
+                    took = await client.start(f"{self._gateway_url}/mcp", turn.session_token, instructions)
+            except TimeoutError:
+                end.ended = _ended(turn, "turn_failed", "agent_too_slow")
+                return
             except AgentFailed as failed:
                 end.ended = _ended(turn, "turn_failed", failed.reason)
                 return
@@ -163,33 +196,49 @@ class AcpDriver:
             while True:
                 if getter is None:
                     getter = asyncio.ensure_future(updates.get())
-                done, _ = await asyncio.wait(
-                    {getter, prompting}, timeout=self._watch_seconds, return_when=asyncio.FIRST_COMPLETED
-                )
+                remaining = budget.remaining_seconds()
+                wait = self._watch_seconds if remaining is None else min(self._watch_seconds, remaining)
+                done, _ = await asyncio.wait({getter, prompting}, timeout=wait, return_when=asyncio.FIRST_COMPLETED)
                 if getter in done:
                     update, getter = getter.result(), None
                     async for event in rows(assembler.feed(update)):
                         yield event
-                    continue
-                if prompting in done:
+                    limit = reached(settled=False)
+                elif prompting in done:
                     break
-                await watch.refresh()
+                else:
+                    await refresh()
+                    limit = reached(settled=True)
+                if limit is not None:
+                    async for event in rows(assembler.abandon()):
+                        yield event
+                    end.ended = limit
+                    return
             getter.cancel()
             getter = None
             while not updates.empty():
                 async for event in rows(assembler.feed(updates.get_nowait())):
                     yield event
             try:
-                stop_reason = prompting.result()
+                stop_reason, failure = prompting.result(), None
             except AgentFailed as failed:
-                end.ended = _ended(turn, "turn_failed", failed.reason)
-                return
+                stop_reason, failure = None, failed.reason
             if stop_reason == "end_turn":
                 async for event in rows(assembler.close()):
                     yield event
                 return
-            event, reason = STOPPED.get(stop_reason, ("turn_failed", "agent_protocol"))
-            end.ended = _ended(turn, event, reason)
+            await refresh()
+            limit = reached(settled=True)
+            if limit is None:
+                note, reason = (
+                    ("turn_failed", failure)
+                    if failure is not None
+                    else STOPPED.get(stop_reason, ("turn_failed", "agent_protocol"))
+                )
+                limit = _ended(turn, note, reason)
+            async for event in rows(assembler.abandon()):
+                yield event
+            end.ended = limit
         finally:
             if getter is not None:
                 getter.cancel()
@@ -198,6 +247,11 @@ class AcpDriver:
                 await asyncio.gather(prompting, return_exceptions=True)
             await client.close()
             end.exit_code = client.exit_code
+
+
+def _spent(turn: Turn, usage: tuple[int, int]) -> bool:
+    """Whether the relay's usage count has reached the profile's token budget."""
+    return turn.profile.token_budget is not None and sum(usage) >= turn.profile.token_budget
 
 
 def _ended(
