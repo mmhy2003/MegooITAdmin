@@ -114,6 +114,12 @@ async def test_updates_come_as_pieces_and_tool_reports():
     ]
 
 
+async def test_only_the_text_of_a_result_without_raw_output_is_taken():
+    agent = ScriptedAgent([("tool", "c1", "read_logs", {}), ("shown", "c1", "the log")])
+    _, updates, _ = await _run(agent)
+    assert updates == [ToolReported("c1", "read_logs", {}), ToolFinished("c1", False, "the log")]
+
+
 async def test_a_line_split_across_chunks_is_read_whole():
     agent = ScriptedAgent([("say", "a reply long enough to span many chunks")])
     stop_reason, updates, _ = await _run(agent, chunk=5)

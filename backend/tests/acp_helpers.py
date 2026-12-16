@@ -13,6 +13,7 @@ from acp.schema import (
     AgentMessageChunk,
     AllowedOutcome,
     ContentToolCallContent,
+    ImageContentBlock,
     InitializeResponse,
     McpCapabilities,
     NewSessionResponse,
@@ -118,6 +119,7 @@ PERMISSION_OPTIONS = [
 class ScriptedAgent(Agent):
     """An ACP agent that records what the client offered and, on each prompt, plays `script`: ("say", text),
     ("tool", id, name, input), ("ask", id) (a permission prompt; the outcome is recorded), ("done", id, output, failed),
+    ("shown", id, text) (a completed call with no raw output, whose content is an image, then the text),
     ("huge", n_bytes) (one message chunk that size), ("exit",) (closes its side), ("sleep", s). Then it returns
     `stop_reason`."""
 
@@ -192,6 +194,17 @@ class ScriptedAgent(Agent):
                 status="failed" if failed else "completed",
                 raw_output=output,
                 content=content,
+            )
+            await self.conn.session_update(session_id=session_id, update=update)
+        elif kind == "shown":
+            call_id, text = args
+            image = ImageContentBlock(type="image", data="iVBORw0KGgo=", mime_type="image/png")
+            content = [
+                ContentToolCallContent(type="content", content=image),
+                ContentToolCallContent(type="content", content=TextContentBlock(type="text", text=text)),
+            ]
+            update = ToolCallProgress(
+                session_update="tool_call_update", tool_call_id=call_id, status="completed", content=content
             )
             await self.conn.session_update(session_id=session_id, update=update)
         elif kind == "exit":

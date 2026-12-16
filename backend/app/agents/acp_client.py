@@ -117,8 +117,9 @@ class _Transport:
 
 
 def _text_of(content: list | None) -> str:
-    parts = [item.content.text for item in content or () if isinstance(item, ContentToolCallContent)]
-    return "\n".join(part for part in parts if isinstance(part, str))
+    """The text blocks of a tool call's content, joined; images, audio and resources are skipped."""
+    blocks = [item.content for item in content or () if isinstance(item, ContentToolCallContent)]
+    return "\n".join(block.text for block in blocks if isinstance(block, TextContentBlock))
 
 
 class _Client:
@@ -139,6 +140,8 @@ class _Client:
         return RequestPermissionResponse(outcome=DeniedOutcome(outcome="cancelled"))
 
     async def session_update(self, session_id: str, update: Any, **kwargs: Any) -> None:
+        # The SDK runs each notification in its own task. Updates reach on_update in the order they came, and all of
+        # them before prompt() returns, only because nothing here awaits: keep it so.
         if isinstance(update, AgentMessageChunk):
             if isinstance(update.content, TextContentBlock):
                 self._on_update(MessagePiece(update.content.text))
