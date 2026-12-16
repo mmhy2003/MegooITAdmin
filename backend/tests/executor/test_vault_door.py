@@ -32,6 +32,7 @@ from vault_door_helpers import (
     COLLECTOR_TOKEN,
     GATEWAY_TOKEN,
     LOGS_TOKEN,
+    RELAY_TOKEN,
     vault_app,
     vault_client,
     vault_settings,
@@ -289,6 +290,7 @@ def test_the_allow_list():
         "logs": {"ssh-key"},
         "gateway": {"model-key"},
         "agent": {"agent-key"},
+        "relay": {"agent-key"},
     }
 
 
@@ -478,6 +480,50 @@ async def test_the_agent_opens_its_profiles_key(door, vault_rows):
 )
 async def test_the_agent_is_refused_every_other_kind(door, vault_rows, clock, kind):
     await _assert_refused(door, vault_rows, clock, "agent", AGENT_TOKEN, kind)
+
+
+async def test_the_relay_opens_an_agent_key_and_its_opening_names_relay(door, vault_rows):
+    path, _, answer_field = OPENINGS["agent-key"]
+    profile_id, value = vault_rows["agent-key"]
+
+    response = await door.post(path, json=_body("agent-key", profile_id), headers=bearer(RELAY_TOKEN))
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {answer_field: value.decode()}
+    assert [tuple(row) for row in await opening_rows()] == [("agent-key", profile_id, "relay")]
+
+
+# Every route of the vault door but agent-key and health (test_audit_coverage pins them), with a body that would pass
+# its checks, and the kind the refusal names.
+_ANY_ID = str(uuid.uuid4())
+RELAY_REFUSED = [
+    ("/internal/openings/ssh-key", None, "ssh-key"),
+    ("/internal/openings/desktop-password", {"account_id": _ANY_ID}, "desktop-password"),
+    ("/internal/openings/channel-secret", {"channel_id": _ANY_ID}, "channel-secret"),
+    ("/internal/openings/email-password", None, "email-password"),
+    ("/internal/openings/recording-key", {"session_id": _ANY_ID}, "recording-key"),
+    (
+        "/internal/openings/totp-check",
+        {"user_id": _ANY_ID, "code": "123456", "pending": False, "last_step": None},
+        "totp-check",
+    ),
+    ("/internal/openings/model-key", None, "model-key"),
+    ("/internal/command-account-check", {"server_id": _ANY_ID}, "command-account-check"),
+    ("/internal/redactions", {"server_id": _ANY_ID, "texts": ["text"]}, "redaction"),
+    ("/internal/signatures/audit-export", {"manifest": base64.b64encode(b"{}").decode()}, "audit-export-signature"),
+]
+
+
+@pytest.mark.parametrize(("path", "body", "kind"), RELAY_REFUSED, ids=[kind for _, _, kind in RELAY_REFUSED])
+async def test_the_relay_may_ask_nothing_but_agent_key(door, executor, path, body, kind):
+    response = await door.post(path, json=body, headers=bearer(RELAY_TOKEN))
+
+    assert (response.status_code, response.json()) == (403, {"detail": "not_allowed"})
+    [denied] = await denied_rows()
+    assert (denied.result, denied.ip) == ("failure", "127.0.0.1")
+    assert denied.result_detail == {"caller": "relay", "kind": kind}
+    assert await opening_rows() == []
 
 
 async def _set_totp(user_id: uuid.UUID, column: str, secret: str) -> None:

@@ -1,10 +1,13 @@
-"""The vault door's tokens: one per caller, each at least 32 characters and all five different. A bad one stops the
-executor's start with a message that names the variable, never a value."""
+"""The vault door's tokens: one per caller, each at least 32 characters and all different. The relay's may be unset.
+A bad one stops the executor's start with a message that names the variable, never a value."""
 
 import pytest
+from vault_door_helpers import vault_client, vault_settings
 
 from app.core.config import Settings
-from app.executor.vault_auth import CALLERS, check_vault_tokens
+from app.executor.vault_auth import CALLERS, OPTIONAL_CALLERS, check_vault_tokens
+from app.executor.vault_door import create_vault_app
+from app.vault.crypto import generate_master_key
 
 URL = "postgresql+asyncpg://user:secret@localhost:5432/example_test"
 TOKENS = {caller: f"{caller}-" + "t" * 32 for caller in CALLERS}
@@ -47,3 +50,34 @@ def test_two_equal_tokens_stop_the_start(first, second):
         check_vault_tokens(_settings(**{first: same, second: same}))
     assert str(caught.value) == f"VAULT_TOKEN_{first.upper()} and VAULT_TOKEN_{second.upper()} must be different"
     assert same not in str(caught.value)
+
+
+@pytest.mark.parametrize("token", [None, ""])
+def test_an_unset_relay_token_passes(token):
+    assert OPTIONAL_CALLERS == ("relay",)
+    check_vault_tokens(_settings(relay=token))
+
+
+def test_a_short_relay_token_stops_the_start():
+    short = "s" * 31
+    with pytest.raises(RuntimeError) as caught:
+        check_vault_tokens(_settings(relay=short))
+    assert str(caught.value) == "VAULT_TOKEN_RELAY must be at least 32 characters, or unset"
+    assert short not in str(caught.value)
+
+
+@pytest.mark.parametrize("caller", CALLERS)
+def test_a_relay_token_equal_to_another_callers_stops_the_start(caller):
+    with pytest.raises(RuntimeError) as caught:
+        check_vault_tokens(_settings(relay=TOKENS[caller]))
+    assert str(caught.value) == f"VAULT_TOKEN_{caller.upper()} and VAULT_TOKEN_RELAY must be different"
+    assert TOKENS[caller] not in str(caught.value)
+
+
+async def test_bearer_none_is_refused_when_the_relay_token_is_unset(executor_sessions):
+    settings = vault_settings().model_copy(update={"vault_token_relay": None})
+    app = create_vault_app(settings, sessions=executor_sessions, private_half=generate_master_key())
+    async with vault_client(app, "None") as client:
+        response = await client.post("/internal/openings/ssh-key")
+
+    assert (response.status_code, response.json()) == (401, {"detail": "invalid_token"})

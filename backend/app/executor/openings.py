@@ -43,6 +43,7 @@ ALLOWED: dict[str, frozenset[str]] = {
     "logs": frozenset({"ssh-key"}),
     "gateway": frozenset({"model-key"}),
     "agent": frozenset({"agent-key"}),
+    "relay": frozenset({"agent-key"}),
 }
 # Where each kind's blob is kept, besides the single rows of the SSH key, the email password and the model key. Each
 # is read with select(Model.id, column) only: the executor's role has column grants.
