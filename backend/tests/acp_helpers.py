@@ -1,11 +1,17 @@
 """Shared helpers of the ACP tests: a sandbox that runs an ACP agent in-process over a loopback socket, the callables
-that stand for open_sandbox() with it (or refuse), and a scripted agent that records what the client offered it and
-plays a list of actions on each prompt."""
+that stand for open_sandbox() with it (or refuse), a scripted agent that records what the client offered it and
+plays a list of actions on each prompt, and an ACP world: the model stub, the gateway with the executor and the relay,
+with the test agent of tools/sandbox/test-agent in each sandbox and ACP profiles and turns to drive."""
 
 import asyncio
-from collections.abc import AsyncIterator, Callable
+import functools
+import importlib.util
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
 from acp import PROTOCOL_VERSION, Agent, run_agent
 from acp.schema import (
@@ -27,7 +33,23 @@ from acp.schema import (
     ToolCallUpdate,
 )
 
+from conftest import owner_session
+from gateway_helpers import TEST_KEY, gateway_with_executor, make_inventory, mcp_client, running
+from model_stub import ModelStub
+from relay_helpers import KEY, relay_app
+from sqlalchemy import func
+
+from app.agents.acp_driver import AcpDriver
+from app.agents.driver import Turn
+from app.agents.models import AgentProfile
 from app.agents.sandbox_client import Exited, Frame, SandboxRefused, Stdout
+from app.agents.worker import store
+from app.core.config import get_settings
+from app.gateway import tokens as gateway_tokens
+from app.relay import tokens as relay_tokens
+from app.vault.sealing import seal_value
+
+TEST_AGENT = Path(__file__).resolve().parents[2] / "tools/sandbox/test-agent"
 
 
 class LoopbackSandbox:
@@ -120,7 +142,8 @@ class ScriptedAgent(Agent):
     """An ACP agent that records what the client offered and, on each prompt, plays `script`: ("say", text),
     ("tool", id, name, input), ("ask", id) (a permission prompt; the outcome is recorded), ("done", id, output, failed),
     ("shown", id, text) (a completed call with no raw output, whose content is an image, then the text),
-    ("huge", n_bytes) (one message chunk that size), ("exit",) (closes its side), ("sleep", s). Then it returns
+    ("huge", n_bytes) (one message chunk that size), ("exit",) (closes its side), ("sleep", s), ("gateway", tool,
+    arguments) (calls the tool itself on the MCP server it was given, with its token). Then it returns
     `stop_reason`."""
 
     def __init__(
@@ -212,8 +235,111 @@ class ScriptedAgent(Agent):
             await asyncio.Event().wait()  # the client sees the end, never an answer
         elif kind == "sleep":
             await asyncio.sleep(args[0])
+        elif kind == "gateway":
+            [server] = self.mcp_servers
+            token = next(h.value for h in server.headers if h.name == "Authorization").removeprefix("Bearer ")
+            async with mcp_client(server.url.removesuffix("/mcp"), token) as gateway:
+                await gateway.call_tool(args[0], args[1])
 
     async def _say(self, session_id: str, text: str) -> None:
         content = TextContentBlock(type="text", text=text)
         chunk = AgentMessageChunk(session_update="agent_message_chunk", content=content)
         await self.conn.session_update(session_id=session_id, update=chunk)
+
+
+@functools.cache
+def load_test_agent() -> Any:
+    """The test agent's agent.py, loaded as a module."""
+    spec = importlib.util.spec_from_file_location("test_agent_image", TEST_AGENT / "agent.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def make_acp_profile(
+    *,
+    api_base: str,
+    key: str = "sk-provider",
+    agent: str = "test",
+    system_instructions: str | None = None,
+    timeout_seconds: int | None = 600,
+    max_commands: int | None = 20,
+    token_budget: int | None = 2_000_000,
+) -> UUID:
+    """Inserts an ACP profile of `agent` as the owner and returns its ID. `key` is sealed with the purpose agent-key,
+    bound to the profile, so the relay opens it."""
+    profile_id = uuid4()
+    async with owner_session() as session:
+        session.add(
+            AgentProfile(
+                id=profile_id,
+                name="test agent",
+                backend="acp",
+                model=None,
+                launch_command=agent,
+                api_base=api_base,
+                api_key=await seal_value(session, "agent-key", profile_id, key.encode()),
+                key_changed_at=func.now(),
+                system_instructions=system_instructions,
+                timeout_seconds=timeout_seconds,
+                max_commands=max_commands,
+                token_budget=token_budget,
+            )
+        )
+        await session.commit()
+    return profile_id
+
+
+async def acp_turn(session_id: UUID, profile_id: UUID, transcript: Sequence[tuple[int, str, Any]]) -> Turn:
+    """The turn of the agent session on the profile as the worker reads it, with the session's token signed with the
+    gateway tests' key. An ACP turn gets no provider key."""
+    async with owner_session() as session:
+        profile = await store.read_profile(session, profile_id)
+    return Turn(
+        session_id=session_id,
+        profile=profile,
+        provider_key=None,
+        transcript=tuple(transcript),
+        gateway_url="http://unused",
+        session_token=gateway_tokens.make(TEST_KEY, session_id),
+        tokens_used=0,
+        model_timeout=30,
+    )
+
+
+@dataclass
+class AcpWorld:
+    stub: ModelStub
+    inventory: Any
+    gateway_url: str
+    relay_url: str
+    worker_sessions: Any
+
+    def test_agents(self) -> sandboxes:
+        """open_sandbox() with the test agent inside, asking the stub through the relay with the session's token."""
+        agent = load_test_agent().TestAgent
+        return sandboxes(lambda session_id: agent(self.relay_url, relay_tokens.make(KEY, session_id)))
+
+    def driver(self, **kw: Any) -> AcpDriver:
+        """The ACP driver with the relay tests' key, the test agent in each sandbox (unless `sandboxes` replaces it),
+        the gateway at its local address and a watch every 0.2 s; `kw` replaces its arguments."""
+        settings = get_settings().model_copy(update={"relay_session_key": KEY})
+        options: dict[str, Any] = {
+            "sandboxes": self.test_agents(),
+            "gateway_url": self.gateway_url,
+            "watch_seconds": 0.2,
+        }
+        options.update(kw)
+        return AcpDriver(settings, self.worker_sessions, **options)
+
+
+@asynccontextmanager
+async def acp_world(gateway_sessions, executor_sessions, relay_sessions, worker_sessions) -> AsyncIterator[AcpWorld]:
+    """The model stub, a small inventory, the gateway with the executor and the relay, served together."""
+    inventory = await make_inventory()
+    async with (
+        ModelStub() as stub,
+        gateway_with_executor(gateway_sessions, executor_sessions) as gateway_url,
+        running(relay_app(relay_sessions, executor_sessions)) as relay_url,
+    ):
+        yield AcpWorld(stub, inventory, gateway_url, relay_url, worker_sessions)

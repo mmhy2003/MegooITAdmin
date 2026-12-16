@@ -122,4 +122,8 @@ def driver_for(
         from app.agents.litellm_driver import LiteLlmDriver
 
         return LiteLlmDriver()
+    if backend == "acp":
+        from app.agents.acp_driver import AcpDriver
+
+        return AcpDriver(settings, sessions)
     return None

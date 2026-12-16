@@ -30,8 +30,14 @@ def test_litellm_has_a_driver():
     assert callable(driver.run_turn)
 
 
-def test_acp_has_none_yet():
-    assert driver_for("acp", Settings(), None) is None
+def test_acp_has_a_driver():
+    from app.agents.acp_driver import AcpDriver
+
+    assert isinstance(driver_for("acp", Settings(), None), AcpDriver)
+
+
+def test_an_unknown_backend_has_none():
+    assert driver_for("other", Settings(), None) is None
 
 
 def test_the_interface_does_not_load_litellm_or_acp():
