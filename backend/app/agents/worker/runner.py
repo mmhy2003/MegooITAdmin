@@ -17,6 +17,8 @@ from app.agents.driver import (
     AgentSaid,
     AgentWriting,
     ProfileNow,
+    SandboxEnded,
+    SandboxStarted,
     ToolAnswered,
     Turn,
     TurnEnded,
@@ -45,13 +47,13 @@ class Runner:
         settings: Settings,
         *,
         vault: Callable[[], VaultDoor] = door,
-        drivers: Callable[[str], AgentDriver | None] = driver_for,
+        drivers: Callable[[str], AgentDriver | None] | None = None,
         live: Live | None = None,
     ) -> None:
         self.sessions = sessions
         self.settings = settings
         self._vault = vault
-        self._drivers = drivers
+        self._drivers = drivers or (lambda backend: driver_for(backend, settings, sessions))
         self._live = live
         self._slots = asyncio.Semaphore(settings.agent_max_turns)
         self._stopped: set[UUID] = set()
@@ -181,6 +183,8 @@ class Runner:
             await gatherer.add(event.text)
             return
         await gatherer.flush()
+        if isinstance(event, (SandboxStarted, SandboxEnded)):
+            return
         if isinstance(event, TurnEnded):
             await self._note(s, event.event, event.reason, end_session=event.end_session)
             return
