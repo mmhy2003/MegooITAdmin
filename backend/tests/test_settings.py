@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.approvals.sweeper import ApprovalSweeper
-from app.core.config import Settings
+from app.core.config import LauncherSettings, Settings, get_launcher_settings
 from app.main import create_app
 from app.ssh.client import MAX_STDIN_TIMEOUT
 
@@ -229,6 +229,106 @@ def test_the_gateway_port_must_be_a_port(monkeypatch):
     monkeypatch.setenv("GATEWAY_PORT", "0")
     with pytest.raises(ValidationError):
         Settings(database_url=URL)
+
+
+RELAY_SETTINGS = (
+    "RELAY_SESSION_KEY",
+    "RELAY_PORT",
+    "RELAY_MAX_BODY_MB",
+    "RELAY_UPSTREAM_TIMEOUT_SECONDS",
+    "DATABASE_RELAY_URL",
+    "VAULT_TOKEN_RELAY",
+    "LAUNCHER_URL",
+    "LAUNCHER_TOKEN",
+)
+
+
+def test_the_relay_settings_have_their_defaults(monkeypatch):
+    for name in RELAY_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(database_url=URL)
+    assert (settings.relay_session_key, settings.relay_port, settings.relay_max_body_mb) == (None, 8400, 32)
+    assert settings.relay_upstream_timeout_seconds == 600
+    assert (settings.database_relay_url, settings.vault_token_relay) == (None, None)
+    assert (settings.launcher_url, settings.launcher_token) == (None, None)
+    assert settings.relay_max_body_bytes() == 32 * 1024 * 1024
+
+
+def test_the_relay_port_must_be_a_port(monkeypatch):
+    monkeypatch.setenv("RELAY_PORT", "0")
+    with pytest.raises(ValidationError):
+        Settings(database_url=URL)
+
+
+def test_the_relay_and_launcher_secrets_are_never_in_a_repr(monkeypatch):
+    names = ("RELAY_SESSION_KEY", "VAULT_TOKEN_RELAY", "LAUNCHER_TOKEN")
+    secrets = {name: f"{name.lower()}-{'s' * 32}" for name in names}
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    settings = Settings(database_url=URL)
+    launcher = LauncherSettings()
+    assert settings.relay_session_key == secrets["RELAY_SESSION_KEY"]
+    assert launcher.launcher_token == secrets["LAUNCHER_TOKEN"]
+    for value in secrets.values():
+        assert value not in repr(settings)
+        assert value not in repr(launcher)
+
+
+LAUNCHER_SETTINGS = (
+    "LAUNCHER_TOKEN",
+    "LAUNCHER_PORT",
+    "LAUNCHER_NETWORK",
+    "LAUNCHER_DOCKER_URL",
+    "LAUNCHER_IMAGE_PREFIX",
+    "LAUNCHER_IMAGE_TAG",
+    "LAUNCHER_MEMORY_MB",
+    "LAUNCHER_CPUS",
+    "LAUNCHER_PIDS",
+    "LAUNCHER_WORKSPACE_MB",
+    "LAUNCHER_MAX_SANDBOXES",
+    "LAUNCHER_PROBE_AGENT",
+)
+
+
+def test_the_launcher_settings_have_their_defaults(monkeypatch):
+    # The launcher has no database: its settings never need DATABASE_URL.
+    for name in ("DATABASE_URL", *LAUNCHER_SETTINGS):
+        monkeypatch.delenv(name, raising=False)
+    settings = LauncherSettings()
+    assert (settings.launcher_token, settings.launcher_port, settings.launcher_network) == (None, 8300, "sandbox")
+    assert settings.launcher_docker_url == "unix:///var/run/docker.sock"
+    assert (settings.launcher_image_prefix, settings.launcher_image_tag) == ("ghcr.io/mmhy2003/", "latest")
+    assert (settings.launcher_memory_mb, settings.launcher_cpus, settings.launcher_pids) == (1024, 1.0, 256)
+    assert (settings.launcher_workspace_mb, settings.launcher_max_sandboxes) == (256, 8)
+    assert settings.launcher_probe_agent is False
+    assert get_launcher_settings.__wrapped__().launcher_port == 8300
+
+
+@pytest.mark.parametrize("prefix", ["ghcr.io/x", "a b/", "../"])
+def test_a_launcher_image_prefix_must_be_empty_or_end_with_a_slash(monkeypatch, prefix):
+    monkeypatch.setenv("LAUNCHER_IMAGE_PREFIX", prefix)
+    with pytest.raises(ValidationError, match="LAUNCHER_IMAGE_PREFIX"):
+        LauncherSettings()
+
+
+@pytest.mark.parametrize("prefix", ["", "ghcr.io/mmhy2003/"])
+def test_a_launcher_image_prefix_may_be_empty_or_a_registry_path(monkeypatch, prefix):
+    monkeypatch.setenv("LAUNCHER_IMAGE_PREFIX", prefix)
+    assert LauncherSettings().launcher_image_prefix == prefix
+
+
+@pytest.mark.parametrize("tag", ["", "a:b", "-x", "x" * 129])
+def test_a_launcher_image_tag_must_be_a_docker_tag(monkeypatch, tag):
+    monkeypatch.setenv("LAUNCHER_IMAGE_TAG", tag)
+    with pytest.raises(ValidationError, match="LAUNCHER_IMAGE_TAG"):
+        LauncherSettings()
+
+
+@pytest.mark.parametrize("name", ["LAUNCHER_MAX_SANDBOXES", "LAUNCHER_CPUS"])
+def test_the_launcher_limits_must_be_positive(monkeypatch, name):
+    monkeypatch.setenv(name, "0")
+    with pytest.raises(ValidationError):
+        LauncherSettings()
 
 
 @pytest.mark.parametrize("name", EXECUTOR_LIMITS)

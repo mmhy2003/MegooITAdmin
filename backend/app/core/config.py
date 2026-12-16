@@ -73,6 +73,21 @@ class Settings(BaseSettings):
     database_gateway_url: str | None = None
     # The worker's role's URL, for the entrypoint's password step only (DATABASE_AGENT_URL). The API never gets it.
     database_agent_url: str | None = None
+    # The worker. Where the launcher answers on its network: unset keeps sandboxes off.
+    launcher_url: str | None = None
+    # The worker. Its token for the launcher.
+    launcher_token: str | None = Field(default=None, repr=False)
+    # The worker and the relay. The key that signs relay tokens (app/relay/tokens.py checks its length at their start).
+    relay_session_key: str | None = Field(default=None, repr=False)
+    # The relay: its port on the sandbox network, the largest request body it takes, in MiB, and how long it waits
+    # for a provider's answer.
+    relay_port: int = Field(default=8400, ge=1, le=65535)
+    relay_max_body_mb: int = Field(default=32, ge=1, le=1024)
+    relay_upstream_timeout_seconds: int = Field(default=600, ge=1, le=3600)
+    # The relay role's URL, for the entrypoint's password step only (DATABASE_RELAY_URL). The API never gets it.
+    database_relay_url: str | None = None
+    # The executor only. The vault door's token for the relay; optional, so a stack without sandboxes needs none.
+    vault_token_relay: str | None = Field(default=None, repr=False)
     # Touched by the collector after each read of servers; its healthcheck reads its age.
     collector_heartbeat_file: str = "/tmp/megooitadmin-collector.heartbeat"
     # Touched by the logs worker's hub every second; its healthcheck reads its age.
@@ -147,6 +162,9 @@ class Settings(BaseSettings):
     def audit_export_max_bytes(self) -> int:
         return self.audit_export_max_mb * 1024 * 1024
 
+    def relay_max_body_bytes(self) -> int:
+        return self.relay_max_body_mb * 1024 * 1024
+
     def executor_max_output_bytes(self) -> int:
         return self.executor_max_output_kb * 1024
 
@@ -161,3 +179,49 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+class LauncherSettings(BaseSettings):
+    """The launcher's settings only: it has no database, no vault token and no Valkey."""
+
+    model_config = SettingsConfigDict(env_file=None, extra="ignore")
+
+    # The launcher. The token the worker must send it.
+    launcher_token: str | None = Field(default=None, repr=False)
+    # The launcher's port.
+    launcher_port: int = Field(default=8300, ge=1, le=65535)
+    # The Compose name of the sandboxes' network.
+    launcher_network: str = "sandbox"
+    # Where the Docker socket is; the launcher is the only service that mounts it.
+    launcher_docker_url: str = "unix:///var/run/docker.sock"
+    # The agent images are <prefix><name>:<tag>. The prefix is empty or ends with "/"; the tag is a Docker tag.
+    launcher_image_prefix: str = "ghcr.io/mmhy2003/"
+    launcher_image_tag: str = "latest"
+    # Each sandbox's limits: memory in MiB, CPUs, processes and its working directory's size in MiB.
+    launcher_memory_mb: int = Field(default=1024, ge=64)
+    launcher_cpus: float = Field(default=1.0, gt=0, le=64)
+    launcher_pids: int = Field(default=256, ge=16)
+    launcher_workspace_mb: int = Field(default=256, ge=1)
+    # The most sandboxes that run at once.
+    launcher_max_sandboxes: int = Field(default=8, ge=1, le=256)
+    # Puts the probe agent on the agent list. On in the checks only.
+    launcher_probe_agent: bool = False
+
+    @field_validator("launcher_image_prefix")
+    @classmethod
+    def _image_prefix(cls, value: str) -> str:
+        if value and (not value.endswith("/") or ".." in value or re.search(r"\s", value)):
+            raise ValueError('LAUNCHER_IMAGE_PREFIX must be empty or end with "/", without spaces or ".."')
+        return value
+
+    @field_validator("launcher_image_tag")
+    @classmethod
+    def _image_tag(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", value):
+            raise ValueError("LAUNCHER_IMAGE_TAG must be a Docker tag: letters, digits, _, . and -, at most 128")
+        return value
+
+
+@lru_cache
+def get_launcher_settings() -> LauncherSettings:
+    return LauncherSettings()
