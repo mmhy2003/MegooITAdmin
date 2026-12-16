@@ -6,10 +6,10 @@ away once it started no longer stops it. The tool call's end and its event are o
 that records a proposal with approvals, and after the one that ends it, the approvals inbox is told to look.
 
 A plan names servers of one group and ordered steps, each with its class. The secrets every step names must be usable
-on every server; an agent session has at most MAX_PENDING proposals waiting. A step is covered by a live allowlist
-entry only when it is a command the rules alone class as a server read, without a secret and without a known secret
-path: the database's rule admits it, and no approval is asked. dispatch.py stays the only writer of tool_calls: this
-module writes through its helpers."""
+on every server; an agent session has at most MAX_PENDING proposals waiting, and at most its profile's max_commands
+proposals since the person's last message. A step is covered by a live allowlist entry only when it is a command the
+rules alone class as a server read, without a secret and without a known secret path: the database's rule admits it,
+and no approval is asked. dispatch.py stays the only writer of tool_calls: this module writes through its helpers."""
 
 import asyncio
 import dataclasses
@@ -23,7 +23,7 @@ from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.agents.models import ToolCall
+from app.agents.models import PROPOSAL_TOOLS, AgentMessage, AgentProfile, ToolCall
 from app.approvals import inbox_live
 from app.approvals.models import AllowlistEntry, Approval
 from app.audit import Result, RiskClass, Source
@@ -40,6 +40,7 @@ from app.vault.usable import usable_secrets
 
 MAX_PENDING = 5
 TOO_MANY_PROPOSALS = "too_many_proposals"
+MAX_COMMANDS = "max_commands"
 SECRET_PATH = "secret_path"
 FORBIDDEN = "forbidden"
 CALLER_GONE = "caller_gone"
@@ -114,7 +115,7 @@ def _secret_names(plan: Plan) -> list[str]:
 
 async def check(db: AsyncSession, identity: Identity, plan: Plan) -> None:
     """Blocked when a named secret may not be used on a server; ToolRefused when the agent session has MAX_PENDING
-    proposals waiting already."""
+    proposals waiting already, or its profile's max_commands proposals since the person's last message."""
     names = _secret_names(plan)
     refusal = await check_secrets(db, names, [server.id for server in plan.servers])
     if refusal is not None:
@@ -127,6 +128,31 @@ async def check(db: AsyncSession, identity: Identity, plan: Plan) -> None:
     )
     if pending >= MAX_PENDING:
         raise ToolRefused(TOO_MANY_PROPOSALS)
+    if await _commands_used_up(db, identity):
+        raise ToolRefused(MAX_COMMANDS)
+
+
+async def _commands_used_up(db: AsyncSession, identity: Identity) -> bool:
+    """Whether the session has made its profile's max_commands proposals since the person's last message, whatever
+    their state. No profile, or no limit, is no limit."""
+    if identity.profile_id is None:
+        return False
+    limit = await db.scalar(select(AgentProfile.max_commands).where(AgentProfile.id == identity.profile_id))
+    if limit is None:
+        return False
+    since = await db.scalar(
+        select(func.max(AgentMessage.created_at)).where(
+            AgentMessage.session_id == identity.session_id, AgentMessage.role == "user"
+        )
+    )
+    query = (
+        select(func.count())
+        .select_from(ToolCall)
+        .where(ToolCall.session_id == identity.session_id, ToolCall.tool.in_(PROPOSAL_TOOLS))
+    )
+    if since is not None:
+        query = query.where(ToolCall.created_at >= since)
+    return await db.scalar(query) >= limit
 
 
 async def _to_blame(db: AsyncSession, server_id: UUID, names: Sequence[str]) -> str | None:
