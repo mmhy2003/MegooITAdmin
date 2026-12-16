@@ -10,13 +10,15 @@ from pathlib import Path
 import pytest
 
 MAKEFILE = Path(__file__).resolve().parents[2] / "Makefile"
-UP = "up -d --wait --wait-timeout 300"
+UP = "up -d --wait --wait-timeout 300 --remove-orphans"
 UP_BUILD = "up -d --build --wait --wait-timeout 300"
 TARGETS = ["up", "upgrade", "down", "logs", "migrate", "shell-backend", "migration", "test", "test-security", "release-check", "setup-code", "reset-mfa", "reset-password", "ssh-public-key", "ssh-commands-key", "fake-server-swap"]
 STACK_FILES = (
     "-f docker-compose.yml -f docker-compose.build.yml -f tools/fake-server/docker-compose.stack.yml"
-    " -f tools/fake-desktop/docker-compose.stack.yml"
+    " -f tools/fake-desktop/docker-compose.stack.yml -f docker-compose.sandboxes.yml"
+    " -f tools/sandbox/docker-compose.stack.yml"
 )
+SANDBOX_FILES = "-f docker-compose.yml -f docker-compose.sandboxes.yml"
 
 
 @pytest.fixture
@@ -169,6 +171,42 @@ def test_fake_server_swap_without_a_stack_runs_nothing(workdir):
     assert result.returncode != 0
     assert "needs STACK=dev or STACK=e2e" in result.stderr
     assert not (bin_dir / "ran").exists()
+
+
+@pytest.mark.parametrize(
+    "env", [None, "POSTGRES_PASSWORD=abc\n", "#SANDBOXES=on\n", "SANDBOXES=off\n", "SANDBOXES=onn\n"]
+)
+def test_without_sandboxes_on_the_real_instance_runs_only_docker_compose_yml(workdir, env):
+    if env is not None:
+        (workdir / ".env").write_text(env)
+    lines = make(workdir, "-n", "up").stdout.splitlines()
+    assert f"docker compose {UP}" in lines
+    assert "docker compose up -d --wait --wait-timeout 300 --remove-orphans" in lines
+    assert "docker-compose.sandboxes.yml" not in "\n".join(lines)
+    upgrade = make(workdir, "-n", "upgrade").stdout.splitlines()
+    assert "docker compose pull" in upgrade
+    assert f"docker compose {UP}" in upgrade
+    assert make(workdir, "-n", "down").stdout.splitlines() == ["docker compose down"]
+
+
+def test_sandboxes_on_adds_the_sandboxes_file_to_the_real_instance(workdir):
+    (workdir / ".env").write_text("POSTGRES_PASSWORD=abc\nSANDBOXES=on\nLAUNCHER_TOKEN=def\n")
+    compose = f"docker compose {SANDBOX_FILES}"
+    up = make(workdir, "-n", "up")
+    assert up.returncode == 0, up.stderr
+    assert f"{compose} {UP}" in up.stdout.splitlines()
+    upgrade = make(workdir, "-n", "upgrade").stdout.splitlines()
+    assert f"{compose} pull" in upgrade
+    assert f"{compose} {UP}" in upgrade
+    assert make(workdir, "-n", "down").stdout.splitlines() == [f"{compose} down"]
+    assert make(workdir, "-n", "logs").stdout.splitlines() == [f"{compose} logs -f"]
+
+
+def test_sandboxes_on_in_env_does_not_change_a_stack(workdir):
+    (workdir / ".env").write_text("SANDBOXES=on\n")
+    result = make(workdir, "-n", "down", "STACK=dev")
+    compose = f"docker compose -p megooitadmin-dev --env-file tools/stacks/dev.env {STACK_FILES}"
+    assert result.stdout.splitlines() == [f"{compose} down"]
 
 
 def test_down_keeps_the_database_volume(workdir):

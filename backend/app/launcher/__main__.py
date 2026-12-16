@@ -23,7 +23,9 @@ from app.launcher.startup import prepare
 logger = logging.getLogger("app.launcher")
 
 
-async def _run(settings: LauncherSettings, runtime: DockerRuntime) -> None:
+async def _run(settings: LauncherSettings) -> None:
+    # Made inside the loop: aiodocker's client opens an aiohttp connector, which needs a running one.
+    runtime = DockerRuntime(settings.launcher_docker_url)
     project: str | None = None
     try:
         project, network = await prepare(settings, runtime)
@@ -55,7 +57,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     try:
         settings = get_launcher_settings()
-        asyncio.run(_run(settings, DockerRuntime(settings.launcher_docker_url)))
+        asyncio.run(_run(settings))
     except (RuntimeError, OSError) as error:  # OSError: the door's alias does not resolve
         print(error, file=sys.stderr)
         sys.exit(1)

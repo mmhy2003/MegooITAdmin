@@ -173,8 +173,8 @@ FRONTEND_IMAGE = "megooitadmin-frontend:${MEGOO_SERVICES_PROJECT}"
 FRONTEND_URL = "http://localhost:${WEB_PORT}"
 
 [services.stack]
-description = "The whole Compose stack built from this checkout (docker-compose.build.yml, with guacd), the fake sshd server and the fake desktop (RDP, VNC), for pytest -m stack"
-compose = ["docker-compose.yml", "docker-compose.build.yml", "tools/fake-server/docker-compose.stack.yml", "tools/fake-desktop/docker-compose.stack.yml"]
+description = "The whole Compose stack built from this checkout, with guacd, the fake server, the fake desktop and the sandboxes (launcher, model relay, probe agent; Docker Engine 28+), for pytest -m stack"
+compose = ["docker-compose.yml", "docker-compose.build.yml", "tools/fake-server/docker-compose.stack.yml", "tools/fake-desktop/docker-compose.stack.yml", "docker-compose.sandboxes.yml", "tools/sandbox/docker-compose.stack.yml"]
 ports = ["STACK_PORT"]
 
 [services.stack.env]
@@ -193,6 +193,10 @@ VAULT_TOKEN_LOGS = "stack-vault-logs-token-not-a-secret"
 VAULT_TOKEN_GATEWAY = "stack-vault-gateway-token-not-a-secret"
 POSTGRES_AGENT_PASSWORD = "megooitadminagent"
 VAULT_TOKEN_AGENT = "stack-vault-agent-token-not-a-secret"
+POSTGRES_RELAY_PASSWORD = "megooitadminrelay"
+VAULT_TOKEN_RELAY = "stack-vault-relay-token-not-a-secret"
+RELAY_SESSION_KEY = "stack-relay-session-key-not-a-secret-01"
+LAUNCHER_TOKEN = "stack-launcher-token-not-a-secret-0001"
 STACK_URL = "http://localhost:${STACK_PORT}"
 # The sink of the staged disk-fill check takes webhooks over http.
 WEBHOOK_ALLOW_HTTP = "true"

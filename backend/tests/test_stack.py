@@ -32,6 +32,10 @@ ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = ROOT / "docker-compose.yml"
 BUILD_FILE = ROOT / "docker-compose.build.yml"
 FAKE_SERVER_FILE = ROOT / "tools" / "fake-server" / "docker-compose.stack.yml"
+# SANDBOXES=on adds the launcher, the model relay and their networks; the stack set always runs them.
+SANDBOXES_FILE = ROOT / "docker-compose.sandboxes.yml"
+SANDBOX_STACK_FILE = ROOT / "tools" / "sandbox" / "docker-compose.stack.yml"
+DOCKER_SOCKET = "/var/run/docker.sock"
 CADDYFILE = ROOT / "caddy" / "Caddyfile"
 GHCR = "ghcr.io/mmhy2003/megooitadmin-"
 RUN = "megoocolab-runner services run stack -- uv run pytest -m stack"
@@ -51,6 +55,16 @@ NETWORKS = {
     "db": {"core", "exec"},
     "valkey": {"core"},
     "guacd": {"desktop", "desktop_egress"},
+}
+SANDBOXED_NETWORKS = {
+    **NETWORKS,
+    # The worker also reaches the launcher's door on launch.
+    "agent": NETWORKS["agent"] | {"launch"},
+    # The launcher's door listens on launch only; it starts sandboxes through the Docker socket.
+    "launcher": {"launch"},
+    # The relay answers sandboxes on sandbox, reads sessions on core, opens keys on vault and reaches the models on
+    # relay_egress.
+    "relay": {"sandbox", "core", "vault", "relay_egress"},
 }
 
 
@@ -86,6 +100,43 @@ def _declared() -> dict:
     result = _compose("config", "--no-interpolate", "--no-normalize", "--format", "json")
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
+
+
+def _sandboxed_config(*args: str) -> dict:
+    project = _env("MEGOO_SERVICES_PROJECT")
+    files = ["-f", str(COMPOSE_FILE), "-f", str(BUILD_FILE), "-f", str(SANDBOXES_FILE)]
+    result = subprocess.run(
+        ["docker", "compose", "-p", project, *files, "config", *args, "--format", "json"],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@cache
+def _sandboxed_model() -> dict:
+    # An install with SANDBOXES=on. _model() and _declared() stay the view of an install without it.
+    return _sandboxed_config()
+
+
+@cache
+def _sandboxed_declared() -> dict:
+    return _sandboxed_config("--no-interpolate", "--no-normalize")
+
+
+def _running(service: str) -> dict:
+    # A service only the sandboxes files declare, found by its Compose labels.
+    project = _env("MEGOO_SERVICES_PROJECT")
+    listed = subprocess.run(
+        ["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={project}",
+         "--filter", f"label=com.docker.compose.service={service}"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert listed.returncode == 0, listed.stderr
+    [container] = listed.stdout.split()
+    inspected = subprocess.run(["docker", "inspect", container], capture_output=True, text=True, timeout=30)
+    assert inspected.returncode == 0, inspected.stderr
+    return json.loads(inspected.stdout)[0]
 
 
 def _get(path: str, headers: dict[str, str] | None = None) -> httpx.Response:
@@ -204,6 +255,84 @@ def test_the_model_egress_network_holds_exactly_the_gateway_and_the_agent_worker
     services = _model()["services"]
     holders = {name for name, service in services.items() if "model_egress" in service["networks"]}
     assert holders == {"gateway", "agent"}
+
+
+def test_with_sandboxes_each_service_is_only_on_its_own_networks():
+    services = _sandboxed_model()["services"]
+    assert set(services) == set(SANDBOXED_NETWORKS)
+    for name, networks in SANDBOXED_NETWORKS.items():
+        assert set(services[name]["networks"]) == networks, name
+
+
+def test_with_sandboxes_launch_is_internal_and_sandbox_is_isolated():
+    networks = _sandboxed_declared()["networks"]
+    assert networks["launch"].get("internal") is True
+    assert networks["sandbox"].get("internal") is True
+    # No address on the Docker host: a sandbox reaches none of the host's services (Docker Engine 28 or newer).
+    assert networks["sandbox"]["driver_opts"] == {"com.docker.network.bridge.gateway_mode_ipv4": "isolated"}
+    assert not networks["relay_egress"].get("internal")
+
+
+def test_with_sandboxes_only_the_launcher_mounts_the_docker_socket():
+    services = _sandboxed_model()["services"]
+    launcher = services["launcher"]
+    assert launcher["volumes"] == [
+        {"type": "bind", "source": DOCKER_SOCKET, "target": DOCKER_SOCKET, "bind": {"create_host_path": False}}
+    ]
+    mounting = {
+        name for name, service in services.items()
+        if any(DOCKER_SOCKET in (v.get("source", ""), v.get("target", "")) for v in service.get("volumes", []))
+    }
+    assert mounting == {"launcher"}
+    assert launcher["user"] == "0:0"
+    assert launcher["cap_drop"] == ["ALL"]
+    assert launcher["read_only"] is True
+    assert launcher["security_opt"] == ["no-new-privileges:true"]
+    forbidden = {"DATABASE_URL", "GATEWAY_SESSION_KEY", "RELAY_SESSION_KEY", "VALKEY_URL"}
+    held = {name for name in launcher.get("environment") or {} if name in forbidden or name.startswith("VAULT_")}
+    assert held == set()
+
+
+def test_with_sandboxes_the_vault_network_holds_the_executor_and_its_six_callers():
+    services = _sandboxed_model()["services"]
+    assert {name for name, service in services.items() if "vault" in service["networks"]} == {
+        "backend", "collector", "logs", "gateway", "agent", "relay", "executor"
+    }
+
+
+def test_with_sandboxes_launch_holds_the_worker_and_the_launcher_and_relay_egress_only_the_relay():
+    services = _sandboxed_model()["services"]
+    assert {name for name, service in services.items() if "launch" in service["networks"]} == {"agent", "launcher"}
+    assert {name for name, service in services.items() if "relay_egress" in service["networks"]} == {"relay"}
+
+
+def test_without_the_sandboxes_file_the_stack_is_todays():
+    services = _model()["services"]
+    assert len(services) == 11
+    assert set(services) == set(NETWORKS)
+    assert not any(
+        DOCKER_SOCKET in (v.get("source", ""), v.get("target", ""))
+        for service in services.values() for v in service.get("volumes", [])
+    )
+    networks = _declared()["networks"]
+    assert "driver_opts" not in networks["sandbox"]
+    assert not {"launch", "relay_egress"} & set(networks)
+
+
+def test_the_sandboxes_file_runs_only_the_backend_image():
+    services = _written(SANDBOXES_FILE)
+    assert {name for name, service in services.items() if "image" in service} == {"launcher", "relay"}
+    for name in ("launcher", "relay"):
+        assert services[name]["image"] == f"{GHCR}backend:${{MEGOOITADMIN_VERSION:-latest}}", name
+    assert {name for name, service in services.items() if "build" in service} == set()
+    # The stack set runs them on the image it built, and builds the probe agent under a local name.
+    stack = _written(SANDBOX_STACK_FILE)
+    for name in ("launcher", "relay"):
+        assert stack[name]["image"] == "megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}", name
+        assert stack[name]["pull_policy"] == "never", name
+    assert stack["probe-agent"]["build"] == "./tools/sandbox/probe-agent"
+    assert stack["probe-agent"]["image"] == "megooitadmin-probe-agent:${MEGOOITADMIN_VERSION:-dev}"
+    assert stack["probe-agent"]["network_mode"] == "none"
 
 
 def test_vault_door_resolves_to_the_executors_address_on_vault():
@@ -527,10 +656,17 @@ def test_the_database_has_a_healthcheck_and_the_named_volume():
 
 
 def test_every_service_restarts_has_a_healthcheck_and_no_fixed_container_name():
-    for name, service in _model()["services"].items():
+    for name, service in (_model()["services"] | _sandboxed_model()["services"]).items():
         assert service["restart"] == "unless-stopped", name
         assert service["healthcheck"]["test"], name
         assert "container_name" not in service, name
+    project = _env("MEGOO_SERVICES_PROJECT")
+    for name in ("probe-agent", "launcher", "relay"):
+        container = _running(name)
+        assert container["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped", name
+        assert container["Config"]["Healthcheck"]["Test"], name
+        assert container["State"]["Health"]["Status"] == "healthy", name
+        assert container["Name"].startswith(f"/{project}-{name}-"), name
 
 
 def _resolves(service: str, host: str) -> bool:

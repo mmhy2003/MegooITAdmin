@@ -12,14 +12,21 @@ RUNNER := megoocolab-runner
 VERSIONS := backend/migrations/versions
 
 ifeq ($(STACK),)
-COMPOSE := docker compose
+# The switch: the line SANDBOXES=on in .env adds docker-compose.sandboxes.yml, the launcher that starts ACP agents
+# in throwaway sandboxes, the model relay and an isolated sandbox network. That network needs Docker Engine 28 or
+# newer. Without the line, the real instance runs docker-compose.yml alone, and --remove-orphans then stops the
+# launcher and the relay of an instance that turned the switch off.
+SANDBOX_FILES := $(if $(shell grep -qx 'SANDBOXES=on' .env 2>/dev/null && echo on),-f docker-compose.yml -f docker-compose.sandboxes.yml)
+COMPOSE := docker compose$(if $(SANDBOX_FILES), $(SANDBOX_FILES))
 ENV_FILE := .env
 # The real instance runs the published images: up pulls only what is missing, upgrade pulls the newest.
-UP := up -d --wait --wait-timeout 300
+UP := up -d --wait --wait-timeout 300 --remove-orphans
 else ifeq ($(filter-out dev e2e,$(STACK))$(word 2,$(STACK)),)
 # The dev and e2e stacks build the images from this checkout (docker-compose.build.yml) and also run the fake
-# server (tools/fake-server) and the fake desktop (tools/fake-desktop), on the servers network.
-COMPOSE := docker compose -p megooitadmin-$(STACK) --env-file tools/stacks/$(STACK).env -f docker-compose.yml -f docker-compose.build.yml -f tools/fake-server/docker-compose.stack.yml -f tools/fake-desktop/docker-compose.stack.yml
+# server (tools/fake-server) and the fake desktop (tools/fake-desktop), on the servers network. They always run the
+# sandboxes (docker-compose.sandboxes.yml, Docker Engine 28 or newer) with the probe agent and local images
+# (tools/sandbox).
+COMPOSE := docker compose -p megooitadmin-$(STACK) --env-file tools/stacks/$(STACK).env -f docker-compose.yml -f docker-compose.build.yml -f tools/fake-server/docker-compose.stack.yml -f tools/fake-desktop/docker-compose.stack.yml -f docker-compose.sandboxes.yml -f tools/sandbox/docker-compose.stack.yml
 ENV_FILE :=
 UP := up -d --build --wait --wait-timeout 300
 else

@@ -98,6 +98,26 @@ def test_the_process_exits_1_with_the_message(monkeypatch, capsys):
     assert runtime.closed
 
 
+def test_the_process_makes_its_docker_client_inside_the_event_loop(monkeypatch, capsys):
+    # aiodocker's client opens an aiohttp connector, which needs a running loop.
+    runtime = _runtime(network_facts=NetworkFacts(name=NETWORK, internal=True, isolated=False))
+    urls = []
+
+    def docker_runtime(url):
+        asyncio.get_running_loop()
+        urls.append(url)
+        return runtime
+
+    monkeypatch.setattr(process, "get_launcher_settings", launcher_settings)
+    monkeypatch.setattr(process, "DockerRuntime", docker_runtime)
+
+    with pytest.raises(SystemExit):
+        process.main()
+    assert urls == ["unix:///var/run/docker.sock"]
+    assert "no running event loop" not in capsys.readouterr().err
+    assert runtime.closed
+
+
 def test_the_process_serves_its_door_on_its_alias_and_sweeps_when_it_stops(monkeypatch):
     runtime = _runtime()
     names = []
