@@ -15,6 +15,7 @@ import logging
 from collections.abc import AsyncIterator
 from urllib.parse import urlsplit
 
+import anyio
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from sqlalchemy import text
@@ -197,7 +198,9 @@ class Forwarder:
             if reader is not None and not counted:
                 counted = True
                 assert family is not None
-                await self._count(served, family, reader)
+                # Shielded: a sandbox that goes away during the write must not lose the count.
+                with anyio.CancelScope(shield=True):
+                    await self._count(served, family, reader)
 
         try:
             try:
@@ -226,10 +229,11 @@ class Forwarder:
                         if reader is None:
                             yield chunk
                             continue
+                        # Read before the held chunk is passed on: a sandbox gone during that send still counts it.
+                        reader.feed(chunk)
                         if held is not None:
                             yield held
                         held = chunk
-                        reader.feed(chunk)
                         if reader.complete:
                             await count()
                 except httpx.TransportError:

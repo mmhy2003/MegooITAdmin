@@ -16,7 +16,7 @@ from relay_helpers import ANSWERS, KEY, Upstream, relay_app
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.relay import tokens
+from app.relay import tokens, usage_count
 
 CANARY = "sk-canary-relay-counting-5d1e"
 
@@ -88,17 +88,31 @@ async def test_each_family_grows_the_count(vault_door, upstream, relay_sessions,
 
 
 async def test_the_count_is_written_before_the_last_bytes_arrive(
-    vault_door, upstream, relay_sessions, executor_sessions
+    vault_door, upstream, relay_sessions, executor_sessions, monkeypatch
 ):
     session_id, token = await _token(upstream)
     upstream.answers["messages"] = ("text/event-stream", [MESSAGE_START, _delta(7), 0.5, MESSAGE_STOP])
+    events: list[str] = []
+    add = usage_count.add
+
+    async def slow_add(*args, **kw):
+        # A slow write: without the hold-back, the last bytes would reach the client before it ends.
+        await asyncio.sleep(0.3)
+        await add(*args, **kw)
+        events.append("written")
+
+    monkeypatch.setattr("app.relay.usage_count.add", slow_add)
 
     async with relay(relay_sessions, executor_sessions) as client:
         async with client.stream("POST", "/v1/messages", content=b'{"model": "m"}', headers=bearer(token)) as answer:
-            body = await answer.aread()
+            body = b""
+            async for chunk in answer.aiter_raw():
+                body += chunk
+                if body.endswith(MESSAGE_STOP):
+                    events.append("last bytes")
             count = await _count(session_id)
 
-    assert body.endswith(MESSAGE_STOP)
+    assert events == ["written", "last bytes"]
     assert count == (16, 7)
 
 
