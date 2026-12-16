@@ -88,6 +88,46 @@ async def test_the_relays_refusal_ends_the_turn_and_the_session_at_the_budget(wo
     assert not any(isinstance(event, AgentSaid) and event.text == "All is well." for event in events)
 
 
+async def test_a_reply_past_the_budget_is_kept_and_then_ends_the_session(world):
+    world.stub.script = [{"text": "All is well."}]
+    session_id, profile_id = await _owed(world, token_budget=10)
+
+    events = await _run(world.driver(), session_id, profile_id)
+
+    replied, ended, note = _rows(events)[1:]
+    assert (replied.text, replied.tool_calls) == ("All is well.", ())
+    assert (replied.input_tokens, replied.output_tokens) == (11, 7)
+    assert ended == SandboxEnded("test", ended.exit_code, "token_budget")
+    assert note == TurnEnded("limit_reached", "token_budget", end_session=True)
+
+
+class _Spending(ScriptedAgent):
+    """A scripted agent that also plays ("spend", n): the relay's usage count of its session grows by n tokens."""
+
+    def __init__(self, session_id, script: list[tuple]) -> None:
+        super().__init__(script)
+        self.session_id = session_id
+
+    async def _play(self, session_id: str, kind: str, *args) -> None:
+        if kind != "spend":
+            return await super()._play(session_id, kind, *args)
+        async with owner_session() as session:
+            session.add(AgentSessionUsage(session_id=self.session_id, input_tokens=args[0], output_tokens=0))
+            await session.commit()
+
+
+async def test_a_reached_limit_wins_over_the_agents_failure(world):
+    session_id, profile_id = await _owed(world, token_budget=10)
+    agent = _Spending(session_id, [("spend", 100), ("exit",)])
+
+    events = await _run(world.driver(sandboxes=_scripted(agent), watch_seconds=5.0), session_id, profile_id)
+
+    assert _rows(events)[-2:] == [
+        SandboxEnded("test", events[-2].exit_code, "token_budget"),
+        TurnEnded("limit_reached", "token_budget", end_session=True),
+    ]
+
+
 async def test_the_gateways_command_limit_ends_the_turn(world):
     await make_allowlist_entry(world.server.id, "uptime", world.inventory.owner)
     uptime = proposing("uptime")["tool_calls"][0]

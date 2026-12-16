@@ -226,6 +226,8 @@ class AcpDriver:
             if stop_reason == "end_turn":
                 async for event in rows(assembler.close()):
                     yield event
+                # The reply is kept; a limit its last model call or proposal reached still ends the turn after it.
+                end.ended = reached(settled=True)
                 return
             await refresh()
             limit = reached(settled=True)
