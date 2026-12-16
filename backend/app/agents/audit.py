@@ -4,7 +4,7 @@ counts, outcomes and reasons, never a message's text."""
 from typing import TYPE_CHECKING
 
 from app.agents import actions
-from app.agents.driver import AgentSaid
+from app.agents.driver import AgentSaid, SandboxEnded
 from app.audit import Actor, Event, Person, Result, Target
 
 if TYPE_CHECKING:
@@ -44,3 +44,12 @@ def session_ended(s: "SessionNow", reason: str | None, totals: tuple[int, int, i
     input_tokens, output_tokens, cost = totals
     detail = {"reason": reason, "input_tokens": input_tokens, "output_tokens": output_tokens, "cost_microusd": cost}
     return _event(s, actions.AGENT_SESSION_ENDED, detail)
+
+
+def sandbox_started(s: "SessionNow", agent: str) -> Event:
+    return _event(s, actions.AGENT_SESSION_SANDBOX_STARTED, {"agent": agent})
+
+
+def sandbox_ended(s: "SessionNow", ended: SandboxEnded) -> Event:
+    detail = {"agent": ended.agent, "exit_code": ended.exit_code, "reason": ended.reason}
+    return _event(s, actions.AGENT_SESSION_SANDBOX_ENDED, detail)

@@ -1,6 +1,7 @@
-"""What the worker reads and writes, as its own role: the session with its person, the profile, the transcript, and the
-transcript's new rows, each committed with its audit event. The profile and the person are read by the columns the
-role may select, never as whole rows: it may not read a provider key."""
+"""What the worker reads and writes, as its own role: the session with its person, the profile, the transcript, the
+session's tool calls and usage count, and the transcript's new rows, each committed with its audit event. The profile,
+the person and the tool calls are read by the columns the role may select, never as whole rows: it may not read a
+provider key."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -12,8 +13,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
 from app.agents import audit
-from app.agents.driver import AgentSaid, ProfileNow, ToolAnswered
-from app.agents.models import TURN_END_EVENTS, AgentMessage, AgentProfile, AgentSession
+from app.agents.driver import AgentSaid, ProfileNow, SandboxEnded, SandboxStarted, ToolAnswered
+from app.agents.models import (
+    TURN_END_EVENTS,
+    AgentMessage,
+    AgentProfile,
+    AgentSession,
+    AgentSessionUsage,
+    ToolCall,
+)
 from app.agents.transcript import totals
 from app.audit import record
 from app.auth.models import User
@@ -67,6 +75,7 @@ async def read_profile(db: AsyncSession, profile_id: UUID) -> ProfileNow | None:
         AgentProfile.timeout_seconds,
         AgentProfile.max_commands,
         AgentProfile.token_budget,
+        AgentProfile.launch_command,
     ).where(AgentProfile.id == profile_id)
     row = (await db.execute(query)).one_or_none()
     if row is None:
@@ -82,6 +91,7 @@ async def read_profile(db: AsyncSession, profile_id: UUID) -> ProfileNow | None:
         timeout_seconds=row.timeout_seconds,
         max_commands=row.max_commands,
         token_budget=row.token_budget,
+        launch_command=row.launch_command,
     )
 
 
@@ -100,6 +110,37 @@ async def read_totals(db: AsyncSession, session_id: UUID) -> tuple[int, int, int
         AgentMessage.session_id == session_id
     )
     return totals((await db.execute(query)).all())
+
+
+@dataclass(frozen=True)
+class ToolCallSeen:
+    id: UUID
+    tool: str
+    arguments: dict[str, Any]
+    state: str
+    created_at: datetime
+
+
+async def read_tool_calls(db: AsyncSession, session_id: UUID) -> tuple[ToolCallSeen, ...]:
+    """The session's tool calls as the gateway recorded them, oldest first."""
+    query = (
+        select(ToolCall.id, ToolCall.tool, ToolCall.arguments, ToolCall.state, ToolCall.created_at)
+        .where(ToolCall.session_id == session_id)
+        .order_by(ToolCall.created_at, ToolCall.id)
+    )
+    return tuple(
+        ToolCallSeen(id=row.id, tool=row.tool, arguments=row.arguments, state=row.state, created_at=row.created_at)
+        for row in await db.execute(query)
+    )
+
+
+async def read_usage(db: AsyncSession, session_id: UUID) -> tuple[int, int]:
+    """The session's input and output tokens as the relay counted them: (0, 0) before it counted any."""
+    query = select(AgentSessionUsage.input_tokens, AgentSessionUsage.output_tokens).where(
+        AgentSessionUsage.session_id == session_id
+    )
+    row = (await db.execute(query)).one_or_none()
+    return (0, 0) if row is None else (row.input_tokens, row.output_tokens)
 
 
 async def _added(db: AsyncSession, row: AgentMessage) -> int:
@@ -170,3 +211,12 @@ async def write_note(
         await record(db, audit.session_ended(s, reason, await read_totals(db, s.id)))
     await db.commit()
     return seq
+
+
+async def write_sandbox_event(db: AsyncSession, s: SessionNow, event: SandboxStarted | SandboxEnded) -> None:
+    """A sandbox's start or end, as its audit event alone: the transcript gets no row."""
+    if isinstance(event, SandboxStarted):
+        await record(db, audit.sandbox_started(s, event.agent))
+    else:
+        await record(db, audit.sandbox_ended(s, event))
+    await db.commit()
