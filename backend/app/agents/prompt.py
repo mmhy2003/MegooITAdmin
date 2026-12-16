@@ -38,7 +38,7 @@ def evidence_block(piece: dict[str, Any]) -> str:
     )
 
 
-def _asked(content: dict[str, Any]) -> str:
+def asked(content: dict[str, Any]) -> str:
     """A person's message: their text, then one block per piece of evidence."""
     return content["text"] + "".join("\n\n" + evidence_block(piece) for piece in content.get("evidence") or [])
 
@@ -61,7 +61,7 @@ def build(instructions: str | None, transcript: Sequence[tuple[int, str, Any]]) 
     for _seq, role, content in sorted(transcript, key=lambda row: row[0]):
         if role == "user":
             stand_ins()
-            messages.append({"role": "user", "content": _asked(content)})
+            messages.append({"role": "user", "content": asked(content)})
         elif role == "assistant":
             stand_ins()
             message: dict[str, Any] = {"role": "assistant", "content": content.get("text")}
