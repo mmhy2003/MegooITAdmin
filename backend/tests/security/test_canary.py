@@ -6,7 +6,9 @@ sent to the decision model is in no log record, whether the model answers or not
 secret, approved through the API and run end to end, leaves its canary nowhere. An agent session started through the
 API and answered by the worker, which lists the secrets and runs an approved command naming the agent's secret, leaves
 neither that canary nor its profile's provider key in a prompt, a transcript or any other place; the key reaches the
-model only in the Authorization header. A message holding a secret-like token is refused, evidence holding the
+model only in the Authorization header. Model requests sent through the model relay with a relay token reach the
+provider with the provider key, and leave neither the key in an answer, a log or any other place, nor the token at the
+provider or, once refused, in the audit log. A message holding a secret-like token is refused, evidence holding the
 agent's secret in several forms is stored redacted, and the reply written through the session socket leaves neither
 canary in any place, the socket's messages included."""
 
@@ -54,10 +56,13 @@ from gateway_helpers import (
     make_inventory,
     make_person,
     mcp_client,
+    running,
 )
 from httpx import AsyncClient
 from logs_helpers import log_file
 from model_stub import ModelStub
+from relay_helpers import KEY as RELAY_KEY
+from relay_helpers import relay_app
 from remote_helpers import next_text, open_terminal, terminal_server
 from sinks import HttpSink, SmtpSink
 from socket_helpers import connect, serving
@@ -96,6 +101,8 @@ from app.logs.worker.source import Limits, RunningSource
 from app.main import create_app
 from app.notify import transports
 from app.notify.sender import Sender
+from app.relay import tokens as relay_tokens
+from app.relay.audit import ACCESS_DENIED as RELAY_ACCESS_DENIED
 from app.ssh import keys as ssh_keys
 from app.vault.crypto import is_sealed_blob
 from app.vault.door import use_door
@@ -781,6 +788,55 @@ async def test_no_provider_key_or_agent_secret_leaks_through_an_agent_session(
     assert sorted(caller for caller, in openings) == ["agent", "backend"]
 
     await assert_nowhere([provider_key, agent], seen)
+
+
+async def test_no_provider_key_leaks_through_the_model_relay(
+    api, clock, seen, vault_door, relay_sessions, executor_sessions
+):
+    async with (
+        ModelStub() as stub,
+        signed_in(api, clock, "starter@example.com", "owner") as (starter_user, starter),
+    ):
+        seen.hear(stub)
+        provider_key, stored = await plant_provider_key(starter, stub.url)
+        key = provider_key.value.decode()
+        session_id = await make_session(starter_user.id, stored.row_id)
+        token = relay_tokens.make(RELAY_KEY, session_id)
+        relay = relay_app(relay_sessions, executor_sessions)
+        body = {"model": AGENT_MODEL, "messages": [{"role": "user", "content": "How are the servers?"}]}
+
+        async with running(relay) as url, AsyncClient(base_url=url, timeout=30) as sandbox:
+            seen.watch(sandbox)
+            answers = [
+                await sandbox.post("/chat/completions", json=body, headers={"Authorization": f"Bearer {token}"}),
+                await sandbox.post(
+                    "/chat/completions", json={**body, "stream": True}, headers={"Authorization": f"Bearer {token}"}
+                ),
+                await sandbox.post("/chat/completions", json=body, headers={"x-api-key": token}),
+            ]
+            assert [answer.status_code for answer in answers] == [200] * 3, [answer.text for answer in answers]
+
+            async with owner_session() as session:
+                await session.execute(
+                    text("UPDATE agent_sessions SET ended_at = now() WHERE id = :id"), {"id": session_id}
+                )
+                await session.commit()
+            refused = await sandbox.post("/chat/completions", json=body, headers={"Authorization": f"Bearer {token}"})
+            assert (refused.status_code, refused.json()) == (403, {"error": "session_ended"})
+
+    assert [request["authorization"] for request in stub.requests[:2]] == [f"Bearer {key}"] * 2
+    assert len(stub.requests) == 3 and stub.requests[2]["body"] == body
+    assert token not in json.dumps(stub.requests)
+    async with owner_session() as session:
+        openings = await session.scalars(
+            text("SELECT caller FROM vault_openings WHERE kind = 'agent-key' AND target_id = :id"),
+            {"id": stored.row_id},
+        )
+        assert set(openings) == {"relay"}
+    assert len(await events(RELAY_ACCESS_DENIED)) == 1
+
+    await assert_nowhere([provider_key], seen)
+    await assert_nowhere([provider_key, Canary("relay-token", token.encode())], seen, [audit_events])
 
 
 @asynccontextmanager
