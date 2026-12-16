@@ -5,8 +5,9 @@ The forwarder checks the path, the relay token and the session, and reads the bo
 budget, a session whose usage count has reached it is refused, and so is a generating request to an API family the
 relay cannot count. A streaming Chat Completions request is asked for its usage. The forwarder then opens the
 profile's key and resolves the API base's host once. It then sends the same method, path, query and body to that
-address with the real key in the header the token came in, and streams the answer back as it comes, a redirect
-included. Every refusal is
+address with the real key in the header the token came in, and streams the answer back unchanged as it comes, a
+redirect included. A 2xx answer of an API family is read as it passes, and its tokens are added to the session's usage
+count before its last bytes are passed on; an answer broken off counts what was read. Every refusal is
 {"error": reason}; a refused token is audited. A request is logged as one line: its session, method, status and sizes,
 never a body, a header or a query."""
 
@@ -26,7 +27,7 @@ from starlette.types import Receive, Scope, Send
 from app.audit import record, source_of
 from app.core.config import Settings
 from app.core.db import SessionLocal
-from app.relay import audit, identity, tokens, upstream, usage
+from app.relay import audit, identity, tokens, upstream, usage, usage_count
 from app.relay.identity import INVALID_TOKEN, NO_KEY, NO_UPSTREAM, TOKEN_BUDGET, UNCOUNTED_API, Refused, Served
 from app.relay.keys import KeyCache
 from app.relay.upstream import NotAllowed, Unresolved, UpstreamGuard
@@ -104,6 +105,18 @@ class Forwarder:
                     logger.warning("access denied reason=%s", refused.reason)
                 return refused
 
+    async def _count(self, served: Served, family: str, reader: usage.UsageReader) -> None:
+        """Adds what the reader read to the session's usage count; nothing read is logged and not written. A count
+        that cannot be written is logged, never raised."""
+        if not reader.seen:
+            logger.warning("relay session=%s family=%s: no usage read", served.session_id, family)
+            return
+        try:
+            async with self.sessions() as db:
+                await usage_count.add(db, served.session_id, reader.input_tokens, reader.output_tokens)
+        except (SQLAlchemyError, OSError):
+            logger.warning("relay session=%s: the usage count could not be written", served.session_id)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         raw_path = scope.get("raw_path") or scope["path"].encode()
         if not upstream.check_path(raw_path):
@@ -176,6 +189,16 @@ class Forwarder:
         client = httpx.AsyncClient(transport=self.transport, follow_redirects=False, timeout=timeout, trust_env=False)
         received = 0
         status = None
+        reader: usage.UsageReader | None = None
+        counted = False
+
+        async def count() -> None:
+            nonlocal counted
+            if reader is not None and not counted:
+                counted = True
+                assert family is not None
+                await self._count(served, family, reader)
+
         try:
             try:
                 answer = await client.send(outgoing, stream=True)
@@ -188,15 +211,34 @@ class Forwarder:
                 await _refuse(scope, receive, send, "upstream_unreachable", 502)
                 return
             status = answer.status_code
+            if family is not None and 200 <= status < 300:
+                streamed = "text/event-stream" in answer.headers.get("content-type", "")
+                reader = usage.UsageReader(family, streamed=streamed)
 
             async def chunks() -> AsyncIterator[bytes]:
+                # A counted answer's chunk is held until the next one arrives, so the count lands before its last
+                # bytes.
                 nonlocal received
+                held = None
                 try:
                     async for chunk in answer.aiter_raw():
                         received += len(chunk)
-                        yield chunk
+                        if reader is None:
+                            yield chunk
+                            continue
+                        if held is not None:
+                            yield held
+                        held = chunk
+                        reader.feed(chunk)
+                        if reader.complete:
+                            await count()
                 except httpx.TransportError:
                     logger.warning("relay session=%s: the provider's answer broke off", served.session_id)
+                if reader is not None:
+                    reader.finish()
+                    await count()
+                if held is not None:
+                    yield held
 
             response = StreamingResponse(chunks(), status_code=answer.status_code)
             response.raw_headers = [
@@ -208,6 +250,7 @@ class Forwarder:
             finally:
                 await answer.aclose()
         finally:
+            await count()
             await client.aclose()
             logger.info(
                 "relay session=%s method=%s status=%s sent=%d received=%d",

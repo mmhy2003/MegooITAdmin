@@ -26,8 +26,12 @@ CHUNKS = [b"data: one\n\n", b"data: two\n\n", b"data: three\n\n"]
 CHUNK_GAP = 0.3
 SLOW_SECONDS = 2.0
 
+# A recorded answer: (content type, [chunks]) or (content type, [chunks], status). A float among the chunks is a pause
+# of that many seconds.
+Answer = tuple[str, list[bytes | float]] | tuple[str, list[bytes | float], int]
+
 # A streamed answer with usage for each API family, by the last part of its path: what a provider sends.
-ANSWERS: dict[str, tuple[str, list[bytes]]] = {
+ANSWERS: dict[str, Answer] = {
     "completions": (
         "text/event-stream",
         [
@@ -60,11 +64,11 @@ class Upstream:
     """A provider on 127.0.0.1: it records each request as {method, path, query, headers (lower-case), body}. A path
     that ends in /stream answers three event-stream chunks 0.3 s apart, /redirect a 302 to a closed port, /slow after
     two seconds, and any other one JSON. A path that ends in /chat/completions, /messages or /responses answers
-    `answers[last part]`, a (content type, [chunks]), when it is set (ANSWERS has one with usage for each)."""
+    `answers[last part]`, an Answer, when it is set (ANSWERS has one with usage for each)."""
 
     def __init__(self) -> None:
         self.received: list[dict[str, Any]] = []
-        self.answers: dict[str, tuple[str, list[bytes]]] = {}
+        self.answers: dict[str, Answer] = {}
         self.app = Starlette(routes=[Route("/{path:path}", self._answer, methods=METHODS)])
 
     async def _answer(self, request: Request) -> Response:
@@ -79,13 +83,16 @@ class Upstream:
         )
         last = request.url.path.rsplit("/", 1)[-1]
         if last in self.answers and request.url.path.endswith(("/chat/completions", "/messages", "/responses")):
-            content_type, recorded = self.answers[last]
+            content_type, recorded, *status = self.answers[last]
 
             async def answer() -> AsyncIterator[bytes]:
                 for chunk in recorded:
-                    yield chunk
+                    if isinstance(chunk, float):
+                        await asyncio.sleep(chunk)
+                    else:
+                        yield chunk
 
-            return StreamingResponse(answer(), media_type=content_type)
+            return StreamingResponse(answer(), status_code=status[0] if status else 200, media_type=content_type)
         if last == "stream":
 
             async def chunks() -> AsyncIterator[bytes]:
