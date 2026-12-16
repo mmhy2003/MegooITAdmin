@@ -176,6 +176,25 @@ class AgentMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class AgentSessionUsage(Base):
+    """The relay's running total of one agent session's input and output tokens, read by the worker for the rows and
+    the budget."""
+
+    __tablename__ = "agent_session_usage"
+    __table_args__ = (
+        PrimaryKeyConstraint("session_id", name="agent_session_usage_pkey"),
+        ForeignKeyConstraint(
+            ["session_id"], ["agent_sessions.id"], ondelete="CASCADE", name="agent_session_usage_session_id_fkey"
+        ),
+        CheckConstraint("input_tokens >= 0 AND output_tokens >= 0", name="agent_session_usage_tokens_check"),
+    )
+
+    session_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    input_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    output_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class ServerGroupAgentProfile(Base):
     """An agent profile that a server group on the rule "listed" allows on its servers."""
 
