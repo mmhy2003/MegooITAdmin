@@ -2,7 +2,8 @@
 
 ## Run it
 
-You need Docker with Compose v2 and GNU Make. On Windows, run `make` from Git Bash.
+You need Docker with Compose v2 and GNU Make. On Windows, run `make` from Git Bash. Sandboxes for ACP agents need
+Docker Engine 28 or newer.
 
     make up
 
@@ -43,6 +44,24 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   `make up` also writes `EXECUTOR_TOKEN`, which only the executor and the gateway hold: the gateway asks the
   executor's door to run approved commands with it. Compose starts nothing without it. `make up` and `make upgrade`
   add it to an older `.env` when it is missing.
+  `make up` also writes the four values the sandboxes use: `POSTGRES_RELAY_PASSWORD` (the model relay's role
+  `megooitadmin_relay`), `VAULT_TOKEN_RELAY` (the relay's vault door token), `RELAY_SESSION_KEY` (the agent worker
+  signs relay tokens with it and the relay checks them) and `LAUNCHER_TOKEN` (the worker opens sandboxes at the
+  launcher's door with it). `make up` and `make upgrade` add a missing one to an older `.env`.
+- **Sandboxes (off by default).** Each ACP agent runs in a throwaway container, a sandbox.
+  - `SANDBOXES=on` in `.env`, then `make up`, adds `docker-compose.sandboxes.yml`: the launcher and the model relay.
+  - The launcher alone holds the Docker socket. It starts only images on its list, on the `sandbox` network, with no
+    mount, no key and an empty `/workspace`, and removes the sandbox when its session ends.
+  - The model relay carries a sandbox's model requests to its session's profile's provider, with the real key. A
+    sandbox holds only a relay token, never a provider key.
+  - A sandbox reaches only the gateway and the relay: no server, no executor, no database, no Meilisearch, no
+    internet and no service of the Docker host.
+  - `DOCKER_SOCKET` in `.env` sets the socket's path when it is not `/var/run/docker.sock` (rootless Docker, for
+    example).
+  - Turning sandboxes on restarts the gateway once. Turning them off, then `make up`, removes the two services.
+  - An Engine older than 28 fails to create the `sandbox` network. The launcher refuses to start while the network
+    has an address on the Docker host (a network made before the switch): run `make down`, then `make up`.
+  - The agent list stays empty until each agent's own release.
 - **The gateway.** The `gateway` service is the one service agents call. It answers MCP on `POST /mcp`, port 8200,
   on its addresses on the internal `core` and `sandbox` networks only, publishes no port and never listens on
   `exec`, `vault` or `model_egress`. Without `GATEWAY_SESSION_KEY`, or with one shorter than 32 characters, only the
@@ -97,6 +116,8 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   the decision model's key with it. Without it the executor does not start.
 - It also adds `POSTGRES_AGENT_PASSWORD` and `VAULT_TOKEN_AGENT` to `.env` when they are missing and starts the
   `agent` service, so nobody has to act. Without them Compose starts nothing.
+- It also adds `POSTGRES_RELAY_PASSWORD`, `VAULT_TOKEN_RELAY`, `RELAY_SESSION_KEY` and `LAUNCHER_TOKEN` to `.env`
+  when they are missing. Only the sandboxes use them, and they stay off until `.env` has `SANDBOXES=on`.
 - It also adds the three older `VAULT_TOKEN_*` lines to `.env` when they are missing. At the first start after the
   upgrade the executor takes over the platform's SSH key: it seals the key file in the `ssh_key` volume to the
   vault, opens the sealed copy again to prove it, then deletes the file. The backend then re-seals, once, every
@@ -440,3 +461,7 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
 - **A tool call waits for the decision.** Give every MCP client an agent uses a tool timeout of 20 minutes or more,
   or it gives up before a person decides. A proposal whose call ends, or that waits while the gateway restarts, is
   withdrawn and never runs.
+- **ACP agents run in sandboxes.** With `SANDBOXES=on` (see [First start](#first-start)), the agent worker asks the
+  launcher for one sandbox per agent session. Its only way to a server is the gateway's tools, so every command
+  still waits for an approval, and its only way to its model is the model relay. No agent is on the launcher's list
+  yet: each comes with its own release.
