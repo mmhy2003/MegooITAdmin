@@ -323,6 +323,165 @@ def test_the_gateway_refuses_to_start_with_a_short_key():
     assert "Uvicorn running" not in output
 
 
+# The relay's key and vault token, and the launcher's token, in these tests. Throwaways, never a real installation's.
+RELAY_KEY = "image-relay-session-key-not-a-secret-000"
+RELAY_VAULT_TOKEN = "image-vault-relay-token-not-a-secret-0001"
+LAUNCHER_TOKEN = "image-launcher-token-not-a-secret-0000001"
+DOCKER_SOCKET = "/var/run/docker.sock"
+
+
+def _logs(name: str) -> str:
+    result = subprocess.run(["docker", "logs", name], capture_output=True, text=True, timeout=30)
+    return result.stdout + result.stderr
+
+
+def _wait_for_health(name: str, module: str) -> None:
+    """Polls `python -m <module>` inside the container until it gives 0, within 60 seconds."""
+    deadline = time.monotonic() + 60
+    while subprocess.run(
+        ["docker", "exec", name, "python", "-m", module], capture_output=True, text=True, timeout=30
+    ).returncode != 0:
+        if time.monotonic() > deadline:
+            pytest.fail(f"{name} never answered health:\n{_logs(name)}")
+        time.sleep(1)
+
+
+def test_the_relay_refuses_to_start_with_a_short_key():
+    result = _run_once(
+        {
+            "DATABASE_URL": _url("megooitadmin_relay:megooitadminrelay"),
+            "RELAY_SESSION_KEY": "short-key0",
+        },
+        "--entrypoint", "python",
+        command=("-m", "app.relay"),
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "RELAY_SESSION_KEY" in output
+    assert "short-key0" not in output
+    assert "Uvicorn running" not in output
+
+
+def test_the_image_runs_the_relay_which_answers_health():
+    name = f"{_env('MEGOO_SERVICES_PROJECT')}-relay-probe"
+    try:
+        subprocess.run(
+            [
+                "docker", "run", "-d", "--name", name, "--network", _env("BACKEND_NETWORK"),
+                # The alias the relay's listener is found from, as on the stack's sandbox network.
+                "--network-alias", "model-relay",
+                "-e", f"DATABASE_URL={_url('megooitadmin_relay:megooitadminrelay')}",
+                "-e", f"RELAY_SESSION_KEY={RELAY_KEY}", "-e", f"VAULT_TOKEN={RELAY_VAULT_TOKEN}",
+                "--entrypoint", "python", _env("BACKEND_IMAGE"), "-m", "app.relay",
+            ],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        _wait_for_health(name, "app.relay.health")
+        output = _logs(name)
+        assert ":8400 (Press CTRL+C to quit)" in output, output
+        assert RELAY_KEY not in output
+        assert RELAY_VAULT_TOKEN not in output
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+
+
+def test_the_launcher_refuses_to_start_with_a_short_token():
+    result = _run_once(
+        {"LAUNCHER_TOKEN": "short-tok0"},
+        "-v", f"{DOCKER_SOCKET}:{DOCKER_SOCKET}", "--entrypoint", "python",
+        command=("-m", "app.launcher"),
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "LAUNCHER_TOKEN" in output
+    assert "short-tok0" not in output
+
+
+def _launcher_project() -> str:
+    """The Compose project the launcher tests give their launcher and its networks, apart from the image set's."""
+    return f"{_env('MEGOO_SERVICES_PROJECT')}-launchercheck"
+
+
+def _create_sandbox_network(project: str, *options: str) -> str:
+    name = f"{project}_sandbox"
+    subprocess.run(
+        [
+            "docker", "network", "create", "--internal", *options,
+            "--label", f"com.docker.compose.project={project}", "--label", "com.docker.compose.network=sandbox", name,
+        ],
+        capture_output=True, text=True, timeout=60, check=True,
+    )
+    return name
+
+
+def _launcher_args(project: str) -> list[str]:
+    """docker run's arguments for the launcher as Compose runs it, before the image. The project label overrides the
+    one the image carries, so the launcher finds the test's network."""
+    return [
+        "--user", "0:0", "--cap-drop", "ALL", "--read-only", "--security-opt", "no-new-privileges:true",
+        "--label", f"com.docker.compose.project={project}", "-v", f"{DOCKER_SOCKET}:{DOCKER_SOCKET}",
+        "-e", f"LAUNCHER_TOKEN={LAUNCHER_TOKEN}", "--entrypoint", "python",
+    ]
+
+
+def test_the_launcher_refuses_a_sandbox_network_with_an_address_on_the_host():
+    project = _launcher_project()
+    network = f"{project}_sandbox"
+    try:
+        _create_sandbox_network(project)
+        result = subprocess.run(
+            ["docker", "run", "--rm", *_launcher_args(project), _env("BACKEND_IMAGE"), "-m", "app.launcher"],
+            capture_output=True, text=True, timeout=180,
+        )
+        output = result.stdout + result.stderr
+        assert result.returncode == 1, output
+        assert "Docker Engine 28" in output
+        assert "make down" in output
+        assert LAUNCHER_TOKEN not in output
+    finally:
+        subprocess.run(["docker", "network", "rm", network], capture_output=True, timeout=60)
+
+
+def test_the_launcher_starts_on_an_isolated_network_and_answers_health():
+    project = _launcher_project()
+    sandbox, launch, name = f"{project}_sandbox", f"{project}_launch", f"{project}-launcher"
+    leftover = ""
+    try:
+        _create_sandbox_network(project, "-o", "com.docker.network.bridge.gateway_mode_ipv4=isolated")
+        subprocess.run(["docker", "network", "create", launch], capture_output=True, timeout=60, check=True)
+        leftover = subprocess.run(
+            ["docker", "create", "--label", f"megooitadmin.sandbox={project}", "python:3.13-slim"],
+            capture_output=True, text=True, timeout=300, check=True,
+        ).stdout.strip()
+        subprocess.run(
+            [
+                "docker", "run", "-d", "--name", name, "--network", launch, "--network-alias", "launcher-door",
+                *_launcher_args(project), _env("BACKEND_IMAGE"), "-m", "app.launcher",
+            ],
+            capture_output=True, text=True, timeout=60, check=True,
+        )
+        _wait_for_health(name, "app.launcher.health")
+        # The start's sweep removed the sandbox an earlier start left.
+        gone = subprocess.run(["docker", "inspect", leftover], capture_output=True, text=True, timeout=30)
+        assert gone.returncode != 0, _logs(name)
+        output = _logs(name)
+        assert ":8300 (Press CTRL+C to quit)" in output, output
+        assert LAUNCHER_TOKEN not in output
+    finally:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=60)
+        if leftover:
+            subprocess.run(["docker", "rm", "-f", leftover], capture_output=True, timeout=60)
+        subprocess.run(["docker", "network", "rm", launch, sandbox], capture_output=True, timeout=60)
+
+
+def test_the_launcher_without_a_docker_socket_says_where_to_set_it():
+    result = _run_once({"LAUNCHER_TOKEN": LAUNCHER_TOKEN}, "--entrypoint", "python", command=("-m", "app.launcher"))
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "DOCKER_SOCKET" in output
+    assert LAUNCHER_TOKEN not in output
+
+
 def _container() -> str:
     """The id of the image set's backend container."""
     project = _env("MEGOO_SERVICES_PROJECT")
