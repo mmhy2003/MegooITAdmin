@@ -12,14 +12,21 @@ RUNNER := megoocolab-runner
 VERSIONS := backend/migrations/versions
 
 ifeq ($(STACK),)
-COMPOSE := docker compose
+# The switch: the line SANDBOXES=on in .env adds docker-compose.sandboxes.yml, the launcher that starts ACP agents
+# in throwaway sandboxes, the model relay and an isolated sandbox network. That network needs Docker Engine 28 or
+# newer. Without the line, the real instance runs docker-compose.yml alone, and --remove-orphans then stops the
+# launcher and the relay of an instance that turned the switch off.
+SANDBOX_FILES := $(if $(shell grep -qx 'SANDBOXES=on' .env 2>/dev/null && echo on),-f docker-compose.yml -f docker-compose.sandboxes.yml)
+COMPOSE := docker compose$(if $(SANDBOX_FILES), $(SANDBOX_FILES))
 ENV_FILE := .env
 # The real instance runs the published images: up pulls only what is missing, upgrade pulls the newest.
-UP := up -d --wait --wait-timeout 300
+UP := up -d --wait --wait-timeout 300 --remove-orphans
 else ifeq ($(filter-out dev e2e,$(STACK))$(word 2,$(STACK)),)
 # The dev and e2e stacks build the images from this checkout (docker-compose.build.yml) and also run the fake
-# server (tools/fake-server) and the fake desktop (tools/fake-desktop), on the servers network.
-COMPOSE := docker compose -p megooitadmin-$(STACK) --env-file tools/stacks/$(STACK).env -f docker-compose.yml -f docker-compose.build.yml -f tools/fake-server/docker-compose.stack.yml -f tools/fake-desktop/docker-compose.stack.yml
+# server (tools/fake-server) and the fake desktop (tools/fake-desktop), on the servers network. They always run the
+# sandboxes (docker-compose.sandboxes.yml, Docker Engine 28 or newer) with the probe agent and local images
+# (tools/sandbox).
+COMPOSE := docker compose -p megooitadmin-$(STACK) --env-file tools/stacks/$(STACK).env -f docker-compose.yml -f docker-compose.build.yml -f tools/fake-server/docker-compose.stack.yml -f tools/fake-desktop/docker-compose.stack.yml -f docker-compose.sandboxes.yml -f tools/sandbox/docker-compose.stack.yml
 ENV_FILE :=
 UP := up -d --build --wait --wait-timeout 300
 else
@@ -48,12 +55,14 @@ help:
 	@echo ""
 	@echo "Without STACK, up, upgrade, down, logs, migrate, shell-backend, setup-code, reset-mfa, reset-password, ssh-public-key and ssh-commands-key act on the real instance."
 
-# Only the real instance reads .env. A missing file is created with the seven passwords, the five vault door tokens,
-# the gateway's session key and the executor's door token. A file without POSTGRES_API_PASSWORD,
-# POSTGRES_COLLECTOR_PASSWORD, POSTGRES_LOGS_PASSWORD, POSTGRES_EXECUTOR_PASSWORD, VAULT_TOKEN_BACKEND,
-# VAULT_TOKEN_COLLECTOR, VAULT_TOKEN_LOGS, POSTGRES_GATEWAY_PASSWORD, GATEWAY_SESSION_KEY, VAULT_TOKEN_GATEWAY,
-# EXECUTOR_TOKEN, POSTGRES_AGENT_PASSWORD or VAULT_TOKEN_AGENT gets the missing line appended. No line is ever changed or removed: an older file keeps its
-# AUTH_SECRET_KEY, which the backend's re-seal reads once, but that key is never written.
+# Only the real instance reads .env. A missing file is created with the eight passwords, the six vault door tokens,
+# the gateway's session key, the executor's door token, the relay tokens' key and the launcher's door token. A file
+# without POSTGRES_API_PASSWORD, POSTGRES_COLLECTOR_PASSWORD, POSTGRES_LOGS_PASSWORD, POSTGRES_EXECUTOR_PASSWORD,
+# VAULT_TOKEN_BACKEND, VAULT_TOKEN_COLLECTOR, VAULT_TOKEN_LOGS, POSTGRES_GATEWAY_PASSWORD, GATEWAY_SESSION_KEY,
+# VAULT_TOKEN_GATEWAY, EXECUTOR_TOKEN, POSTGRES_AGENT_PASSWORD, VAULT_TOKEN_AGENT, POSTGRES_RELAY_PASSWORD,
+# VAULT_TOKEN_RELAY, RELAY_SESSION_KEY or LAUNCHER_TOKEN gets the missing line appended. No line is ever changed or
+# removed: an older file keeps its AUTH_SECRET_KEY, which the backend's re-seal reads once, but that key is never
+# written.
 .env:
 	@if [ ! -e .env ]; then \
 		pw=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); api=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
@@ -64,11 +73,13 @@ help:
 		gw=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); gwkey=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
 		vgw=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); exetok=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
 		agent=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); vagent=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
-		if ! printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" "$$vgw" "$$exetok" "$$agent" "$$vagent" | grep -Eqx '[0-9a-f]{672}'; then \
+		relay=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); vrelay=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+		relaykey=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); launch=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+		if ! printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" "$$vgw" "$$exetok" "$$agent" "$$vagent" "$$relay" "$$vrelay" "$$relaykey" "$$launch" | grep -Eqx '[0-9a-f]{896}'; then \
 			echo "Could not read a random password from /dev/urandom: .env was not written." >&2; exit 1; \
 		fi; \
-		(umask 077; printf 'POSTGRES_PASSWORD=%s\nPOSTGRES_API_PASSWORD=%s\nPOSTGRES_COLLECTOR_PASSWORD=%s\nPOSTGRES_LOGS_PASSWORD=%s\nPOSTGRES_EXECUTOR_PASSWORD=%s\nVAULT_TOKEN_BACKEND=%s\nVAULT_TOKEN_COLLECTOR=%s\nVAULT_TOKEN_LOGS=%s\nPOSTGRES_GATEWAY_PASSWORD=%s\nGATEWAY_SESSION_KEY=%s\nVAULT_TOKEN_GATEWAY=%s\nEXECUTOR_TOKEN=%s\nPOSTGRES_AGENT_PASSWORD=%s\nVAULT_TOKEN_AGENT=%s\n' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" "$$vgw" "$$exetok" "$$agent" "$$vagent" > .env); \
-		echo "Created .env with new database passwords, the vault door's tokens, the gateway's session key and the executor's door token. Keep this file: the database keeps the owner's password it was first started with."; \
+		(umask 077; printf 'POSTGRES_PASSWORD=%s\nPOSTGRES_API_PASSWORD=%s\nPOSTGRES_COLLECTOR_PASSWORD=%s\nPOSTGRES_LOGS_PASSWORD=%s\nPOSTGRES_EXECUTOR_PASSWORD=%s\nVAULT_TOKEN_BACKEND=%s\nVAULT_TOKEN_COLLECTOR=%s\nVAULT_TOKEN_LOGS=%s\nPOSTGRES_GATEWAY_PASSWORD=%s\nGATEWAY_SESSION_KEY=%s\nVAULT_TOKEN_GATEWAY=%s\nEXECUTOR_TOKEN=%s\nPOSTGRES_AGENT_PASSWORD=%s\nVAULT_TOKEN_AGENT=%s\nPOSTGRES_RELAY_PASSWORD=%s\nVAULT_TOKEN_RELAY=%s\nRELAY_SESSION_KEY=%s\nLAUNCHER_TOKEN=%s\n' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" "$$vgw" "$$exetok" "$$agent" "$$vagent" "$$relay" "$$vrelay" "$$relaykey" "$$launch" > .env); \
+		echo "Created .env with new database passwords, the vault door's tokens, the gateway's session key, the executor's door token, the relay tokens' key and the launcher's door token. Keep this file: the database keeps the owner's password it was first started with."; \
 	else \
 		if ! grep -q '^POSTGRES_API_PASSWORD=' .env; then \
 			api=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
@@ -186,6 +197,42 @@ help:
 			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
 			printf 'VAULT_TOKEN_AGENT=%s\n' "$$vagent" >> .env; \
 			echo "Added VAULT_TOKEN_AGENT to .env: the agent worker asks the executor's vault door with it."; \
+		fi; \
+		if ! grep -q '^POSTGRES_RELAY_PASSWORD=' .env; then \
+			relay=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
+			if ! printf '%s' "$$relay" | grep -Eqx '[0-9a-f]{32}'; then \
+				echo "Could not read a random password from /dev/urandom: .env was not changed." >&2; exit 1; \
+			fi; \
+			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
+			printf 'POSTGRES_RELAY_PASSWORD=%s\n' "$$relay" >> .env; \
+			echo "Added POSTGRES_RELAY_PASSWORD to .env: the model relay reads sessions as the restricted role megooitadmin_relay."; \
+		fi; \
+		if ! grep -q '^VAULT_TOKEN_RELAY=' .env; then \
+			vrelay=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+			if ! printf '%s' "$$vrelay" | grep -Eqx '[0-9a-f]{64}'; then \
+				echo "Could not read a random token from /dev/urandom: .env was not changed." >&2; exit 1; \
+			fi; \
+			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
+			printf 'VAULT_TOKEN_RELAY=%s\n' "$$vrelay" >> .env; \
+			echo "Added VAULT_TOKEN_RELAY to .env: the model relay asks the executor's vault door with it."; \
+		fi; \
+		if ! grep -q '^RELAY_SESSION_KEY=' .env; then \
+			relaykey=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+			if ! printf '%s' "$$relaykey" | grep -Eqx '[0-9a-f]{64}'; then \
+				echo "Could not read a random key from /dev/urandom: .env was not changed." >&2; exit 1; \
+			fi; \
+			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
+			printf 'RELAY_SESSION_KEY=%s\n' "$$relaykey" >> .env; \
+			echo "Added RELAY_SESSION_KEY to .env: the agent worker and the model relay sign and check relay tokens with it."; \
+		fi; \
+		if ! grep -q '^LAUNCHER_TOKEN=' .env; then \
+			launch=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+			if ! printf '%s' "$$launch" | grep -Eqx '[0-9a-f]{64}'; then \
+				echo "Could not read a random token from /dev/urandom: .env was not changed." >&2; exit 1; \
+			fi; \
+			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
+			printf 'LAUNCHER_TOKEN=%s\n' "$$launch" >> .env; \
+			echo "Added LAUNCHER_TOKEN to .env: the agent worker opens sandboxes at the launcher's door with it."; \
 		fi; \
 	fi
 

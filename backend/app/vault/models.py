@@ -151,7 +151,7 @@ OPENING_KINDS = (
     "redaction",
     "audit-export-signature",
 )
-OPENING_CALLERS = ("backend", "collector", "logs", "gateway", "agent")
+OPENING_CALLERS = ("backend", "collector", "logs", "gateway", "agent", "relay")
 
 
 def _in(values: tuple[str, ...]) -> str:

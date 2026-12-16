@@ -1,7 +1,8 @@
 """The password step: `python -m app.core.db_roles` gives the API role LOGIN and the password of DATABASE_URL, the
 collector role LOGIN and the password of DATABASE_COLLECTOR_URL, the logs role LOGIN and the password of
 DATABASE_LOGS_URL, the executor role LOGIN and the password of DATABASE_EXECUTOR_URL, the gateway role LOGIN and the
-password of DATABASE_GATEWAY_URL, and the worker's role LOGIN and the password of DATABASE_AGENT_URL."""
+password of DATABASE_GATEWAY_URL, the worker's role LOGIN and the password of DATABASE_AGENT_URL, and the model relay's
+role LOGIN and the password of DATABASE_RELAY_URL."""
 
 import asyncio
 import os
@@ -25,6 +26,7 @@ from app.core.db_roles import (
     EXECUTOR_ROLE,
     GATEWAY_ROLE,
     LOGS_ROLE,
+    RELAY_ROLE,
     ApiRoleError,
     sync_agent_role_password,
     sync_api_role_password,
@@ -32,6 +34,7 @@ from app.core.db_roles import (
     sync_executor_role_password,
     sync_gateway_role_password,
     sync_logs_role_password,
+    sync_relay_role_password,
 )
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -47,6 +50,8 @@ EXECUTOR_PASSWORD = "megooitadminexecutor"
 GATEWAY_PASSWORD = "megooitadmingateway"
 # The worker's role's password in the same set.
 AGENT_PASSWORD = "megooitadminagent"
+# The model relay's role's password in the same set.
+RELAY_PASSWORD = "megooitadminrelay"
 
 
 def _url(user: str, password: str) -> str:
@@ -62,6 +67,7 @@ def _settings(
     database_executor_url: str | None = None,
     database_gateway_url: str | None = None,
     database_agent_url: str | None = None,
+    database_relay_url: str | None = None,
 ) -> Settings:
     return Settings(
         database_url=database_url,
@@ -71,6 +77,7 @@ def _settings(
         database_executor_url=database_executor_url,
         database_gateway_url=database_gateway_url,
         database_agent_url=database_agent_url,
+        database_relay_url=database_relay_url,
     )
 
 
@@ -84,6 +91,7 @@ def restored_password(database_at_head):
         _url(EXECUTOR_ROLE, EXECUTOR_PASSWORD),
         _url(GATEWAY_ROLE, GATEWAY_PASSWORD),
         _url(AGENT_ROLE, AGENT_PASSWORD),
+        _url(RELAY_ROLE, RELAY_PASSWORD),
     )
     sync_api_role_password(settings)
     sync_collector_role_password(settings)
@@ -91,6 +99,7 @@ def restored_password(database_at_head):
     sync_executor_role_password(settings)
     sync_gateway_role_password(settings)
     sync_agent_role_password(settings)
+    sync_relay_role_password(settings)
 
 
 def _login(password: str, role: str = API_ROLE) -> str:
@@ -296,5 +305,43 @@ def test_without_the_agent_url_the_step_says_so_and_exits_0():
     assert result.returncode == 0, result.stderr
     assert (
         "DATABASE_AGENT_URL is not set: megooitadmin_agent keeps no login, so the agent worker cannot sign in."
+        in result.stdout
+    )
+
+
+def test_the_relay_role_gets_login_and_its_password():
+    settings = _settings(_url(API_ROLE, PASSWORD), database_relay_url=_url(RELAY_ROLE, "changedrelaypassword"))
+    assert sync_relay_role_password(settings) is True
+    assert _login("changedrelaypassword", role=RELAY_ROLE) == RELAY_ROLE
+
+
+def test_a_relay_url_with_another_user_is_refused():
+    settings = _settings(_url(API_ROLE, PASSWORD), database_relay_url=os.environ["DATABASE_OWNER_URL"])
+    with pytest.raises(ApiRoleError, match="DATABASE_RELAY_URL must connect as megooitadmin_relay"):
+        sync_relay_role_password(settings)
+
+
+def test_without_the_relay_url_the_role_is_left_as_it_is():
+    settings = _settings(_url(API_ROLE, PASSWORD))
+    assert sync_relay_role_password(settings) is False
+    assert _login(RELAY_PASSWORD, role=RELAY_ROLE) == RELAY_ROLE
+
+
+def test_the_step_sets_the_relay_roles_password():
+    result = subprocess.run(
+        [sys.executable, "-m", "app.core.db_roles"], cwd=BACKEND, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Set the password of megooitadmin_relay." in result.stdout
+
+
+def test_without_the_relay_url_the_step_says_so_and_exits_0():
+    env = {name: value for name, value in os.environ.items() if name != "DATABASE_RELAY_URL"}
+    result = subprocess.run(
+        [sys.executable, "-m", "app.core.db_roles"], cwd=BACKEND, env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
+    assert (
+        "DATABASE_RELAY_URL is not set: megooitadmin_relay keeps no login, so the model relay cannot sign in."
         in result.stdout
     )

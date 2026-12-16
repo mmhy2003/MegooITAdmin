@@ -51,9 +51,10 @@ Run these before any merge:
   start-up tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts
   PostgreSQL with TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
   `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role,
-  `TEST_DATABASE_EXECUTOR_URL` for the executor's role, `TEST_DATABASE_GATEWAY_URL` for the gateway's role and
-  `TEST_DATABASE_AGENT_URL` for the worker's role. The `image` set sets `IMAGE_EXECUTOR_DATABASE_URL`,
-  `IMAGE_GATEWAY_DATABASE_URL` and `IMAGE_AGENT_DATABASE_URL` too.
+  `TEST_DATABASE_EXECUTOR_URL` for the executor's role, `TEST_DATABASE_GATEWAY_URL` for the gateway's role,
+  `TEST_DATABASE_AGENT_URL` for the worker's role and `TEST_DATABASE_RELAY_URL` for the model relay's role. The
+  `image` set sets `IMAGE_EXECUTOR_DATABASE_URL`, `IMAGE_GATEWAY_DATABASE_URL`, `IMAGE_AGENT_DATABASE_URL` and
+  `IMAGE_RELAY_DATABASE_URL` too.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start, and `APPROVAL_SWEEPER=false`, so the sweeper that marks undecided approvals past their time expired
   does not start either; the tests of each call `sweep()` themselves.
@@ -80,12 +81,22 @@ Run these before any merge:
   waits for the transcript's output and reply. The worker holds `GATEWAY_SESSION_KEY`, `GATEWAY_URL` and its own
   role (`POSTGRES_AGENT_PASSWORD`), and its other settings (`AGENT_MAX_TURNS`, `AGENT_MODEL_TIMEOUT_SECONDS`,
   `AGENT_SESSION_IDLE_HOURS`, `AGENT_HEARTBEAT_FILE`) keep their defaults.
+  The stack set also adds `docker-compose.sandboxes.yml` (the launcher and the model relay) and
+  `tools/sandbox/docker-compose.stack.yml` (the probe agent, and the model stub on `relay_egress`), and passes
+  `LAUNCHER_TOKEN`, `RELAY_SESSION_KEY`, `VAULT_TOKEN_RELAY` and `POSTGRES_RELAY_PASSWORD`. With `VAULT_TOKEN_RELAY`
+  set the vault door knows six callers, the model relay the sixth. These checks need Docker Engine 28 or newer. They
+  start a probe sandbox through the launcher (`python -m app.agents.sandbox_check` in the agent worker) and prove it
+  reaches only `gateway-sandbox:8200` and `model-relay:8400`: no other container of the stack, no internet, not the
+  model stub and not the Docker host.
   The backend tests set `VAULT_RESEAL=false` and point the callers' vault door client at the vault door app
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
   socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass, server-paths,
-  staged-fault, audit-access and gateway suites. The audit-access suite (`tests/security/test_audit_access.py`) calls
+  staged-fault, audit-access, gateway and sandbox suites. The sandbox suite (`tests/security/test_sandbox.py`) checks
+  that a sandbox's shape holds no mount, device, capability, port or host namespace, that no message from the worker
+  changes more than the name, the labels and the relay token, and that the launcher imports nothing of the database
+  or the vault. The audit-access suite (`tests/security/test_audit_access.py`) calls
   every `/api/audit` read route as each role and finds no event outside the reader's scope, and a hidden event
   answers as a missing one.
   The socket-coverage suite pins every WebSocket route, `WS /api/ws/agent-session` included. The approval-bypass
@@ -122,7 +133,8 @@ Run these before any merge:
   logs worker, the gateway and the agent worker may not ask. It then finds no form of any canary in any table, audit
   event, log record, API answer, vault door refusal, prompt sent to an agent's model, transcript row, session socket
   message, Valkey key or message, and no file in the old SSH key folder; the provider key
-  reaches the model only in the Authorization header. Every credential column holds only
+  reaches the model only in the Authorization header, and through the model relay it leaves the relay only towards
+  the provider. Every credential column holds only
   sealed blobs, only `app/vault/legacy.py` calls `auth_key()`, and only the re-seal imports it. Phase 6 adds the
   search index to its places to look. The secret-API suite sends a canary value
   through every secrets route and refusal and finds it in no answer, event, log or table; no response model has a
@@ -150,7 +162,8 @@ Run these before any merge:
   and a hidden server answers as a missing one, and so does a server of a group whose rule closes it to the
   session's agent profile, for every tool that names a server, with no canary in its event. The database-privilege
   suite also checks that the agent worker's role cannot read a provider key, a tool call, an approval, a secret value,
-  a vault key or the platform's SSH key, nor change or delete a transcript row.
+  a vault key or the platform's SSH key, nor change or delete a transcript row. It covers the model relay's role
+  `megooitadmin_relay` too: it reads only the columns a relayed request needs and writes only audit events.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
   `python tools/release/versions.py check`. `make release-check` runs `check` and `plan` and belongs to a release
   (step 6 below), because `plan` passes only there.
@@ -183,7 +196,9 @@ that file. CI does not replace the checks above: run them before you push.
   in: the entrypoint gives it the password of `DATABASE_GATEWAY_URL`, for the gateway service MITA-46 adds. The
   worker's role signs in too: the entrypoint gives it the password of `DATABASE_AGENT_URL`. A table either needs is
   granted in its migration and declared in `AGENT_GRANTS` or `GATEWAY_GRANTS` (column grants in `AGENT_COLUMN_GRANTS`
-  or `GATEWAY_COLUMN_GRANTS`) in `backend/tests/security/test_db_privileges.py`.
+  or `GATEWAY_COLUMN_GRANTS`) in `backend/tests/security/test_db_privileges.py`. The model relay's role
+  `megooitadmin_relay` comes from migration 0036; the entrypoint gives it the password of `DATABASE_RELAY_URL`. A
+  table it needs is declared in `RELAY_GRANTS` (column grants in `RELAY_COLUMN_GRANTS`).
 
 ## Safety
 

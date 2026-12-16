@@ -2,16 +2,22 @@
 
 from fastapi import APIRouter, FastAPI, WebSocket
 from gateway_helpers import gateway_settings
+from launcher_helpers import FakeRuntime, launcher_settings
+from relay_helpers import KEY
 from routes import api_routes, declared_actions, unaudited_routes, unknown_routes
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
 from test_socket_coverage import SOCKETS
 from vault_door_helpers import vault_settings
 
 from app.audit import audited
+from app.core.config import get_settings
 from app.executor.main import create_app as create_executor_app
 from app.executor.vault_door import create_vault_app
 from app.gateway.main import create_app as create_gateway_app
+from app.launcher.door import create_app as create_launcher_app
 from app.main import create_app
+from app.relay.main import create_app as create_relay_app
+from app.relay.upstream import UpstreamGuard
 from app.vault.crypto import generate_master_key
 
 # A POST, PUT, PATCH or DELETE route that needs no audit event, with the reason. Adding one is a visible
@@ -60,6 +66,35 @@ def test_the_gateway_app_has_exactly_its_two_routes():
         if method != "HEAD"
     }
     assert routes == {"POST /mcp", "GET /health"}
+
+
+def test_the_relay_app_has_exactly_its_routes():
+    # The relay writes its own events in its own transactions, so audited() does not apply: this pins its routes.
+    # The catch-all is a raw ASGI endpoint: Starlette gives it no methods, so it takes every one.
+    settings = get_settings().model_copy(update={"relay_session_key": KEY})
+    app = create_relay_app(settings, guard=UpstreamGuard([]))
+    routes = {
+        f"{method} {route.path}"
+        for route in app.routes
+        if isinstance(route, Route)
+        for method in (route.methods or {"*"})
+        if method != "HEAD"
+    }
+    assert routes == {"GET /health", "* /{path:path}"}
+
+
+def test_the_launcher_app_has_exactly_its_routes():
+    # The launcher has no database and records no event: this pins its routes. FastAPI adds HEAD to each GET route.
+    app = create_launcher_app(launcher_settings(), FakeRuntime(), "megooitadmin", "megooitadmin_sandbox")
+    routes = {
+        f"{method} {route.path}"
+        for route in app.routes
+        if isinstance(route, Route)
+        for method in route.methods
+        if method != "HEAD"
+    }
+    sockets = {f"WS {route.path}" for route in app.routes if isinstance(route, WebSocketRoute)}
+    assert routes | sockets == {"GET /health", "WS /sandbox"}
 
 
 def test_the_vault_door_has_exactly_its_twelve_routes():

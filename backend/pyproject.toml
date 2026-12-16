@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "MegooITAdmin backend API"
 requires-python = ">=3.12"
 dependencies = [
+    "aiodocker>=0.24",
     "alembic>=1.20.1",
     "argon2-cffi>=25.1.0",
     "asyncpg>=0.32.0",
@@ -19,6 +20,7 @@ dependencies = [
     "tzdata>=2026.6",
     "uvicorn[standard]>=0.54.0",
     "valkey>=6.2.0",
+    "websockets>=17.4",
 ]
 
 [dependency-groups]
@@ -27,7 +29,6 @@ dev = [
     "pytest-asyncio>=1.5.0",
     "pytest-xdist>=3.8.0",
     "pyyaml>=6.0.4",
-    "websockets>=17.4",
 ]
 
 [tool.uv]

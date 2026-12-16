@@ -10,13 +10,15 @@ from pathlib import Path
 import pytest
 
 MAKEFILE = Path(__file__).resolve().parents[2] / "Makefile"
-UP = "up -d --wait --wait-timeout 300"
+UP = "up -d --wait --wait-timeout 300 --remove-orphans"
 UP_BUILD = "up -d --build --wait --wait-timeout 300"
 TARGETS = ["up", "upgrade", "down", "logs", "migrate", "shell-backend", "migration", "test", "test-security", "release-check", "setup-code", "reset-mfa", "reset-password", "ssh-public-key", "ssh-commands-key", "fake-server-swap"]
 STACK_FILES = (
     "-f docker-compose.yml -f docker-compose.build.yml -f tools/fake-server/docker-compose.stack.yml"
-    " -f tools/fake-desktop/docker-compose.stack.yml"
+    " -f tools/fake-desktop/docker-compose.stack.yml -f docker-compose.sandboxes.yml"
+    " -f tools/sandbox/docker-compose.stack.yml"
 )
+SANDBOX_FILES = "-f docker-compose.yml -f docker-compose.sandboxes.yml"
 
 
 @pytest.fixture
@@ -171,6 +173,42 @@ def test_fake_server_swap_without_a_stack_runs_nothing(workdir):
     assert not (bin_dir / "ran").exists()
 
 
+@pytest.mark.parametrize(
+    "env", [None, "POSTGRES_PASSWORD=abc\n", "#SANDBOXES=on\n", "SANDBOXES=off\n", "SANDBOXES=onn\n"]
+)
+def test_without_sandboxes_on_the_real_instance_runs_only_docker_compose_yml(workdir, env):
+    if env is not None:
+        (workdir / ".env").write_text(env)
+    lines = make(workdir, "-n", "up").stdout.splitlines()
+    assert f"docker compose {UP}" in lines
+    assert "docker compose up -d --wait --wait-timeout 300 --remove-orphans" in lines
+    assert "docker-compose.sandboxes.yml" not in "\n".join(lines)
+    upgrade = make(workdir, "-n", "upgrade").stdout.splitlines()
+    assert "docker compose pull" in upgrade
+    assert f"docker compose {UP}" in upgrade
+    assert make(workdir, "-n", "down").stdout.splitlines() == ["docker compose down"]
+
+
+def test_sandboxes_on_adds_the_sandboxes_file_to_the_real_instance(workdir):
+    (workdir / ".env").write_text("POSTGRES_PASSWORD=abc\nSANDBOXES=on\nLAUNCHER_TOKEN=def\n")
+    compose = f"docker compose {SANDBOX_FILES}"
+    up = make(workdir, "-n", "up")
+    assert up.returncode == 0, up.stderr
+    assert f"{compose} {UP}" in up.stdout.splitlines()
+    upgrade = make(workdir, "-n", "upgrade").stdout.splitlines()
+    assert f"{compose} pull" in upgrade
+    assert f"{compose} {UP}" in upgrade
+    assert make(workdir, "-n", "down").stdout.splitlines() == [f"{compose} down"]
+    assert make(workdir, "-n", "logs").stdout.splitlines() == [f"{compose} logs -f"]
+
+
+def test_sandboxes_on_in_env_does_not_change_a_stack(workdir):
+    (workdir / ".env").write_text("SANDBOXES=on\n")
+    result = make(workdir, "-n", "down", "STACK=dev")
+    compose = f"docker compose -p megooitadmin-dev --env-file tools/stacks/dev.env {STACK_FILES}"
+    assert result.stdout.splitlines() == [f"{compose} down"]
+
+
 def test_down_keeps_the_database_volume(workdir):
     result = make(workdir, "-n", "down")
     assert result.stdout.splitlines() == ["docker compose down"]
@@ -228,9 +266,25 @@ AGENT_ADDED = [
     "Added VAULT_TOKEN_AGENT to .env: the agent worker asks the executor's vault door with it.",
 ]
 COMPLETE_AGENT = f"POSTGRES_AGENT_PASSWORD=stu\nVAULT_TOKEN_AGENT={'7' * 64}\n"
+# The sandboxes' four values come last: the relay's role password, its vault door token, the relay tokens' key and the
+# launcher's door token.
+RELAY_LINES = (
+    r"POSTGRES_RELAY_PASSWORD=[0-9a-f]{32}\nVAULT_TOKEN_RELAY=[0-9a-f]{64}\nRELAY_SESSION_KEY=[0-9a-f]{64}\n"
+    r"LAUNCHER_TOKEN=[0-9a-f]{64}\n"
+)
+RELAY_ADDED = [
+    "Added POSTGRES_RELAY_PASSWORD to .env: the model relay reads sessions as the restricted role megooitadmin_relay.",
+    "Added VAULT_TOKEN_RELAY to .env: the model relay asks the executor's vault door with it.",
+    "Added RELAY_SESSION_KEY to .env: the agent worker and the model relay sign and check relay tokens with it.",
+    "Added LAUNCHER_TOKEN to .env: the agent worker opens sandboxes at the launcher's door with it.",
+]
+COMPLETE_RELAY = (
+    f"POSTGRES_RELAY_PASSWORD=vwx\nVAULT_TOKEN_RELAY={'8' * 64}\nRELAY_SESSION_KEY={'9' * 64}\n"
+    f"LAUNCHER_TOKEN={'a' * 64}\n"
+)
 
 
-def test_the_env_rule_writes_seven_passwords_six_tokens_and_a_session_key_only_its_owner_can_read(workdir):
+def test_the_env_rule_writes_eight_passwords_eight_tokens_and_two_keys_only_its_owner_can_read(workdir):
     first = make(workdir, ".env")
     assert first.returncode == 0, first.stderr
     assert "Created .env" in first.stdout
@@ -243,12 +297,14 @@ def test_the_env_rule_writes_seven_passwords_six_tokens_and_a_session_key_only_i
         r"VAULT_TOKEN_BACKEND=([0-9a-f]{64})\nVAULT_TOKEN_COLLECTOR=([0-9a-f]{64})\nVAULT_TOKEN_LOGS=([0-9a-f]{64})\n"
         r"POSTGRES_GATEWAY_PASSWORD=([0-9a-f]{32})\nGATEWAY_SESSION_KEY=([0-9a-f]{64})\n"
         r"VAULT_TOKEN_GATEWAY=([0-9a-f]{64})\nEXECUTOR_TOKEN=([0-9a-f]{64})\n"
-        r"POSTGRES_AGENT_PASSWORD=([0-9a-f]{32})\nVAULT_TOKEN_AGENT=([0-9a-f]{64})\n",
+        r"POSTGRES_AGENT_PASSWORD=([0-9a-f]{32})\nVAULT_TOKEN_AGENT=([0-9a-f]{64})\n"
+        r"POSTGRES_RELAY_PASSWORD=([0-9a-f]{32})\nVAULT_TOKEN_RELAY=([0-9a-f]{64})\n"
+        r"RELAY_SESSION_KEY=([0-9a-f]{64})\nLAUNCHER_TOKEN=([0-9a-f]{64})\n",
         env_file.read_text(),
     )
     assert match
-    assert len({match.group(i) for i in (1, 2, 3, 4, 5, 9, 13)}) == 7
-    assert len({match.group(i) for i in (6, 7, 8, 10, 11, 12, 14)}) == 7
+    assert len({match.group(i) for i in (1, 2, 3, 4, 5, 9, 13, 15)}) == 8
+    assert len({match.group(i) for i in (6, 7, 8, 10, 11, 12, 14, 16, 17, 18)}) == 10
     assert "AUTH_SECRET_KEY" not in first.stdout
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
@@ -266,13 +322,13 @@ def test_the_env_rule_adds_the_api_password_to_an_older_env(workdir):
     assert "Added POSTGRES_COLLECTOR_PASSWORD" in result.stdout
     assert "Added POSTGRES_LOGS_PASSWORD" in result.stdout
     assert "Added POSTGRES_EXECUTOR_PASSWORD" in result.stdout
-    added_lines = [*VAULT_TOKEN_ADDED, *GATEWAY_ADDED, EXECUTOR_TOKEN_ADDED, *AGENT_ADDED]
+    added_lines = [*VAULT_TOKEN_ADDED, *GATEWAY_ADDED, EXECUTOR_TOKEN_ADDED, *AGENT_ADDED, *RELAY_ADDED]
     assert all(line in result.stdout for line in added_lines)
     content = env_file.read_text()
     assert content.startswith(original)
     added = (
         r"POSTGRES_API_PASSWORD=[0-9a-f]{32}\n" + COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES
-        + GATEWAY_LINES + EXECUTOR_TOKEN_LINE + AGENT_LINES
+        + GATEWAY_LINES + EXECUTOR_TOKEN_LINE + AGENT_LINES + RELAY_LINES
     )
     assert re.fullmatch(added, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
@@ -292,7 +348,7 @@ def test_the_env_rule_adds_no_key_to_an_env_with_both_passwords(workdir):
     assert content.startswith(original)
     added = (
         COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES + GATEWAY_LINES + EXECUTOR_TOKEN_LINE
-        + AGENT_LINES
+        + AGENT_LINES + RELAY_LINES
     )
     assert re.fullmatch(added, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
@@ -306,7 +362,7 @@ def test_the_env_rule_puts_the_added_line_on_a_line_of_its_own(workdir):
     assert result.returncode == 0, result.stderr
     added = (
         r"POSTGRES_API_PASSWORD=[0-9a-f]{32}\n" + COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES
-        + GATEWAY_LINES + EXECUTOR_TOKEN_LINE + AGENT_LINES
+        + GATEWAY_LINES + EXECUTOR_TOKEN_LINE + AGENT_LINES + RELAY_LINES
     )
     assert re.fullmatch(r"POSTGRES_PASSWORD=abc\n" + added, env_file.read_text())
 
@@ -326,12 +382,13 @@ def test_the_env_rule_adds_only_the_collector_password_to_an_env_without_it(work
         *GATEWAY_ADDED,
         EXECUTOR_TOKEN_ADDED,
         *AGENT_ADDED,
+        *RELAY_ADDED,
     ]
     content = env_file.read_text()
     assert content.startswith(original)
     added = (
         COLLECTOR_LINE + LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES + GATEWAY_LINES + EXECUTOR_TOKEN_LINE
-        + AGENT_LINES
+        + AGENT_LINES + RELAY_LINES
     )
     assert re.fullmatch(added, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
@@ -352,10 +409,13 @@ def test_the_env_rule_adds_only_the_logs_password_to_an_env_without_it(workdir):
         *GATEWAY_ADDED,
         EXECUTOR_TOKEN_ADDED,
         *AGENT_ADDED,
+        *RELAY_ADDED,
     ]
     content = env_file.read_text()
     assert content.startswith(original)
-    added = LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES + GATEWAY_LINES + EXECUTOR_TOKEN_LINE + AGENT_LINES
+    added = (
+        LOGS_LINE + EXECUTOR_LINE + VAULT_TOKEN_LINES + GATEWAY_LINES + EXECUTOR_TOKEN_LINE + AGENT_LINES + RELAY_LINES
+    )
     assert re.fullmatch(added, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
@@ -377,10 +437,11 @@ def test_the_env_rule_adds_only_the_executor_password_to_an_env_without_it(workd
         *GATEWAY_ADDED,
         EXECUTOR_TOKEN_ADDED,
         *AGENT_ADDED,
+        *RELAY_ADDED,
     ]
     content = env_file.read_text()
     assert content.startswith(original)
-    added = EXECUTOR_LINE + VAULT_TOKEN_LINES + GATEWAY_LINES + EXECUTOR_TOKEN_LINE + AGENT_LINES
+    added = EXECUTOR_LINE + VAULT_TOKEN_LINES + GATEWAY_LINES + EXECUTOR_TOKEN_LINE + AGENT_LINES + RELAY_LINES
     assert re.fullmatch(added, content[len(original) :])
     assert env_file.stat().st_mode & 0o777 == 0o600
     assert_a_second_run_changes_nothing(workdir)
@@ -394,7 +455,7 @@ def test_the_env_rule_adds_only_the_missing_vault_token_to_an_older_env(workdir,
     original = (
         "POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=def\nPOSTGRES_COLLECTOR_PASSWORD=ghi\nPOSTGRES_LOGS_PASSWORD=jkl\n"
         f"POSTGRES_EXECUTOR_PASSWORD=mno\nAUTH_SECRET_KEY={'0f' * 32}\n" + "".join(tokens)
-        + COMPLETE_GATEWAY + COMPLETE_EXECUTOR_TOKEN + COMPLETE_AGENT
+        + COMPLETE_GATEWAY + COMPLETE_EXECUTOR_TOKEN + COMPLETE_AGENT + COMPLETE_RELAY
     )
     env_file.write_text(original)
     env_file.chmod(0o600)
@@ -416,7 +477,7 @@ def test_the_env_rule_adds_only_the_missing_gateway_line_to_an_older_env(workdir
     original = (
         "POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=def\nPOSTGRES_COLLECTOR_PASSWORD=ghi\nPOSTGRES_LOGS_PASSWORD=jkl\n"
         f"POSTGRES_EXECUTOR_PASSWORD=mno\nAUTH_SECRET_KEY={'0f' * 32}\n" + COMPLETE_VAULT_TOKENS + "".join(lines)
-        + COMPLETE_EXECUTOR_TOKEN + COMPLETE_AGENT
+        + COMPLETE_EXECUTOR_TOKEN + COMPLETE_AGENT + COMPLETE_RELAY
     )
     env_file.write_text(original)
     env_file.chmod(0o600)
@@ -436,7 +497,7 @@ def test_the_env_rule_adds_only_the_executor_token_to_an_env_without_it(workdir)
     original = (
         "POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=def\nPOSTGRES_COLLECTOR_PASSWORD=ghi\nPOSTGRES_LOGS_PASSWORD=jkl\n"
         f"POSTGRES_EXECUTOR_PASSWORD=mno\nAUTH_SECRET_KEY={'0f' * 32}\n" + COMPLETE_VAULT_TOKENS + COMPLETE_GATEWAY
-        + COMPLETE_AGENT
+        + COMPLETE_AGENT + COMPLETE_RELAY
     )
     env_file.write_text(original)
     env_file.chmod(0o600)
@@ -458,7 +519,7 @@ def test_the_env_rule_adds_only_the_missing_agent_line_to_an_older_env(workdir, 
     original = (
         "POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=def\nPOSTGRES_COLLECTOR_PASSWORD=ghi\nPOSTGRES_LOGS_PASSWORD=jkl\n"
         f"POSTGRES_EXECUTOR_PASSWORD=mno\nAUTH_SECRET_KEY={'0f' * 32}\n" + COMPLETE_VAULT_TOKENS + COMPLETE_GATEWAY
-        + COMPLETE_EXECUTOR_TOKEN + "".join(lines)
+        + COMPLETE_EXECUTOR_TOKEN + "".join(lines) + COMPLETE_RELAY
     )
     env_file.write_text(original)
     env_file.chmod(0o600)
@@ -473,11 +534,76 @@ def test_the_env_rule_adds_only_the_missing_agent_line_to_an_older_env(workdir, 
     assert_a_second_run_changes_nothing(workdir)
 
 
+@pytest.mark.parametrize(
+    "missing", [0, 1, 2, 3], ids=["relay_password", "vault_token", "relay_session_key", "launcher_token"]
+)
+def test_the_env_rule_adds_only_the_missing_sandbox_line_to_an_older_env(workdir, missing):
+    env_file = workdir / ".env"
+    lines = COMPLETE_RELAY.splitlines(keepends=True)
+    name = lines.pop(missing).split("=", 1)[0]
+    original = (
+        "POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=def\nPOSTGRES_COLLECTOR_PASSWORD=ghi\nPOSTGRES_LOGS_PASSWORD=jkl\n"
+        f"POSTGRES_EXECUTOR_PASSWORD=mno\nAUTH_SECRET_KEY={'0f' * 32}\n" + COMPLETE_VAULT_TOKENS + COMPLETE_GATEWAY
+        + COMPLETE_EXECUTOR_TOKEN + COMPLETE_AGENT + "".join(lines)
+    )
+    env_file.write_text(original)
+    env_file.chmod(0o600)
+    result = make(workdir, ".env")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [RELAY_ADDED[missing]]
+    content = env_file.read_text()
+    assert content.startswith(original)
+    length = 32 if missing == 0 else 64
+    assert re.fullmatch(rf"{name}=[0-9a-f]{{{length}}}\n", content[len(original) :])
+    assert env_file.stat().st_mode & 0o777 == 0o600
+    assert_a_second_run_changes_nothing(workdir)
+
+
+def test_the_env_rule_adds_the_four_sandbox_values_to_an_older_env(workdir):
+    # An install from before the sandboxes: every other value is there, and only the four are appended, in order.
+    env_file = workdir / ".env"
+    original = (
+        "POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=def\nPOSTGRES_COLLECTOR_PASSWORD=ghi\nPOSTGRES_LOGS_PASSWORD=jkl\n"
+        "POSTGRES_EXECUTOR_PASSWORD=mno\n" + COMPLETE_VAULT_TOKENS + COMPLETE_GATEWAY + COMPLETE_EXECUTOR_TOKEN
+        + COMPLETE_AGENT
+    )
+    env_file.write_text(original)
+    env_file.chmod(0o600)
+    result = make(workdir, ".env")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == RELAY_ADDED
+    content = env_file.read_text()
+    assert content.startswith(original)
+    match = re.fullmatch(
+        r"POSTGRES_RELAY_PASSWORD=[0-9a-f]{32}\nVAULT_TOKEN_RELAY=([0-9a-f]{64})\n"
+        r"RELAY_SESSION_KEY=([0-9a-f]{64})\nLAUNCHER_TOKEN=([0-9a-f]{64})\n",
+        content[len(original) :],
+    )
+    assert match
+    assert len(set(match.groups())) == 3
+    assert env_file.stat().st_mode & 0o777 == 0o600
+    assert_a_second_run_changes_nothing(workdir)
+
+
+@pytest.mark.parametrize("stack", ["dev", "e2e"])
+def test_the_stack_env_files_hold_the_sandbox_values(stack):
+    env_file = MAKEFILE.parent / "tools" / "stacks" / f"{stack}.env"
+    values = dict(
+        line.split("=", 1) for line in env_file.read_text().splitlines() if line and not line.startswith("#")
+    )
+    assert values["POSTGRES_RELAY_PASSWORD"].isalnum()
+    assert values["POSTGRES_RELAY_PASSWORD"] != values["POSTGRES_AGENT_PASSWORD"]
+    secrets = {name: value for name, value in values.items() if name.endswith(("_TOKEN", "_KEY")) or "_TOKEN_" in name}
+    for name in ("VAULT_TOKEN_RELAY", "RELAY_SESSION_KEY", "LAUNCHER_TOKEN"):
+        assert len(values[name]) >= 32, name
+    assert len(set(secrets.values())) == len(secrets)
+
+
 def test_the_env_rule_leaves_a_complete_env_untouched(workdir):
     complete = (
         "POSTGRES_PASSWORD=abc\nPOSTGRES_API_PASSWORD=def\nPOSTGRES_COLLECTOR_PASSWORD=ghi\nPOSTGRES_LOGS_PASSWORD=jkl\n"
         f"POSTGRES_EXECUTOR_PASSWORD=mno\nAUTH_SECRET_KEY={'0f' * 32}\n" + COMPLETE_VAULT_TOKENS
-        + COMPLETE_GATEWAY + COMPLETE_EXECUTOR_TOKEN + COMPLETE_AGENT
+        + COMPLETE_GATEWAY + COMPLETE_EXECUTOR_TOKEN + COMPLETE_AGENT + COMPLETE_RELAY
     )
     (workdir / ".env").write_text(complete)
     assert_a_second_run_changes_nothing(workdir)

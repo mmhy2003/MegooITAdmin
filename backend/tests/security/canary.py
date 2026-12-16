@@ -4,8 +4,10 @@ A canary is a fresh random value planted as a credential. After the features ran
 to look for every form of every canary (forms() of test_secret_leak.py) and fails on the first one it finds. A canary
 may be only where the design allows it: the executor's memory, the vault door's answer to an allowed caller, the
 handshake to guacd, the outgoing message to the mail server, the webhook or Telegram, the enrolment answer that
-shows a new authenticator secret once (Seen.allowed), and the Authorization header of a request to an agent's model,
-which carries the provider key. None of those is a place to look; the bodies of those requests, the prompts, are."""
+shows a new authenticator secret once (Seen.allowed), the Authorization header of a request to an agent's model,
+which carries the provider key, and the Authorization (or API key) header of the model relay's request to a provider,
+which carries it in place of the relay token. None of those is a place to look; the bodies of those requests, the
+prompts, are, and so are the relay's answers to a sandbox, through a watched client (api_answers)."""
 
 import asyncio
 import base64

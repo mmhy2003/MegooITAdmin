@@ -1,0 +1,106 @@
+# The sandboxes of the ACP agents, added to docker-compose.yml when .env has the line SANDBOXES=on (see the
+# Makefile). The dev and e2e stacks and the stack check always add it. It needs Docker Engine 28 or newer: the sandbox
+# network then has no address on the Docker host. YAML anchors do not cross files, so each healthcheck is written in
+# full.
+services:
+  launcher:
+    # The backend's image with another command: the sandbox launcher, the only service that holds the Docker socket.
+    # On its door (the alias launcher-door, port 8300, on launch, which only the agent worker joins too) it takes the
+    # worker's request with LAUNCHER_TOKEN and starts one throwaway sandbox for one agent session: only an image on
+    # its agent list, on sandbox, with no mount, no key and an empty /workspace. It removes the sandbox when the
+    # session ends. It runs as root for the socket, with every capability dropped and a read-only root. It holds no
+    # database URL, no vault token, no session key and no Valkey URL.
+    image: ghcr.io/mmhy2003/megooitadmin-backend:${MEGOOITADMIN_VERSION:-latest}
+    restart: unless-stopped
+    entrypoint: ["python", "-m", "app.launcher"]
+    user: "0:0"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp]
+    # Time to remove the live sandboxes on stop.
+    stop_grace_period: 30s
+    environment:
+      LAUNCHER_TOKEN: ${LAUNCHER_TOKEN:?LAUNCHER_TOKEN is not set. Run make up or see .env.example}
+      # The agent images of the same release.
+      LAUNCHER_IMAGE_TAG: ${MEGOOITADMIN_VERSION:-latest}
+    volumes:
+      # A missing socket stops the start instead of making an empty folder: set DOCKER_SOCKET in .env to its path.
+      - type: bind
+        source: ${DOCKER_SOCKET:-/var/run/docker.sock}
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+    networks:
+      launch:
+        aliases: [launcher-door]
+    healthcheck:
+      # Passes while the door answers on launch.
+      test: ["CMD", "python", "-m", "app.launcher.health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  relay:
+    # The backend's image with another command: the model relay, the sandboxes' only way to their model. It answers
+    # on sandbox (the alias model-relay, port 8400) a request that carries a relay token, the session's ID signed with
+    # RELAY_SESSION_KEY, where an API key would go. It reads the session as its own role on core, opens the profile's
+    # provider key at the vault door on vault, the only thing the door gives it, and sends the request to the
+    # profile's API base on relay_egress, which no other service joins. A sandbox never holds a provider key.
+    image: ghcr.io/mmhy2003/megooitadmin-backend:${MEGOOITADMIN_VERSION:-latest}
+    restart: unless-stopped
+    entrypoint: ["python", "-m", "app.relay"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://megooitadmin_relay:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
+      RELAY_SESSION_KEY: ${RELAY_SESSION_KEY:?RELAY_SESSION_KEY is not set. Run make up or see .env.example}
+      # The relay's own token for the executor's vault door.
+      VAULT_TOKEN: ${VAULT_TOKEN_RELAY:?VAULT_TOKEN_RELAY is not set. Run make up or see .env.example}
+      VAULT_DOOR_URL: http://vault-door:8101
+    networks:
+      sandbox:
+        aliases: [model-relay]
+      core: {}
+      vault: {}
+      relay_egress: {}
+    depends_on:
+      # A healthy backend has run the migrations and set this role's password.
+      backend:
+        condition: service_healthy
+    healthcheck:
+      # Passes while the relay answers on its sandbox address and reaches the database.
+      test: ["CMD", "python", "-m", "app.relay.health"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
+  agent:
+    # The worker opens sandboxes at the launcher's door on launch, and signs each one's relay token.
+    environment:
+      LAUNCHER_URL: ws://launcher-door:8300
+      LAUNCHER_TOKEN: ${LAUNCHER_TOKEN:?LAUNCHER_TOKEN is not set. Run make up or see .env.example}
+      RELAY_SESSION_KEY: ${RELAY_SESSION_KEY:?RELAY_SESSION_KEY is not set. Run make up or see .env.example}
+    networks: [launch]
+
+  executor:
+    environment:
+      VAULT_TOKEN_RELAY: ${VAULT_TOKEN_RELAY:?VAULT_TOKEN_RELAY is not set. Run make up or see .env.example}
+
+  backend:
+    environment:
+      # The entrypoint gives the relay's role this password, then unsets it before the server starts.
+      DATABASE_RELAY_URL: postgresql+asyncpg://megooitadmin_relay:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
+
+networks:
+  # The agent worker and the launcher only.
+  launch:
+    internal: true
+  # The relay only: its way to the models.
+  relay_egress: {}
+  # Isolated: the bridge has no address on the Docker host, so a sandbox reaches no service of the host, only the
+  # gateway and the relay.
+  sandbox:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

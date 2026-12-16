@@ -3,9 +3,10 @@
 `megoocolab-runner services run test -- uv run pytest` starts that database and sets TEST_DATABASE_URL, the URL
 the app serves with, TEST_DATABASE_OWNER_URL, the owner's URL that Alembic migrates with,
 TEST_DATABASE_COLLECTOR_URL, the collector role's URL, TEST_DATABASE_LOGS_URL, the logs role's URL,
-TEST_DATABASE_EXECUTOR_URL, the executor role's URL, TEST_DATABASE_GATEWAY_URL, the gateway role's URL, and
-TEST_DATABASE_AGENT_URL, the agent worker's role's URL. The set also starts Valkey and sets TEST_VALKEY_URL, passed on as VALKEY_URL. Under -n, worker gwK first takes the variables
-of its own extra set test-K (see worker_sets.py), so it reads that set's TEST_* instead.
+TEST_DATABASE_EXECUTOR_URL, the executor role's URL, TEST_DATABASE_GATEWAY_URL, the gateway role's URL,
+TEST_DATABASE_AGENT_URL, the agent worker's role's URL, and TEST_DATABASE_RELAY_URL, the model relay's role's URL.
+The set also starts Valkey and sets TEST_VALKEY_URL, passed on as VALKEY_URL. Under -n, worker gwK first takes the
+variables of its own extra set test-K (see worker_sets.py), so it reads that set's TEST_* instead.
 """
 
 import os
@@ -93,6 +94,7 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["DATABASE_EXECUTOR_URL"] = _test_url("TEST_DATABASE_EXECUTOR_URL")
     os.environ["DATABASE_GATEWAY_URL"] = _test_url("TEST_DATABASE_GATEWAY_URL")
     os.environ["DATABASE_AGENT_URL"] = _test_url("TEST_DATABASE_AGENT_URL")
+    os.environ["DATABASE_RELAY_URL"] = _test_url("TEST_DATABASE_RELAY_URL")
     os.environ["VALKEY_URL"] = _required("TEST_VALKEY_URL")
     os.environ["DB_NULL_POOL"] = "true"
     os.environ["AUTH_SECRET_KEY"] = TEST_AUTH_SECRET_KEY
@@ -169,10 +171,11 @@ async def owner_call(sql: str) -> None:
 
 
 def upgrade_to_head() -> None:
-    """Migrates as the owner, then sets the API, collector, logs, executor, gateway and agent worker roles' passwords,
-    as the entrypoint does. Sync: Alembic's env.py runs its own event loop. A downgrade below 0003 drops the API role,
-    one below 0009 the collector role, one below 0012 the logs role, one below 0020 the executor role and one below
-    0024 the gateway and agent worker roles, so every way back to head goes through here."""
+    """Migrates as the owner, then sets the API, collector, logs, executor, gateway, agent worker and model relay
+    roles' passwords, as the entrypoint does. Sync: Alembic's env.py runs its own event loop. A downgrade below 0003
+    drops the API role, one below 0009 the collector role, one below 0012 the logs role, one below 0020 the executor
+    role, one below 0024 the gateway and agent worker roles and one below 0036 the relay's role, so every way back to
+    head goes through here."""
     from alembic import command
     from alembic.config import Config
 
@@ -183,6 +186,7 @@ def upgrade_to_head() -> None:
         sync_executor_role_password,
         sync_gateway_role_password,
         sync_logs_role_password,
+        sync_relay_role_password,
     )
 
     command.upgrade(Config(str(ALEMBIC_INI)), "head")
@@ -192,6 +196,7 @@ def upgrade_to_head() -> None:
     sync_executor_role_password()
     sync_gateway_role_password()
     sync_agent_role_password()
+    sync_relay_role_password()
 
 
 @pytest.fixture(scope="session")
@@ -365,6 +370,17 @@ async def gateway_sessions(database_at_head):
     from sqlalchemy.pool import NullPool
 
     engine = create_async_engine(os.environ["DATABASE_GATEWAY_URL"], poolclass=NullPool)
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+@pytest.fixture
+async def relay_sessions(database_at_head):
+    """Sessions as megooitadmin_relay, the model relay's role."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    engine = create_async_engine(os.environ["DATABASE_RELAY_URL"], poolclass=NullPool)
     yield async_sessionmaker(engine, expire_on_commit=False)
     await engine.dispose()
 
