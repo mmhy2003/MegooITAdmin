@@ -28,7 +28,7 @@ HOP_BY_HOP = frozenset(
     }
 )
 
-NOT_SENT = HOP_BY_HOP | {"authorization", *CREDENTIAL_HEADERS, "cookie", "host", "content-length"}
+NOT_SENT = HOP_BY_HOP | {"authorization", *CREDENTIAL_HEADERS, "cookie", "host", "content-length", "accept-encoding"}
 NOT_RETURNED = HOP_BY_HOP | {"content-length", "set-cookie"}
 
 ROUTES = Path("/proc/net/route")
@@ -76,9 +76,11 @@ def credential_of(headers: Headers) -> tuple[str, str] | None:
 
 
 def outgoing_headers(headers: list[tuple[bytes, bytes]], header_name: str, key: str) -> list[tuple[str, str]]:
-    """The sandbox's headers without its credentials, cookies or hop headers, and the real key in `header_name`."""
+    """The sandbox's headers without its credentials, cookies or hop headers, and the real key in `header_name`.
+    The provider is asked for an uncompressed answer (`Accept-Encoding: identity`), so the relay can read its usage."""
     kept = [(name, value) for name, value in _decoded(headers) if name not in NOT_SENT]
-    return [*kept, (header_name, f"Bearer {key}" if header_name == "authorization" else key)]
+    key_header = (header_name, f"Bearer {key}" if header_name == "authorization" else key)
+    return [*kept, key_header, ("accept-encoding", "identity")]
 
 
 def response_headers(headers: Headers) -> list[tuple[str, str]]:

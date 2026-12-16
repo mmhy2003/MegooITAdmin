@@ -1,6 +1,7 @@
 """From a checked relay token to what the relay serves: the session's profile, its API base and when its key last
-changed. It is read again at every request, so an ended session, a disabled person or a changed profile applies to the
-next one. Only the columns the relay's role may select are read, never a whole row."""
+changed. It also reads the profile's token budget and the session's usage count. It is read again at every request, so
+an ended session, a disabled person or a changed profile applies to the next one. Only the columns the relay's role may
+select are read, never a whole row."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -11,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.models import AgentProfile, AgentSession
 from app.auth.models import User
+from app.relay import usage_count
 
 INVALID_TOKEN = "invalid_token"
 SESSION_ENDED = "session_ended"
@@ -18,6 +20,8 @@ PERSON_DISABLED = "person_disabled"
 NO_PROFILE = "no_profile"
 NO_UPSTREAM = "no_upstream"
 NO_KEY = "no_key"
+TOKEN_BUDGET = "token_budget"
+UNCOUNTED_API = "uncounted_api"
 
 
 @dataclass(frozen=True)
@@ -26,6 +30,8 @@ class Served:
     profile_id: UUID
     api_base: str
     key_changed_at: datetime
+    token_budget: int | None
+    tokens_used: int
 
 
 class Refused(Exception):
@@ -52,7 +58,7 @@ async def served(db: AsyncSession, session_id: UUID) -> Served:
         raise Refused(PERSON_DISABLED, 403)
     profile = None
     if session.agent_profile_id is not None:
-        query = select(AgentProfile.api_base, AgentProfile.key_changed_at).where(
+        query = select(AgentProfile.api_base, AgentProfile.key_changed_at, AgentProfile.token_budget).where(
             AgentProfile.id == session.agent_profile_id
         )
         profile = (await db.execute(query)).one_or_none()
@@ -62,4 +68,11 @@ async def served(db: AsyncSession, session_id: UUID) -> Served:
         raise Refused(NO_UPSTREAM, 409)
     if profile.key_changed_at is None:
         raise Refused(NO_KEY, 409)
-    return Served(session_id, session.agent_profile_id, profile.api_base, profile.key_changed_at)
+    return Served(
+        session_id,
+        session.agent_profile_id,
+        profile.api_base,
+        profile.key_changed_at,
+        profile.token_budget,
+        await usage_count.tokens_used(db, session_id),
+    )

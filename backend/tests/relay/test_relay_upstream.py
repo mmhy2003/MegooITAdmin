@@ -67,22 +67,30 @@ SENT = _raw(
     ("content-type", "application/json"),
     ("anthropic-version", "2023-06-01"),
     ("accept", "text/event-stream"),
+    ("Accept-Encoding", "gzip, br"),
 )
 
 
-def test_every_credential_and_hop_header_is_removed_and_the_key_goes_back_in_its_header():
+def test_every_credential_and_hop_header_is_removed_the_key_goes_back_and_no_compression_is_asked_for():
     assert upstream.outgoing_headers(SENT, "x-api-key", "KEY") == [
         ("content-type", "application/json"),
         ("anthropic-version", "2023-06-01"),
         ("accept", "text/event-stream"),
         ("x-api-key", "KEY"),
+        ("accept-encoding", "identity"),
     ]
 
 
 def test_the_key_goes_back_as_a_bearer_for_authorization():
     headers = upstream.outgoing_headers(SENT, "authorization", "KEY")
-    assert headers[-1] == ("authorization", "Bearer KEY")
-    assert [name for name, _ in headers] == ["content-type", "anthropic-version", "accept", "authorization"]
+    assert headers[-2] == ("authorization", "Bearer KEY")
+    assert [name for name, _ in headers] == [
+        "content-type",
+        "anthropic-version",
+        "accept",
+        "authorization",
+        "accept-encoding",
+    ]
 
 
 def test_the_answer_loses_its_hop_headers_its_length_and_its_cookies():

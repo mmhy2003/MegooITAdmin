@@ -44,7 +44,7 @@ async def upstream():
 @pytest.fixture
 async def setup(vault_door, upstream) -> Setup:
     person = await make_person("relay@example.com")
-    profile_id = await make_profile(api_base=upstream.url + "/v1", key=CANARY)
+    profile_id = await make_profile(api_base=upstream.url + "/v1", key=CANARY, token_budget=None)
     session_id = await make_session(person, profile_id)
     return Setup(upstream, session_id, tokens.make(KEY, session_id))
 

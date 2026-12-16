@@ -1,9 +1,12 @@
 """The model relay's HTTP app: every method and path but GET /health goes to the forwarder. It is not part of
 app.main, and it serves no documentation.
 
-The forwarder checks the path, the relay token and the session, reads the body, opens the profile's key and resolves
-the API base's host once. It then sends the same method, path, query and body to that address with the real key in the
-header the token came in, and streams the answer back as it comes, a redirect included. Every refusal is
+The forwarder checks the path, the relay token and the session, and reads the body. While the profile has a token
+budget, a session whose usage count has reached it is refused, and so is a generating request to an API family the
+relay cannot count. A streaming Chat Completions request is asked for its usage. The forwarder then opens the
+profile's key and resolves the API base's host once. It then sends the same method, path, query and body to that
+address with the real key in the header the token came in, and streams the answer back as it comes, a redirect
+included. Every refusal is
 {"error": reason}; a refused token is audited. A request is logged as one line: its session, method, status and sizes,
 never a body, a header or a query."""
 
@@ -23,8 +26,8 @@ from starlette.types import Receive, Scope, Send
 from app.audit import record, source_of
 from app.core.config import Settings
 from app.core.db import SessionLocal
-from app.relay import audit, identity, tokens, upstream
-from app.relay.identity import INVALID_TOKEN, NO_KEY, NO_UPSTREAM, Refused, Served
+from app.relay import audit, identity, tokens, upstream, usage
+from app.relay.identity import INVALID_TOKEN, NO_KEY, NO_UPSTREAM, TOKEN_BUDGET, UNCOUNTED_API, Refused, Served
 from app.relay.keys import KeyCache
 from app.relay.upstream import NotAllowed, Unresolved, UpstreamGuard
 from app.vault.crypto import VaultError
@@ -124,6 +127,16 @@ class Forwarder:
             return
         if body is None:
             return
+        method, path = scope["method"], scope["path"]
+        family = usage.family_of(method, path)
+        if served.token_budget is not None:
+            if served.tokens_used >= served.token_budget:
+                await _refuse(scope, receive, send, TOKEN_BUDGET, 409)
+                return
+            if family is None and not usage.passes_uncounted(method, path):
+                await _refuse(scope, receive, send, UNCOUNTED_API, 409)
+                return
+        body = usage.with_usage_option(family, body)
         try:
             key = await self.keys.get(served.profile_id, served.key_changed_at)
         except OpeningNotFound:
