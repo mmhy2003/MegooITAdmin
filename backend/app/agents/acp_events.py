@@ -8,7 +8,8 @@ with calls is followed by an empty row. A turn cut short by a limit or a failure
 
 The ACP client hands over only message pieces, tool calls and their ends: the agent's thoughts and plans never reach
 this module. Tool results and arguments are cut at 32 KiB of JSON, and the turn's two tokens (the gateway session's
-and the relay's) are replaced wherever they appear in text, arguments or results. Pure: no I/O."""
+and the relay's) are replaced wherever they appear in text, arguments or results. As a token can come split across
+message pieces, the shown text holds back a tail that may be the start of one until more text comes. Pure: no I/O."""
 
 import json
 from collections.abc import Sequence
@@ -86,12 +87,13 @@ class Assembler:
         self._secrets = tuple(secret for secret in secrets if secret)
         self._calls: dict[str, _Call] = {}
         self._text: list[str] = []
+        self._shown = 0  # how much of the group's text was shown
         self._group: list[str] = []  # the call IDs of the group, in the order they were reported
 
     def feed(self, update: Update) -> list[AgentWriting | AgentSaid | ToolAnswered]:
         if isinstance(update, MessagePiece):
             self._text.append(update.text)
-            return [AgentWriting(scrub(update.text, self._secrets))]
+            return self._writing()
         if isinstance(update, ToolReported):
             self._report(update)
             return []
@@ -107,12 +109,32 @@ class Assembler:
         """A limit or a failure ended the turn: a group with calls stays, bare text is dropped."""
         events = [self._said()] if self._group else []
         self._text.clear()
+        self._shown = 0
         return events
 
     def arguments(self, call_id: str) -> Any:
         """The call's arguments as the agent reported them, or None for an unknown call."""
         call = self._calls.get(call_id)
         return call.arguments if call else None
+
+    def _writing(self) -> list[AgentWriting | AgentSaid | ToolAnswered]:
+        """The group's text not shown yet, short of a tail that may be the start of a token: a token can come split
+        across pieces. The tail is shown with the next piece, or only in the row."""
+        text = "".join(self._text)
+        hold = max((len(secret) for secret in self._secrets), default=1) - 1
+        end = len(text) - hold
+        moved = True
+        while moved:  # never end inside a whole token
+            moved = False
+            for secret in self._secrets:
+                start = text.find(secret, max(self._shown, end - len(secret) + 1))
+                if start != -1 and start < end:
+                    end, moved = start, True
+        if end <= self._shown:
+            return []
+        piece = text[self._shown : end]
+        self._shown = end
+        return [AgentWriting(scrub(piece, self._secrets))]
 
     def _report(self, update: ToolReported) -> None:
         call = self._calls.get(update.call_id)
@@ -152,6 +174,7 @@ class Assembler:
         for call_id in self._group:
             self._calls[call_id].emitted = True
         self._text.clear()
+        self._shown = 0
         self._group.clear()
         return AgentSaid(text, calls, 0, 0, None)
 

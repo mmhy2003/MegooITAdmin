@@ -169,7 +169,7 @@ def test_the_turns_tokens_are_removed_everywhere():
         ToolFinished("c1", False, {"seen": ["tok-b", "tok-a and tok-b"]}),
     )
 
-    assert events[0] == AgentWriting(f"I hold {REMOVED}")
+    assert events[0] == AgentWriting("I hold ")  # a token at the end is held until more text comes
     assert events[1] == _said(
         f"I hold {REMOVED}",
         ToolCallAsked("c1", "run_command", {"env": {"T": REMOVED}, "args": ["x", REMOVED], REMOVED: 1}),
@@ -177,6 +177,30 @@ def test_the_turns_tokens_are_removed_everywhere():
     assert events[2].answer == {"seen": [REMOVED, f"{REMOVED} and {REMOVED}"]}
     dumped = json.dumps([repr(event) for event in events])
     assert "tok-a" not in dumped and "tok-b" not in dumped
+
+
+def test_a_token_split_across_pieces_is_never_shown():
+    assembler = Assembler(["tok-a"])
+
+    events = _feed(assembler, MessagePiece("I hold tok-"), MessagePiece("a."), MessagePiece(" Then tok"))
+    shown = "".join(event.text for event in events)
+
+    assert "tok-a" not in shown
+    assert shown == f"I hold {REMOVED}. Then"
+    assert assembler.close() == [_said(f"I hold {REMOVED}. Then tok")]
+
+
+def test_a_piece_without_a_token_is_shown_whole_when_there_are_none():
+    assembler = Assembler([])
+
+    assert _feed(assembler, MessagePiece("tok-")) == [AgentWriting("tok-")]
+
+
+def test_a_second_finish_of_a_call_is_ignored():
+    assembler = Assembler([])
+    _feed(assembler, ToolReported("c1", "list_servers", {}), ToolFinished("c1", False, []))
+
+    assert assembler.feed(ToolFinished("c1", True, {"error": "again"})) == []
 
 
 def test_arguments_returns_what_was_reported():
