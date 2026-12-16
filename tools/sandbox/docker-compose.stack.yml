@@ -1,6 +1,7 @@
 # The sandboxes of the stack set and of make up STACK=dev|e2e, added after docker-compose.sandboxes.yml: the probe
-# agent's image, the launcher and the relay on the images built from this checkout, and the model stub on the relay's
-# way out. The real instance never gets it. Paths are relative to the repository root, where docker-compose.yml is.
+# agent's and the test agent's images, the launcher and the relay on the images built from this checkout, and the model
+# stub on the relay's way out. The real instance never gets it. Paths are relative to the repository root, where
+# docker-compose.yml is.
 services:
   probe-agent:
     # Only builds the probe agent's image, which the launcher starts as a sandbox. It idles without a network.
@@ -15,13 +16,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+  test-agent:
+    # Only builds the test agent's image, which the launcher starts as a sandbox. It idles without a network.
+    build: ./tools/sandbox/test-agent
+    image: megooitadmin-test-agent:${MEGOOITADMIN_VERSION:-dev}
+    entrypoint: ["python", "-c", "import time; time.sleep(10**9)"]
+    network_mode: none
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "pass"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
   launcher:
-    # The image the backend service builds: never pulled. The probe agent goes on the agent list, under its local
-    # name.
+    # The image the backend service builds: never pulled. The probe agent and the test agent go on the agent list,
+    # under their local names.
     image: megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}
     pull_policy: never
     environment:
       LAUNCHER_PROBE_AGENT: "true"
+      LAUNCHER_TEST_AGENT: "true"
       LAUNCHER_IMAGE_PREFIX: ""
   relay:
     # The same image again.

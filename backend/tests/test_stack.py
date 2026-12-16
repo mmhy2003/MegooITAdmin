@@ -335,7 +335,7 @@ def test_the_sandboxes_file_runs_only_the_backend_image():
     for name in ("launcher", "relay"):
         assert services[name]["image"] == f"{GHCR}backend:${{MEGOOITADMIN_VERSION:-latest}}", name
     assert {name for name, service in services.items() if "build" in service} == set()
-    # The stack set runs them on the image it built, and builds the probe agent under a local name.
+    # The stack set runs them on the image it built, and builds the probe agent and the test agent under local names.
     stack = _written(SANDBOX_STACK_FILE)
     for name in ("launcher", "relay"):
         assert stack[name]["image"] == "megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}", name
@@ -343,6 +343,9 @@ def test_the_sandboxes_file_runs_only_the_backend_image():
     assert stack["probe-agent"]["build"] == "./tools/sandbox/probe-agent"
     assert stack["probe-agent"]["image"] == "megooitadmin-probe-agent:${MEGOOITADMIN_VERSION:-dev}"
     assert stack["probe-agent"]["network_mode"] == "none"
+    assert stack["test-agent"]["build"] == "./tools/sandbox/test-agent"
+    assert stack["test-agent"]["image"] == "megooitadmin-test-agent:${MEGOOITADMIN_VERSION:-dev}"
+    assert stack["test-agent"]["network_mode"] == "none"
 
 
 def test_vault_door_resolves_to_the_executors_address_on_vault():
@@ -2273,6 +2276,7 @@ PORTS = {
     "decision-stub": [8090],
     "model-stub": [8091],
     "probe-agent": [],
+    "test-agent": [],
 }
 # What a sandbox reaches: MCP on the gateway's sandbox address, and the relay on its own.
 SANDBOX_REACHES = [("gateway", "sandbox", 8200), ("relay", "sandbox", 8400)]
