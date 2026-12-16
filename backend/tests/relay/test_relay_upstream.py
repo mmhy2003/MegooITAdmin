@@ -113,8 +113,19 @@ ROUTES = (
 )
 
 
-def test_the_networks_are_every_connected_route_but_the_way_out():
-    assert upstream.internal_networks(ROUTES) == [IPv4Network("172.20.0.0/16"), IPv4Network("10.5.0.0/24")]
+def test_the_networks_are_every_connected_route_but_the_way_out_and_the_way_outs_gateway():
+    assert upstream.internal_networks(ROUTES) == [
+        IPv4Network("172.20.0.0/16"),
+        IPv4Network("10.5.0.0/24"),
+        IPv4Network("172.30.0.1/32"),
+    ]
+
+
+def test_the_way_outs_gateway_is_refused_but_its_other_addresses_are_not():
+    # On relay_egress the gateway is the Docker host's address: through it the relay would reach the host's services.
+    guard = upstream.UpstreamGuard(upstream.internal_networks(ROUTES))
+    assert not guard.allowed(IPv4Address("172.30.0.1"))
+    assert guard.allowed(IPv4Address("172.30.0.9"))
 
 
 def test_without_a_default_route_every_connected_network_is_internal():

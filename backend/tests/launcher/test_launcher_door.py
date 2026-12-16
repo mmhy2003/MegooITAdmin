@@ -172,6 +172,29 @@ async def test_at_the_limit_no_sandbox_starts():
     assert runtime.started == []
 
 
+class CountingRuntime(FakeRuntime):
+    """Counts what it started and has not removed, and lets other connections run while it looks for the image."""
+
+    async def count(self, project: str) -> int:
+        return len(self.started) - len(self.removed)
+
+    async def image_present(self, image: str) -> bool:
+        await asyncio.sleep(0.05)
+        return await super().image_present(image)
+
+
+async def test_first_messages_arriving_together_never_overshoot_the_limit():
+    runtime = CountingRuntime()
+    async with running(_app(runtime, launcher_max_sandboxes=2)) as url:
+        async with _connect(url) as a, _connect(url) as b, _connect(url) as c:
+            await asyncio.gather(*(ws.send(_first(uuid.uuid4())) for ws in (a, b, c)))
+            events = await asyncio.gather(*(_event(ws) for ws in (a, b, c)))
+    assert sorted(event.get("reason", event["type"]) for event in events) == [
+        "started", "started", "too_many_sandboxes"
+    ]
+    assert len(runtime.started) == 2
+
+
 async def test_an_absent_image_is_refused():
     runtime = FakeRuntime()
     runtime.images = set()

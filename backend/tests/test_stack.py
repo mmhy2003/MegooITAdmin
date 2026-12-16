@@ -282,9 +282,13 @@ def test_with_sandboxes_launch_is_internal_and_sandbox_is_isolated():
 def test_with_sandboxes_only_the_launcher_mounts_the_docker_socket():
     services = _sandboxed_model()["services"]
     launcher = services["launcher"]
-    assert launcher["volumes"] == [
-        {"type": "bind", "source": DOCKER_SOCKET, "target": DOCKER_SOCKET, "bind": {"create_host_path": False}}
-    ]
+    [mount] = launcher["volumes"]
+    assert (mount["type"], mount["source"], mount["target"]) == ("bind", DOCKER_SOCKET, DOCKER_SOCKET)
+    # Some Compose versions leave the long syntax's default out of the model, so the file says false and the model
+    # never says true.
+    assert mount.get("bind", {}).get("create_host_path") is not True
+    [written] = _written(SANDBOXES_FILE)["launcher"]["volumes"]
+    assert written["bind"] == {"create_host_path": False}
     mounting = {
         name for name, service in services.items()
         if any(DOCKER_SOCKET in (v.get("source", ""), v.get("target", "")) for v in service.get("volumes", []))

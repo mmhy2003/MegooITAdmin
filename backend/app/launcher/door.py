@@ -158,6 +158,7 @@ def create_app(settings: LauncherSettings, runtime: Runtime, project: str, netwo
     app.state.settings = settings
     app.state.live = set()
     app.state.ending = set()
+    starting = asyncio.Lock()
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -194,27 +195,30 @@ def create_app(settings: LauncherSettings, runtime: Runtime, project: str, netwo
                 image = image_of(settings, agent)
                 if image is None:
                     raise Refused("unknown_agent")
-                if await runtime.count(project) >= settings.launcher_max_sandboxes:
-                    raise Refused("too_many_sandboxes")
-                if not await runtime.image_present(image):
-                    raise Refused("image_missing")
-                config = sandbox_config(
-                    settings,
-                    image=image,
-                    project=project,
-                    network=network,
-                    agent=agent,
-                    session_id=session_id,
-                    relay_token=relay_token,
-                )
-                # From here the name is this connection's: a start that fails after its create leaves a container
-                # Docker never removes. Only AlreadyRunning names another connection's sandbox, which stays.
-                name = container_name(project, session_id)
-                try:
-                    running = await runtime.start(name, config)
-                except AlreadyRunning:
-                    name = None
-                    raise
+                # One start at a time, so first messages arriving together cannot all pass the count.
+                async with starting:
+                    if await runtime.count(project) >= settings.launcher_max_sandboxes:
+                        raise Refused("too_many_sandboxes")
+                    if not await runtime.image_present(image):
+                        raise Refused("image_missing")
+                    config = sandbox_config(
+                        settings,
+                        image=image,
+                        project=project,
+                        network=network,
+                        agent=agent,
+                        session_id=session_id,
+                        relay_token=relay_token,
+                    )
+                    # From here the name is this connection's: a start that fails after its create leaves a
+                    # container Docker never removes. Only AlreadyRunning names another connection's sandbox, which
+                    # stays.
+                    name = container_name(project, session_id)
+                    try:
+                        running = await runtime.start(name, config)
+                    except AlreadyRunning:
+                        name = None
+                        raise
             except Refused as refused:
                 await _refuse(websocket, refused.reason)
                 return

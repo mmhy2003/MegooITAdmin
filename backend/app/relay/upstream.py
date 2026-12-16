@@ -91,16 +91,24 @@ def _address(little_endian_hex: str) -> IPv4Address:
 
 
 def internal_networks(route_text: str) -> list[IPv4Network]:
-    """The connected networks of every interface but the default route's, from the text of /proc/net/route."""
+    """The connected networks of every interface but the default route's, then the default route's gateway: on a Docker
+    network it is the Docker host's address. From the text of /proc/net/route."""
     rows = [line.split() for line in route_text.splitlines()[1:] if line.strip()]
     routes = [(row[0], _address(row[1]), _address(row[2]), _address(row[7])) for row in rows]
-    way_out = {iface for iface, destination, _, mask in routes if int(destination) == 0 and int(mask) == 0}
+    defaults = [
+        (iface, gateway) for iface, destination, gateway, mask in routes if int(destination) == 0 and int(mask) == 0
+    ]
+    way_out = {iface for iface, _ in defaults}
     networks: list[IPv4Network] = []
     for iface, destination, gateway, mask in routes:
         if iface in way_out or int(gateway) != 0 or int(mask) == 0:
             continue
         network = IPv4Network(f"{destination}/{mask}", strict=False)
         if network not in networks:
+            networks.append(network)
+    for _, gateway in defaults:
+        network = IPv4Network(f"{gateway}/32")
+        if int(gateway) != 0 and network not in networks:
             networks.append(network)
     return networks
 
