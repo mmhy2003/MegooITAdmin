@@ -51,9 +51,10 @@ Run these before any merge:
   start-up tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts
   PostgreSQL with TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
   `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role,
-  `TEST_DATABASE_EXECUTOR_URL` for the executor's role, `TEST_DATABASE_GATEWAY_URL` for the gateway's role and
-  `TEST_DATABASE_AGENT_URL` for the worker's role. The `image` set sets `IMAGE_EXECUTOR_DATABASE_URL`,
-  `IMAGE_GATEWAY_DATABASE_URL` and `IMAGE_AGENT_DATABASE_URL` too.
+  `TEST_DATABASE_EXECUTOR_URL` for the executor's role, `TEST_DATABASE_GATEWAY_URL` for the gateway's role,
+  `TEST_DATABASE_AGENT_URL` for the worker's role and `TEST_DATABASE_RELAY_URL` for the model relay's role. The
+  `image` set sets `IMAGE_EXECUTOR_DATABASE_URL`, `IMAGE_GATEWAY_DATABASE_URL`, `IMAGE_AGENT_DATABASE_URL` and
+  `IMAGE_RELAY_DATABASE_URL` too.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start, and `APPROVAL_SWEEPER=false`, so the sweeper that marks undecided approvals past their time expired
   does not start either; the tests of each call `sweep()` themselves.
