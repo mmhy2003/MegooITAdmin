@@ -68,6 +68,21 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+  hermes-agent-build:
+    # Only builds the Hermes agent image, which the launcher starts as a sandbox. It idles without a network, as the
+    # sandbox's user.
+    build: ./agents/hermes
+    image: megooitadmin-hermes-agent:${MEGOOITADMIN_VERSION:-dev}
+    entrypoint: ["sleep", "infinity"]
+    user: "65534:65534"
+    network_mode: none
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
   launcher:
     # The image the backend service builds: never pulled. The probe agent and the test agent go on the agent list,
     # under their local names.

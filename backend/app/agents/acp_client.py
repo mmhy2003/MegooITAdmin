@@ -175,11 +175,18 @@ class AcpClient:
         return self._transport.exit_code
 
     async def start(
-        self, mcp_url: str, session_token: str, instructions: str, *, http_mcp_unsaid: bool = False
+        self,
+        mcp_url: str,
+        session_token: str,
+        instructions: str,
+        *,
+        http_mcp_unsaid: bool = False,
+        timeout: float | None = None,
     ) -> bool:
-        """initialize, then session/new with the gateway as the one MCP server. Gives whether the instructions went as
-        the ACP session's system prompt, which happens only when the agent says it takes one. An agent that does not
-        say it takes an HTTP MCP server fails agent_no_http_mcp, unless `http_mcp_unsaid` trusts it to."""
+        """initialize, then session/new with the gateway as the one MCP server, within `timeout` seconds
+        (START_TIMEOUT if None) or agent_too_slow. Gives whether the instructions went as the ACP session's system
+        prompt, which happens only when the agent says it takes one. An agent that does not say it takes an HTTP MCP
+        server fails agent_no_http_mcp, unless `http_mcp_unsaid` trusts it to."""
         capabilities = ClientCapabilities(
             fs=FileSystemCapabilities(read_text_file=False, write_text_file=False), terminal=False
         )
@@ -190,7 +197,7 @@ class AcpClient:
             headers=[HttpHeader(name="Authorization", value=f"Bearer {session_token}")],
         )
         try:
-            async with asyncio.timeout(START_TIMEOUT):
+            async with asyncio.timeout(START_TIMEOUT if timeout is None else timeout):
                 answer = await self._call(
                     self._connection.initialize(protocol_version=PROTOCOL_VERSION, client_capabilities=capabilities)
                 )

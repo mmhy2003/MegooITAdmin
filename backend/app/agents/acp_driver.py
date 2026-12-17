@@ -5,7 +5,8 @@ profile without one fails no_model), and closes it when the turn ends: the worke
 remembers nothing either, so the replay gives it the earlier transcript as text in its first prompt. The platform's
 rules and the profile's instructions go as the ACP session's system prompt when the agent takes one, otherwise at the
 top of that prompt. The agent's only MCP server is the gateway, as a sandbox sees it, with the session token; an agent
-the ACP agent table marks http_mcp_unsaid is trusted to take it although its initialize does not say so.
+the ACP agent table marks http_mcp_unsaid is trusted to take it although its initialize does not say so. An agent has
+start_timeout seconds to answer initialize and session/new, or the time its table entry gives it.
 
 The agent's message pieces and tool calls become the rows of a LiteLLM turn (acp_events). Beside them runs the platform
 watch: before each row, and every watch_seconds, it reads the gateway's tool calls and the relay's usage count. Each
@@ -189,13 +190,15 @@ class AcpDriver:
         try:
             instructions = replay.instructions(profile.system_instructions)
             entry = acp_agents.entry(profile.agent)
+            start_timeout = (entry and entry.start_timeout) or self._start_timeout
             try:
-                async with asyncio.timeout(self._start_timeout):
+                async with asyncio.timeout(start_timeout):
                     took = await client.start(
                         f"{self._gateway_url}/mcp",
                         turn.session_token,
                         instructions,
                         http_mcp_unsaid=bool(entry and entry.http_mcp_unsaid),
+                        timeout=start_timeout,
                     )
             except TimeoutError:
                 end.ended = _ended(turn, "turn_failed", "agent_too_slow")

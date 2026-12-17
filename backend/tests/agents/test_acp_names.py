@@ -19,6 +19,8 @@ def test_gateway_tools_are_the_gateways():
         ("mcp__megooitadmin_run_command", "run_command"),
         ("editor_megooitadmin_1a2b3c4d_get_server", "get_server"),
         ("megooitadmin: write_file: preview", "write_file"),
+        ("mcp__editor_megooitadmin_7f920f54__run_command: uptime", "run_command"),
+        ("mcp__editor_megooitadmin_7f920f54__run_command: cat /tmp/x: list_servers", "run_command"),
     ],
 )
 def test_each_agents_name_maps_to_the_gateway_tool(name, tool):

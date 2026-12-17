@@ -1,7 +1,8 @@
 """The tool-name rule: an ACP agent reports a call of a gateway tool under a name of its own (Claude Code
-"megooitadmin: run_command", omp "mcp__megooitadmin_run_command", Hermes "…editor_megooitadmin_1a2b3c4d_run_command")
-or, as Codex does, as an input that wraps the call. This gives the gateway's tool and its arguments back, so a tool row
-carries the gateway's name and links to its record. Anything else stays as the agent reported it. Pure."""
+"megooitadmin: run_command", omp "mcp__megooitadmin_run_command", Hermes
+"mcp__editor_megooitadmin_1a2b3c4d__run_command: uptime") or, as Codex does, as an input that wraps the call. This
+gives the gateway's tool and its arguments back, so a tool row carries the gateway's name and links to its record.
+Anything else stays as the agent reported it. Pure."""
 
 from typing import Any
 
@@ -14,16 +15,21 @@ GATEWAY_TOOLS = frozenset(
 
 
 def gateway_tool(name: str | None) -> str | None:
-    """The gateway tool a reported name stands for: a name that holds SERVER and ends, before any ": preview", with a
-    gateway tool's name that starts the name or follows a character other than a letter or digit."""
-    if not name or SERVER not in name:
+    """The gateway tool a reported name stands for: the name, or its shortest part before a ": " (Claude Code's
+    ": preview", Hermes's ": <command>"), that holds SERVER and ends with a gateway tool's name that starts it or
+    follows a character other than a letter or digit."""
+    if not name:
         return None
-    head = name.split(": preview", 1)[0].strip()
-    for tool in sorted(GATEWAY_TOOLS, key=len, reverse=True):
-        if head.endswith(tool):
-            before = head[: -len(tool)]
-            if not before or not before[-1].isalnum():
-                return tool
+    parts = name.split(": ")
+    for end in range(1, len(parts) + 1):
+        head = ": ".join(parts[:end]).strip()
+        if SERVER not in head:
+            continue
+        for tool in sorted(GATEWAY_TOOLS, key=len, reverse=True):
+            if head.endswith(tool):
+                before = head[: -len(tool)]
+                if not before or not before[-1].isalnum():
+                    return tool
     return None
 
 

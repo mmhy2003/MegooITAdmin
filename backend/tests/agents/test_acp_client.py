@@ -101,6 +101,19 @@ async def test_a_slow_start_fails_agent_too_slow(monkeypatch):
     assert failed.value.reason == "agent_too_slow"
 
 
+async def test_a_start_time_given_by_the_caller_bounds_the_start():
+    agent = ScriptedAgent(start_delay=1)
+    sandbox = await LoopbackSandbox(agent).open()
+    client = AcpClient(sandbox, lambda update: None)
+    try:
+        with pytest.raises(AgentFailed) as failed:
+            await client.start(MCP_URL, "tok", "rules", timeout=0.2)
+    finally:
+        await client.close()
+        await sandbox.aclose()
+    assert failed.value.reason == "agent_too_slow"
+
+
 async def test_every_permission_prompt_is_allowed_once():
     agent = ScriptedAgent([("tool", "c1", "run_command", {"command": "uptime"}), ("ask", "c1")])
     await _run(agent)
