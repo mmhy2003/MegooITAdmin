@@ -3,8 +3,13 @@ its registry prefix and tag from the launcher's settings, so a sandbox only ever
 
 from app.core.config import LauncherSettings
 
-# Each agent's own task adds one line: "name": "image name without prefix or tag".
-AGENTS: dict[str, str] = {}
+# The four ACP agents of app/agents/acp_agents.py: "name": "image name without prefix or tag".
+AGENTS: dict[str, str] = {
+    "claude-code": "megooitadmin-claude-code-agent",
+    "codex": "megooitadmin-codex-agent",
+    "omp": "megooitadmin-omp-agent",
+    "hermes": "megooitadmin-hermes-agent",
+}
 
 # The probe agent, for the checks only: it runs no model and answers what a sandbox can reach.
 PROBE = ("probe", "megooitadmin-probe-agent")

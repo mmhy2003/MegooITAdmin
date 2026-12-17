@@ -12,14 +12,13 @@ from app.launcher.shape import HOME, WORKSPACE, container_name, model_ok, sandbo
 
 
 def test_the_probe_is_listed_only_with_launcher_probe_agent():
-    assert AGENTS == {}
-    assert agent_list(LauncherSettings()) == {}
-    assert agent_list(LauncherSettings(launcher_probe_agent=True)) == {"probe": "megooitadmin-probe-agent"}
+    assert agent_list(LauncherSettings()) == AGENTS
+    assert agent_list(LauncherSettings(launcher_probe_agent=True)) == {**AGENTS, "probe": "megooitadmin-probe-agent"}
 
 
 def test_the_test_agent_is_listed_only_with_launcher_test_agent():
     assert "test" not in agent_list(LauncherSettings())
-    assert agent_list(LauncherSettings(launcher_test_agent=True)) == {"test": "megooitadmin-test-agent"}
+    assert agent_list(LauncherSettings(launcher_test_agent=True)) == {**AGENTS, "test": "megooitadmin-test-agent"}
     local = LauncherSettings(launcher_test_agent=True, launcher_image_prefix="", launcher_image_tag="dev")
     assert image_of(local, "test") == "megooitadmin-test-agent:dev"
 
