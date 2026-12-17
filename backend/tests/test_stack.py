@@ -346,6 +346,7 @@ def test_the_sandboxes_file_runs_only_the_backend_image():
     assert stack["test-agent"]["build"] == "./tools/sandbox/test-agent"
     assert stack["test-agent"]["image"] == "megooitadmin-test-agent:${MEGOOITADMIN_VERSION:-dev}"
     assert stack["test-agent"]["network_mode"] == "none"
+    assert stack["launcher"]["environment"]["LAUNCHER_TEST_AGENT"] == "true"
 
 
 def test_vault_door_resolves_to_the_executors_address_on_vault():
@@ -674,7 +675,7 @@ def test_every_service_restarts_has_a_healthcheck_and_no_fixed_container_name():
         assert service["healthcheck"]["test"], name
         assert "container_name" not in service, name
     project = _env("MEGOO_SERVICES_PROJECT")
-    for name in ("probe-agent", "launcher", "relay"):
+    for name in ("probe-agent", "test-agent", "launcher", "relay"):
         container = _running(name)
         assert container["HostConfig"]["RestartPolicy"]["Name"] == "unless-stopped", name
         assert container["Config"]["Healthcheck"]["Test"], name
@@ -2176,6 +2177,145 @@ def test_a_model_request_through_the_relay_reaches_the_stub_with_the_real_key(ow
     )
     assert (ended["status"], json.loads(ended["body"])) == (403, {"error": "session_ended"})
     assert (gateway["status"], json.loads(gateway["body"])) == (409, {"error": "upstream_not_allowed"})
+
+
+def _acp_profile(
+    owner: httpx.Client, name: str, *, max_commands: int = 20, token_budget: int = 2_000_000
+) -> tuple[str, str]:
+    """(profile ID, provider key) of an acp profile that runs the test agent against the model stub. The API makes only
+    litellm profiles (MITA-56), so it is made as one and turned into an acp profile as a row: its key stays sealed to
+    its ID, so the relay opens it."""
+    key = "stack-provider-key-not-a-secret-" + uuid4().hex
+    profile = {
+        "name": name, "backend": "litellm", "model": "openai/megoo-stub", "api_base": "http://model-stub:8091",
+        "api_key": key, "system_instructions": None, "timeout_seconds": 600, "max_commands": max_commands,
+        "token_budget": token_budget,
+    }
+    created = owner.post("/api/agent-profiles", json=profile)
+    assert created.status_code == 201, created.text
+    profile_id = str(UUID(created.json()["id"]))
+    _owner_sql(
+        f"UPDATE agent_profiles SET backend = 'acp', model = NULL, launch_command = 'test' WHERE id = '{profile_id}'"
+    )
+    return profile_id, key
+
+
+def _acp_session(owner: httpx.Client, profile_id: str, message: str) -> str:
+    started = owner.post("/api/agent-sessions", json={"agent_profile_id": profile_id, "message": message})
+    assert started.status_code == 200, started.text
+    return str(UUID(started.json()["id"]))
+
+
+def _stub_requests() -> list[dict]:
+    received = _compose_with_fake_server("exec", "-T", "model-stub", "python", "-c", READ_MODEL_STUB)
+    assert received.returncode == 0, received.stderr
+    return json.loads(received.stdout)
+
+
+def _notes(owner: httpx.Client, session_id: str) -> list[tuple[str, str | None]]:
+    rows = _agent_session(owner, session_id)["messages"]
+    return [(row["content"]["event"], row["content"]["reason"]) for row in rows if row["role"] == "system"]
+
+
+def _sandboxes_of(session_id: str) -> list[str]:
+    listed = subprocess.run(
+        ["docker", "ps", "-q", "--filter", f"label=megooitadmin.session={session_id}"],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert listed.returncode == 0, listed.stderr
+    return listed.stdout.split()
+
+
+def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
+    # MITA-55's done-when: the test agent runs in a sandbox, opens the gateway from mcpServers and asks the model stub
+    # through the relay. The stub tours the gateway's tools as for the LiteLLM done-when; the fake server is registered
+    # again as acp-lab, a name that sorts before every other server of the stack (agent-chat-lab, agent-lab, desk-1, …).
+    public = _compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key")
+    assert public.returncode == 0, public.stderr
+    authorized = _compose_with_fake_server("exec", "-T", "fake-server", "authorize-key", input=public.stdout)
+    assert authorized.returncode == 0, authorized.stderr
+    group = owner.post("/api/server-groups", json={"name": "acp-lab"}).json()["id"]
+    server = {"name": "acp-lab", "address": "fake-server", "group_id": group, "os": "linux", "port": 22}
+    server_id = owner.post("/api/servers", json=server).json()["id"]
+    fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+    assert fetched["ok"], fetched
+    pinned = owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]})
+    assert pinned.status_code == 200, pinned.text
+    profile_id, key = _acp_profile(owner, "Stack ACP stub")
+    before = len(_stub_requests())
+    session_id = _acp_session(owner, profile_id, "How long has it run?")
+
+    _wait(lambda: bool(_proposals_of(owner, session_id)), 120, "the run_command proposal")
+    [proposal] = _proposals_of(owner, session_id)
+    assert (proposal["tool"], proposal["servers"], proposal["state"]) == ("run_command", ["acp-lab"], "waiting")
+    approved = owner.post(f"/api/proposals/{proposal['id']}/approve", json={})
+    assert approved.status_code == 200, approved.text
+
+    def replied() -> bool:
+        rows = _agent_session(owner, session_id)["messages"]
+        return bool(rows) and rows[-1]["role"] == "assistant" and rows[-1]["content"].get("text") == "uptime ran."
+
+    _wait(replied, 90, "the agent's reply after the run")
+    read = _agent_session(owner, session_id)
+    rows = read["messages"]
+    assert [row["role"] for row in rows] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
+    assert [rows[i]["content"]["tool"] for i in (2, 4)] == ["list_servers", "run_command"]
+    assert "load average" in json.dumps(rows[4]["content"]["answer"])
+    # Each tool row links to the gateway's record of its call: the agent used no tool but the gateway's.
+    linked = _owner_sql(
+        f"SELECT tool_call_id FROM agent_messages WHERE session_id = '{session_id}' AND role = 'tool' ORDER BY seq"
+    ).split()
+    recorded = _owner_sql(f"SELECT id FROM tool_calls WHERE session_id = '{session_id}' ORDER BY created_at").split()
+    assert len(recorded) == 2
+    assert linked == recorded
+    # The relay counted three model calls of 11 and 7 tokens, and the agent's rows carry them all.
+    agent_rows = [row for row in rows if row["role"] == "assistant"]
+    given = (sum(row["input_tokens"] or 0 for row in agent_rows), sum(row["output_tokens"] or 0 for row in agent_rows))
+    assert given == (33, 21)
+    usage = _owner_sql(f"SELECT input_tokens, output_tokens FROM agent_session_usage WHERE session_id = '{session_id}'")
+    assert usage.strip() == "33|21"
+    assert read["turn_in_progress"] is False
+    # The relay put the profile's key on each of the agent's requests; the agent's relay token never reached the stub.
+    requests = _stub_requests()
+    authorizations = {request["authorization"] for request in requests[before:]}
+    assert len(requests) - before == 3
+    assert (authorizations == {f"Bearer {key}"}) is True
+    token = relay_tokens.make(_env("RELAY_SESSION_KEY"), UUID(session_id))
+    assert (token not in json.dumps(requests)) is True
+    actions = _owner_sql(
+        f"SELECT action FROM audit_log WHERE context->>'agent_session_id' = '{session_id}' "
+        "AND action LIKE 'agent_session.sandbox_%'"
+    ).split()
+    assert set(actions) == {"agent_session.sandbox_started", "agent_session.sandbox_ended"}
+    _wait(lambda: not _sandboxes_of(session_id), 30, "the turn's sandbox gone")
+
+
+def test_an_acp_turn_ends_at_the_gateways_command_limit(owner):
+    # The stub runs uptime twice when asked to: the gateway refuses the second proposal, past the profile's one command.
+    profile_id, _ = _acp_profile(owner, "Stack ACP one command", max_commands=1)
+    session_id = _acp_session(owner, profile_id, "Run uptime twice.")
+    _wait(lambda: bool(_proposals_of(owner, session_id)), 120, "the first run_command proposal")
+    [proposal] = _proposals_of(owner, session_id)
+    approved = owner.post(f"/api/proposals/{proposal['id']}/approve", json={})
+    assert approved.status_code == 200, approved.text
+
+    _wait(lambda: ("limit_reached", "max_commands") in _notes(owner, session_id), 90, "the command limit's note")
+    assert _notes(owner, session_id)[-1] == ("limit_reached", "max_commands")
+    calls = _owner_sql(
+        f"SELECT tool, state, detail FROM tool_calls WHERE session_id = '{session_id}' ORDER BY created_at"
+    ).splitlines()
+    assert calls[-1] == "run_command|failed|max_commands"
+    assert [line.split("|")[0] for line in calls].count("run_command") == 2
+    _wait(lambda: not _sandboxes_of(session_id), 30, "the turn's sandbox gone")
+
+
+def test_an_acp_turn_ends_at_the_relays_token_budget(owner):
+    # The first model call alone (11 and 7 tokens) passes a budget of 10: the relay counts it, and the session ends.
+    profile_id, _ = _acp_profile(owner, "Stack ACP ten tokens", token_budget=10)
+    session_id = _acp_session(owner, profile_id, "How long has it run?")
+    _wait(lambda: _agent_session(owner, session_id)["ended_at"] is not None, 120, "the session's end")
+    assert _notes(owner, session_id) == [("limit_reached", "token_budget"), ("session_ended", "token_budget")]
+    _wait(lambda: not _sandboxes_of(session_id), 30, "the turn's sandbox gone")
 
 
 def test_no_container_log_holds_a_canary_after_a_code_sign_in_and_a_terminal(owner):
