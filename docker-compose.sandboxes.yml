@@ -102,6 +102,9 @@ services:
   codex-agent:
     image: ghcr.io/mmhy2003/megooitadmin-codex-agent:${MEGOOITADMIN_VERSION:-latest}
     profiles: [agents]
+  omp-agent:
+    image: ghcr.io/mmhy2003/megooitadmin-omp-agent:${MEGOOITADMIN_VERSION:-latest}
+    profiles: [agents]
 
 networks:
   # The agent worker and the launcher only.

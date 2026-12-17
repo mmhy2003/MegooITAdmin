@@ -55,6 +55,19 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+  omp-agent-build:
+    # Only builds the omp agent image, which the launcher starts as a sandbox. It idles without a network.
+    build: ./agents/omp
+    image: megooitadmin-omp-agent:${MEGOOITADMIN_VERSION:-dev}
+    entrypoint: ["sleep", "infinity"]
+    network_mode: none
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
   launcher:
     # The image the backend service builds: never pulled. The probe agent and the test agent go on the agent list,
     # under their local names.
