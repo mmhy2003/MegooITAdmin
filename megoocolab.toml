@@ -173,7 +173,7 @@ FRONTEND_IMAGE = "megooitadmin-frontend:${MEGOO_SERVICES_PROJECT}"
 FRONTEND_URL = "http://localhost:${WEB_PORT}"
 
 [services.stack]
-description = "The whole Compose stack built from this checkout, with guacd, the fake server, the fake desktop and sandboxes (launcher, model relay, probe and test agents; Docker Engine 28+), for pytest -m stack"
+description = "The Compose stack built from this checkout, with guacd, the fake server and desktop and sandboxes (launcher, model relay, probe, test and the four agent images; Docker 28+), for pytest -m stack"
 compose = ["docker-compose.yml", "docker-compose.build.yml", "tools/fake-server/docker-compose.stack.yml", "tools/fake-desktop/docker-compose.stack.yml", "docker-compose.sandboxes.yml", "tools/sandbox/docker-compose.stack.yml"]
 ports = ["STACK_PORT"]
 

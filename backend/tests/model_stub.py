@@ -1,9 +1,9 @@
 """A local stand-in for an agent's model provider: an HTTP server that records the POSTs it gets and answers them in
-the three API families the relay counts, by the path's ending (a trailing "/" stripped): `…/chat/completions` with an
-OpenAI chat completion, `…/messages` with an Anthropic message, `…/responses` with an OpenAI response, and
-`…/messages/count_tokens` with {"input_tokens": 11}; any other path is 404. Standard library only, so the stack runs
-this file as a script in a plain Python image: `python model_stub.py` serves the tour on 0.0.0.0:8091, and
-`GET /received` tells what it has received.
+the three API families the relay counts, by the path's ending (its query and a trailing "/" stripped):
+`…/chat/completions` with an OpenAI chat completion, `…/messages` with an Anthropic message, `…/responses` with an
+OpenAI response, and `…/messages/count_tokens` with {"input_tokens": 11}; any other path is 404. Standard library
+only, so the stack runs this file as a script in a plain Python image: `python model_stub.py` serves the tour on
+0.0.0.0:8091, and `GET /received` tells what it has received.
 
 A reply is {"text": str} and/or {"tool_calls": [{"name", "arguments"}]}, with an optional
 "usage": {"prompt_tokens", "completion_tokens"} (11 and 7 by default; Anthropic and Responses answers give them as
@@ -458,7 +458,7 @@ class ModelStub:
             self.requests.append({"path": path, "authorization": headers.get("authorization"), "body": parsed})
             if self.delay:
                 await asyncio.sleep(self.delay)
-            status, answer = self._answer(path, parsed if isinstance(parsed, dict) else {})
+            status, answer = self._answer(path.split("?", 1)[0], parsed if isinstance(parsed, dict) else {})
         elif method == "GET" and path == "/received":
             status, answer = 200, self.requests
         else:

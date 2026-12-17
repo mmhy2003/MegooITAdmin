@@ -268,6 +268,14 @@ async def test_a_usage_override_is_in_the_familys_names(path, body, usage):
     assert (usage(answer)["input_tokens"], usage(answer)["output_tokens"]) == (3, 5)
 
 
+async def test_the_query_string_is_not_part_of_the_path():
+    # Claude Code asks /v1/messages?beta=true.
+    async with ModelStub() as stub:
+        stub.script = [{"text": "Read."}]
+        response = await _post(stub, "/v1/messages?beta=true", _anthropic([{"role": "user", "content": USER}]))
+    assert (response.status_code, response.json()["content"]) == (200, [{"type": "text", "text": "Read."}])
+
+
 async def test_an_unknown_path_is_404():
     async with ModelStub() as stub:
         response = await _post(stub, "/v1/embeddings", {"model": "m", "input": "x"})

@@ -331,7 +331,9 @@ def test_without_the_sandboxes_file_the_stack_is_todays():
 
 def test_the_sandboxes_file_runs_only_the_backend_image():
     services = _written(SANDBOXES_FILE)
-    assert {name for name, service in services.items() if "image" in service} == {"launcher", "relay"}
+    # The agent images are in the profile agents, only pulled: the launcher starts them as sandboxes.
+    started = {name: service for name, service in services.items() if "agents" not in service.get("profiles", [])}
+    assert {name for name, service in started.items() if "image" in service} == {"launcher", "relay"}
     for name in ("launcher", "relay"):
         assert services[name]["image"] == f"{GHCR}backend:${{MEGOOITADMIN_VERSION:-latest}}", name
     assert {name for name, service in services.items() if "build" in service} == set()
@@ -2226,10 +2228,11 @@ def _sandboxes_of(session_id: str) -> list[str]:
     return listed.stdout.split()
 
 
-def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
-    # MITA-55's done-when: the test agent runs in a sandbox, opens the gateway from mcpServers and asks the model stub
-    # through the relay. The stub tours the gateway's tools as for the LiteLLM done-when; the fake server is registered
-    # again as acp-lab, a name that sorts before every other server of the stack (agent-chat-lab, agent-lab, desk-1, …).
+def _acp_lab(owner: httpx.Client) -> None:
+    """Registers the fake server again as acp-lab, once: a name that sorts before every other server of the stack
+    (agent-chat-lab, agent-lab, desk-1, …), so the stub's tour picks it."""
+    if _owner_sql("SELECT count(*) FROM servers WHERE name = 'acp-lab'").strip() != "0":
+        return
     public = _compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key")
     assert public.returncode == 0, public.stderr
     authorized = _compose_with_fake_server("exec", "-T", "fake-server", "authorize-key", input=public.stdout)
@@ -2241,6 +2244,12 @@ def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
     assert fetched["ok"], fetched
     pinned = owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]})
     assert pinned.status_code == 200, pinned.text
+
+
+def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
+    # MITA-55's done-when: the test agent runs in a sandbox, opens the gateway from mcpServers and asks the model stub
+    # through the relay. The stub tours the gateway's tools as for the LiteLLM done-when, on acp-lab.
+    _acp_lab(owner)
     profile_id, key = _acp_profile(owner, "Stack ACP stub")
     before = len(_stub_requests())
     session_id = _acp_session(owner, profile_id, "How long has it run?")
@@ -2287,6 +2296,53 @@ def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
         "AND action LIKE 'agent_session.sandbox_%'"
     ).split()
     assert set(actions) == {"agent_session.sandbox_started", "agent_session.sandbox_ended"}
+    _wait(lambda: not _sandboxes_of(session_id), 30, "the turn's sandbox gone")
+
+
+# The ACP agents the stack check runs, one session each. Each agent's step adds its name.
+ACP_AGENTS = ["claude-code"]
+
+
+@pytest.mark.parametrize("agent", ACP_AGENTS)
+def test_each_acp_agent_starts_a_session_in_its_sandbox(owner, agent):
+    # MITA-56's done-when: the real agent image in a sandbox, against the model stub through the relay.
+    _acp_lab(owner)
+    key = "stack-provider-key-not-a-secret-" + uuid4().hex
+    profile = {
+        "name": f"Stack {agent}", "backend": "acp", "agent": agent, "model": "megoo-stub-model",
+        "api_base": "http://model-stub:8091", "api_key": key, "system_instructions": None,
+        "timeout_seconds": 600, "max_commands": 20, "token_budget": 2_000_000,
+    }
+    created = owner.post("/api/agent-profiles", json=profile)
+    assert created.status_code == 201, created.text
+    before = len(_stub_requests())
+    session_id = _acp_session(owner, created.json()["id"], "How long has it run?")
+    _wait(lambda: bool(_proposals_of(owner, session_id) or _notes(owner, session_id)), 300, "the proposal")
+    assert _notes(owner, session_id) == []
+    [proposal] = _proposals_of(owner, session_id)
+    assert (proposal["tool"], proposal["servers"]) == ("run_command", ["acp-lab"])
+    approved = owner.post(f"/api/proposals/{proposal['id']}/approve", json={})
+    assert approved.status_code == 200, approved.text
+
+    def replied() -> bool:
+        rows = _agent_session(owner, session_id)["messages"]
+        said = any(r["role"] == "assistant" and "uptime ran." in (r["content"].get("text") or "") for r in rows)
+        return said or bool(_notes(owner, session_id))
+
+    _wait(replied, 300, "the agent's reply")
+    assert _notes(owner, session_id) == []
+    rows = _agent_session(owner, session_id)["messages"]
+    tool_rows = [row for row in rows if row["role"] == "tool" and row["tool_call_id"]]
+    assert [row["content"]["tool"] for row in tool_rows] == ["list_servers", "run_command"]
+    assert "load average" in json.dumps(tool_rows[1]["content"]["answer"])
+    recorded = _owner_sql(f"SELECT id FROM tool_calls WHERE session_id = '{session_id}' ORDER BY created_at").split()
+    assert [row["tool_call_id"] for row in tool_rows] == recorded
+    agent_rows = [row for row in rows if row["role"] == "assistant"]
+    assert sum((row["input_tokens"] or 0) + (row["output_tokens"] or 0) for row in agent_rows) > 0
+    requests = _stub_requests()[before:]
+    assert requests and ({request["authorization"] for request in requests} == {f"Bearer {key}"}) is True
+    token = relay_tokens.make(_env("RELAY_SESSION_KEY"), UUID(session_id))
+    assert (token not in json.dumps(requests)) is True
     _wait(lambda: not _sandboxes_of(session_id), 30, "the turn's sandbox gone")
 
 
@@ -2417,6 +2473,7 @@ PORTS = {
     "model-stub": [8091],
     "probe-agent": [],
     "test-agent": [],
+    "claude-code-agent-build": [],
 }
 # What a sandbox reaches: MCP on the gateway's sandbox address, and the relay on its own.
 SANDBOX_REACHES = [("gateway", "sandbox", 8200), ("relay", "sandbox", 8400)]
