@@ -186,6 +186,7 @@ def test_without_sandboxes_on_the_real_instance_runs_only_docker_compose_yml(wor
     upgrade = make(workdir, "-n", "upgrade").stdout.splitlines()
     assert "docker compose pull" in upgrade
     assert f"docker compose {UP}" in upgrade
+    assert "--profile" not in "\n".join(lines + upgrade)
     assert make(workdir, "-n", "down").stdout.splitlines() == ["docker compose down"]
 
 
@@ -194,10 +195,14 @@ def test_sandboxes_on_adds_the_sandboxes_file_to_the_real_instance(workdir):
     compose = f"docker compose {SANDBOX_FILES}"
     up = make(workdir, "-n", "up")
     assert up.returncode == 0, up.stderr
-    assert f"{compose} {UP}" in up.stdout.splitlines()
+    lines = up.stdout.splitlines()
+    # The agent images are on no service that runs: up pulls the missing ones, for the launcher's sandboxes.
+    pull = f"{compose} --profile agents pull --policy missing"
+    assert pull in lines and f"{compose} {UP}" in lines
+    assert lines.index(pull) < lines.index(f"{compose} {UP}")
     upgrade = make(workdir, "-n", "upgrade").stdout.splitlines()
-    assert f"{compose} pull" in upgrade
-    assert f"{compose} {UP}" in upgrade
+    assert f"{compose} --profile agents pull" in upgrade
+    assert upgrade.index(f"{compose} --profile agents pull") < upgrade.index(f"{compose} {UP}")
     assert make(workdir, "-n", "down").stdout.splitlines() == [f"{compose} down"]
     assert make(workdir, "-n", "logs").stdout.splitlines() == [f"{compose} logs -f"]
 
@@ -207,6 +212,15 @@ def test_sandboxes_on_in_env_does_not_change_a_stack(workdir):
     result = make(workdir, "-n", "down", "STACK=dev")
     compose = f"docker compose -p megooitadmin-dev --env-file tools/stacks/dev.env {STACK_FILES}"
     assert result.stdout.splitlines() == [f"{compose} down"]
+
+
+@pytest.mark.parametrize("stack", ["dev", "e2e"])
+def test_a_stack_never_pulls_the_agent_images(workdir, stack):
+    # A stack builds its agent images from the checkout (tools/sandbox/docker-compose.stack.yml).
+    (workdir / ".env").write_text("SANDBOXES=on\n")
+    result = make(workdir, "-n", "up", f"STACK={stack}")
+    assert result.returncode == 0, result.stderr
+    assert "--profile" not in result.stdout
 
 
 def test_down_keeps_the_database_volume(workdir):

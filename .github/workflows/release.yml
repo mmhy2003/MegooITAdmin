@@ -86,7 +86,8 @@ jobs:
         run: docker compose down --volumes
 
   # One job per image and platform, each on a machine of its own architecture: under QEMU, MegooColab's arm64
-  # frontend build crashed. Each build is pushed by digest, without a tag; publish tags them together.
+  # frontend build crashed. Each build is pushed by digest, without a tag; publish tags them together. The four agent
+  # images (the launcher's agent list) build from agents/<name>, the others from the folder of their name.
   images:
     needs: [plan, tests, app]
     if: needs.plan.outputs.release == 'true'
@@ -96,10 +97,15 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        image: [backend, frontend]
+        image: [backend, frontend, claude-code-agent, codex-agent, omp-agent, hermes-agent]
         platform:
           - { arch: amd64, runner: ubuntu-24.04 }
           - { arch: arm64, runner: ubuntu-24.04-arm }
+        include:
+          - { image: claude-code-agent, context: agents/claude-code }
+          - { image: codex-agent, context: agents/codex }
+          - { image: omp-agent, context: agents/omp }
+          - { image: hermes-agent, context: agents/hermes }
     runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 45
     env:
@@ -118,9 +124,9 @@ jobs:
         id: build
         uses: docker/build-push-action@v7
         with:
-          context: ${{ matrix.image }}
+          context: ${{ matrix.context || matrix.image }}
           platforms: linux/${{ matrix.platform.arch }}
-          # the frontend declares no APP_VERSION: Docker warns and ignores it
+          # the frontend and the agent images declare no APP_VERSION: Docker warns and ignores it
           build-args: APP_VERSION=${{ env.VERSION }}
           labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
           outputs: type=image,name=${{ env.REGISTRY }}/megooitadmin-${{ matrix.image }},push-by-digest=true,name-canonical=true,push=true
@@ -148,7 +154,8 @@ jobs:
     timeout-minutes: 15
     env:
       VERSION: ${{ needs.plan.outputs.version }}
-      IMAGES: backend frontend # the images matrix; a test keeps both lists and docker-compose.yml equal
+      # the images matrix; a test keeps both lists, docker-compose.yml and the agent list equal
+      IMAGES: backend frontend claude-code-agent codex-agent omp-agent hermes-agent
     steps:
       - uses: actions/checkout@v7
         with:
