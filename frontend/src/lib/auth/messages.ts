@@ -60,6 +60,8 @@ const MESSAGES: Record<string, string> = {
   vault_not_ready: "The vault is not ready: the executor has not started yet. Nothing was saved.",
   group_has_secrets: "This group still holds secrets. Delete them first.",
   unknown_profile: "An agent profile was deleted meanwhile. The list has been reloaded.",
+  key_required: "An ACP profile needs a provider key. A model server without one takes any text.",
+  backend_fixed: "A profile keeps what it runs with. Create a new profile instead.",
   turn_in_progress: "The agent is still answering. Wait for its reply, or stop it.",
   session_ended: "This agent session has ended. Start a new one.",
   no_turn: "The agent is not answering anything right now.",

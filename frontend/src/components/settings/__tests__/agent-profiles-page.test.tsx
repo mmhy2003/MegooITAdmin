@@ -12,6 +12,7 @@ const TRIAGE: AgentProfile = {
   id: "p1",
   name: "Triage",
   backend: "litellm",
+  agent: null,
   model: "openrouter/anthropic/claude-sonnet-4.5",
   api_base: null,
   key_set: true,

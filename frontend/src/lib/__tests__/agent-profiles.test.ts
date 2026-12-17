@@ -1,10 +1,21 @@
-import { describe, expect, it } from "vitest";
-import { type AgentProfile, DEFAULT_LIMITS, groupsText, limitText } from "@/lib/agent-profiles";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  API_FAMILY_TEXT,
+  type AgentProfile,
+  DEFAULT_LIMITS,
+  groupsText,
+  limitText,
+  readAcpAgents,
+} from "@/lib/agent-profiles";
+import { apiFetch } from "@/lib/api";
+
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
 
 const PROFILE: AgentProfile = {
   id: "p1",
   name: "Triage",
   backend: "litellm",
+  agent: null,
   model: "openrouter/anthropic/claude-sonnet-4.5",
   api_base: null,
   key_set: true,
@@ -45,5 +56,27 @@ describe("groupsText", () => {
     [0, 0, "No group"],
   ])("reads %i allowed of %i as %s", (allowed, total, text) => {
     expect(groupsText({ ...PROFILE, groups_allowed: allowed, groups_total: total })).toBe(text);
+  });
+});
+
+describe("readAcpAgents", () => {
+  beforeEach(() => vi.mocked(apiFetch).mockReset());
+
+  it("reads the ACP agents a profile may run and whether sandboxes are on", async () => {
+    const answer = { sandboxes: true, agents: [] };
+    vi.mocked(apiFetch).mockResolvedValue(answer);
+
+    await expect(readAcpAgents()).resolves.toBe(answer);
+    expect(apiFetch).toHaveBeenCalledWith("/agent-profiles/agents");
+  });
+});
+
+describe("API_FAMILY_TEXT", () => {
+  it("names each API family the relay counts", () => {
+    expect(API_FAMILY_TEXT).toEqual({
+      anthropic_messages: "Anthropic Messages",
+      openai_chat: "OpenAI Chat Completions",
+      openai_responses: "OpenAI Responses",
+    });
   });
 });

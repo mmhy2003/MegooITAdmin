@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import { Alert } from "@/components/ui/alert";
+import { TriangleAlertIcon } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -14,7 +15,15 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { type AgentProfile, DEFAULT_LIMITS } from "@/lib/agent-profiles";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  API_FAMILY_TEXT,
+  type AcpAgents,
+  type AgentProfile,
+  DEFAULT_LIMITS,
+  readAcpAgents,
+} from "@/lib/agent-profiles";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
 import { cn } from "@/lib/utils";
@@ -36,7 +45,16 @@ const LIMITS: { key: LimitKey; label: string; none: string; max: number }[] = [
   { key: "token_budget", label: "Tokens", none: "No token limit", max: 10_000_000_000 },
 ];
 
-/** Sets up how an agent is run: its model, API base, provider key, system instructions and limits. */
+type Backend = "litellm" | "acp";
+
+const LITELLM_MODEL_EXAMPLE = "openrouter/anthropic/claude-sonnet-4.5";
+/** An example of the provider's own model name for each ACP agent; the others go through OpenRouter. */
+const ACP_MODEL_EXAMPLE: Record<string, string> = { "claude-code": "claude-sonnet-4-5", codex: "gpt-5" };
+
+/**
+ * Sets up how an agent is run: LiteLLM or an ACP agent, its model, API base, provider key, system instructions and
+ * limits.
+ */
 export function AgentProfileDialog({ profile, open, onOpenChange, onSaved }: Props) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -50,6 +68,9 @@ export function AgentProfileDialog({ profile, open, onOpenChange, onSaved }: Pro
 
 function AgentProfileForm({ profile, onSaved }: { profile: AgentProfile | null; onSaved: () => void }) {
   const [name, setName] = useState(profile?.name ?? "");
+  const [backend, setBackend] = useState<Backend>(profile?.backend === "acp" ? "acp" : "litellm");
+  const [agentName, setAgentName] = useState(profile?.agent ?? null);
+  const [acp, setAcp] = useState<AcpAgents | null>(null);
   const [model, setModel] = useState(profile?.model ?? "");
   const [apiBase, setApiBase] = useState(profile?.api_base ?? "");
   // The saved key is never shown: the field holds only what is typed.
@@ -65,6 +86,13 @@ function AgentProfileForm({ profile, onSaved }: { profile: AgentProfile | null; 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const keySet = profile?.key_set ?? false;
+  const isAcp = backend === "acp";
+  // Until one is picked, a new ACP profile runs the first agent of the list.
+  const agent = acp?.agents.find((a) => a.name === agentName) ?? (agentName ? null : (acp?.agents[0] ?? null));
+
+  useEffect(() => {
+    readAcpAgents().then(setAcp, (e) => setError(messageFor(e instanceof ApiError ? e.detail : "error")));
+  }, []);
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -72,6 +100,8 @@ function AgentProfileForm({ profile, onSaved }: { profile: AgentProfile | null; 
     setError(null);
     const body = {
       name,
+      backend,
+      agent: isAcp ? (agent?.name ?? agentName) : null,
       model,
       api_base: apiBase,
       system_instructions: instructions,
@@ -96,9 +126,7 @@ function AgentProfileForm({ profile, onSaved }: { profile: AgentProfile | null; 
     <>
       <DialogHeader>
         <DialogTitle>{profile ? `Edit ${profile.name}` : "New agent profile"}</DialogTitle>
-        <DialogDescription>
-          How an agent is run: LiteLLM calls the model with the gateway&apos;s tools.
-        </DialogDescription>
+        <DialogDescription>How an agent is run: its model, its provider key and its limits.</DialogDescription>
       </DialogHeader>
       <form onSubmit={submit} className="grid gap-4">
         {error && <Alert variant="destructive">{error}</Alert>}
@@ -114,6 +142,84 @@ function AgentProfileForm({ profile, onSaved }: { profile: AgentProfile | null; 
           />
         </div>
         <div className="space-y-2">
+          <Label id="agent-profile-backend">Runs with</Label>
+          <RadioGroup
+            aria-labelledby="agent-profile-backend"
+            value={backend}
+            disabled={profile !== null}
+            onValueChange={(b) => setBackend(b as Backend)}
+          >
+            <div className="flex items-start gap-2">
+              <RadioGroupItem
+                id="agent-profile-litellm"
+                value="litellm"
+                className="mt-0.5"
+                aria-describedby="agent-profile-litellm-hint"
+              />
+              <div className="grid gap-1">
+                <Label htmlFor="agent-profile-litellm" className="font-normal">
+                  LiteLLM agent
+                </Label>
+                <p id="agent-profile-litellm-hint" className="text-sm text-muted-foreground">
+                  LiteLLM calls the model with the gateway&apos;s tools.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-start gap-2">
+              <RadioGroupItem
+                id="agent-profile-acp"
+                value="acp"
+                className="mt-0.5"
+                aria-describedby="agent-profile-acp-hint"
+              />
+              <div className="grid gap-1">
+                <Label htmlFor="agent-profile-acp" className="font-normal">
+                  ACP agent
+                </Label>
+                <p id="agent-profile-acp-hint" className="text-sm text-muted-foreground">
+                  An agent product runs in a sandbox and reaches the gateway&apos;s tools over MCP.
+                </p>
+              </div>
+            </div>
+          </RadioGroup>
+        </div>
+        {isAcp && acp && !acp.sandboxes && (
+          <Alert className="border-amber text-amber-ink">
+            <TriangleAlertIcon aria-hidden />
+            <AlertDescription className="text-amber-ink">
+              Sandboxes are off on this instance: a session with this profile fails until .env has SANDBOXES=on. You can
+              still save it.
+            </AlertDescription>
+          </Alert>
+        )}
+        {isAcp && (
+          <div className="space-y-2">
+            <Label htmlFor="agent-profile-agent">Agent</Label>
+            <Select value={agent?.name ?? ""} onValueChange={setAgentName}>
+              <SelectTrigger
+                id="agent-profile-agent"
+                aria-label="Agent"
+                aria-describedby="agent-profile-agent-hint"
+                className="w-full"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {acp?.agents.map((a) => (
+                  <SelectItem key={a.name} value={a.name}>
+                    {a.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {agent && (
+              <p id="agent-profile-agent-hint" className="text-sm text-muted-foreground">
+                {`Speaks ${API_FAMILY_TEXT[agent.api_family] ?? agent.api_family} · pinned ${agent.version}`}
+              </p>
+            )}
+          </div>
+        )}
+        <div className="space-y-2">
           <Label htmlFor="agent-profile-model">Model</Label>
           <Input
             id="agent-profile-model"
@@ -121,27 +227,34 @@ function AgentProfileForm({ profile, onSaved }: { profile: AgentProfile | null; 
             required
             maxLength={200}
             autoComplete="off"
-            placeholder="openrouter/anthropic/claude-sonnet-4.5"
+            placeholder={isAcp ? (ACP_MODEL_EXAMPLE[agent?.name ?? ""] ?? "openai/gpt-5") : LITELLM_MODEL_EXAMPLE}
             aria-describedby="agent-profile-model-hint"
             value={model}
             onChange={(e) => setModel(e.target.value)}
           />
           <p id="agent-profile-model-hint" className="text-sm text-muted-foreground">
-            LiteLLM&apos;s name: the provider, then the model.
+            {isAcp ? "The provider's own model name." : "LiteLLM's name: the provider, then the model."}
           </p>
         </div>
         <div className="space-y-2">
-          <Label htmlFor="agent-profile-api-base">API base (optional)</Label>
+          <Label htmlFor="agent-profile-api-base">{isAcp ? "API base" : "API base (optional)"}</Label>
           <Input
             id="agent-profile-api-base"
             type="url"
             className="font-mono"
+            required={isAcp}
             maxLength={2048}
             autoComplete="off"
-            placeholder="Provider's own"
+            placeholder={isAcp ? agent?.api_base_example : "Provider's own"}
+            aria-describedby={isAcp ? "agent-profile-api-base-hint" : undefined}
             value={apiBase}
             onChange={(e) => setApiBase(e.target.value)}
           />
+          {isAcp && (
+            <p id="agent-profile-api-base-hint" className="text-sm text-muted-foreground">
+              The relay adds the agent&apos;s own path to this address.
+            </p>
+          )}
         </div>
         <div className="space-y-2">
           <Label htmlFor="agent-profile-key">Provider key</Label>
@@ -150,6 +263,7 @@ function AgentProfileForm({ profile, onSaved }: { profile: AgentProfile | null; 
             type="password"
             autoComplete="new-password"
             maxLength={4096}
+            required={isAcp && !keySet}
             placeholder={keySet ? "Saved, type to replace" : undefined}
             aria-describedby="agent-profile-key-hint"
             disabled={removeKey}
@@ -159,7 +273,7 @@ function AgentProfileForm({ profile, onSaved }: { profile: AgentProfile | null; 
           <p id="agent-profile-key-hint" className="text-sm text-muted-foreground">
             It is never shown again once saved.
           </p>
-          {keySet && (
+          {keySet && !isAcp && (
             <div className="flex items-center gap-2">
               <Checkbox
                 id="agent-profile-remove-key"
@@ -227,6 +341,15 @@ function AgentProfileForm({ profile, onSaved }: { profile: AgentProfile | null; 
             );
           })}
         </fieldset>
+        {isAcp && (
+          <div className="space-y-1 text-sm text-muted-foreground">
+            <p>The platform counts this profile&apos;s limits: the gateway its commands, the model relay its tokens.</p>
+            <p>
+              The agent&apos;s own tools stay on, its web search included: a search runs at the provider, outside the
+              sandbox.
+            </p>
+          </div>
+        )}
         <DialogFooter>
           <Button type="submit" disabled={busy}>
             Save
