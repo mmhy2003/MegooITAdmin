@@ -1,6 +1,6 @@
 """The AgentDriver interface: one turn of an agent session, run by the driver of the profile's backend, as a stream of
-events that the worker writes to the transcript. The LiteLLM driver is the first; the ACP driver comes later. Choosing a
-driver loads no model library."""
+events that the worker writes to the transcript. The LiteLLM driver is the first and the ACP driver the second. Choosing
+a driver loads neither LiteLLM nor the ACP SDK."""
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -10,7 +10,16 @@ from uuid import UUID
 from app.vault.value import SecretValue
 
 if TYPE_CHECKING:
-    from app.agents.model_client import ToolCallAsked
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+    from app.core.config import Settings
+
+
+@dataclass(frozen=True)
+class ToolCallAsked:
+    id: str
+    name: str
+    arguments: dict[str, Any] | None  # None when the arguments are not a JSON object
 
 
 @dataclass(frozen=True)
@@ -27,6 +36,7 @@ class ProfileNow:
     timeout_seconds: int | None
     max_commands: int | None
     token_budget: int | None
+    launch_command: str | None = None  # the agent's name on the launcher's list, for acp
 
 
 @dataclass(frozen=True)
@@ -53,7 +63,7 @@ class AgentSaid:
     """The model's answer: it becomes an assistant row."""
 
     text: str | None
-    tool_calls: "tuple[ToolCallAsked, ...]"
+    tool_calls: tuple[ToolCallAsked, ...]
     input_tokens: int
     output_tokens: int
     cost_microusd: int | None
@@ -80,17 +90,40 @@ class TurnEnded:
     end_session: bool = False
 
 
-TurnEvent = AgentWriting | AgentSaid | ToolAnswered | TurnEnded
+@dataclass(frozen=True)
+class SandboxStarted:
+    """A sandbox was opened for the turn: an audit event, never a row."""
+
+    agent: str
+
+
+@dataclass(frozen=True)
+class SandboxEnded:
+    """The turn's sandbox is gone: an audit event, never a row. `reason` is "closed", "stopped", "error", a limit or a
+    failure reason."""
+
+    agent: str
+    exit_code: int | None
+    reason: str | None
+
+
+TurnEvent = AgentWriting | AgentSaid | ToolAnswered | TurnEnded | SandboxStarted | SandboxEnded
 
 
 class AgentDriver(Protocol):
     def run_turn(self, turn: Turn) -> AsyncIterator[TurnEvent]: ...
 
 
-def driver_for(backend: str) -> AgentDriver | None:
+def driver_for(
+    backend: str, settings: "Settings", sessions: "async_sessionmaker[AsyncSession] | None"
+) -> AgentDriver | None:
     """The driver of the backend, or None when the backend has none."""
     if backend == "litellm":
         from app.agents.litellm_driver import LiteLlmDriver
 
         return LiteLlmDriver()
+    if backend == "acp":
+        from app.agents.acp_driver import AcpDriver
+
+        return AcpDriver(settings, sessions)
     return None

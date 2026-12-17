@@ -26,7 +26,6 @@ class LiteLlmDriver:
         profile = turn.profile
         budget = TurnBudget(
             timeout_seconds=profile.timeout_seconds,
-            max_commands=profile.max_commands,
             token_budget=profile.token_budget,
             tokens_used=turn.tokens_used,
         )
@@ -92,10 +91,6 @@ async def _loop(
             if call.arguments is None:
                 is_error, result, tool_call_id = True, {"error": "invalid_arguments"}, None
             elif call.name in PROPOSAL_TOOLS:
-                limit = budget.take_proposal()
-                if limit is not None:
-                    yield _ended(turn, "limit_reached", limit)
-                    return
                 with budget.waiting():
                     told = await gateway.call(call.name, call.arguments)
                 is_error, result, tool_call_id = told.is_error, told.answer, told.tool_call_id
@@ -115,6 +110,9 @@ async def _loop(
                 nonce=prompt.new_nonce(),
             )
             yield answered
+            if answered.is_error and answered.answer == {"error": "max_commands"}:
+                yield _ended(turn, "limit_reached", "max_commands")
+                return
             seq += 1
             history.append(
                 (

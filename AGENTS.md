@@ -88,6 +88,12 @@ Run these before any merge:
   start a probe sandbox through the launcher (`python -m app.agents.sandbox_check` in the agent worker) and prove it
   reaches only `gateway-sandbox:8200` and `model-relay:8400`: no other container of the stack, no internet, not the
   model stub and not the Docker host.
+  The stack set also builds the test agent (`tools/sandbox/test-agent`), a small ACP agent whose model is the model
+  stub, and the launcher lists it as `test` with `LAUNCHER_TEST_AGENT`. The ACP done-when check
+  (`test_an_acp_agent_completes_a_session_using_only_gateway_tools`) writes an ACP profile with SQL, starts an agent
+  session through the API, approves its `run_command` proposal and finds the transcript's rows, each tool row linked
+  to the gateway's tool call, and the tokens of the usage count. It also finds an agent session refused at
+  `max_commands`, one ended at its token budget, and no sandbox left.
   The backend tests set `VAULT_RESEAL=false` and point the callers' vault door client at the vault door app
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
@@ -163,7 +169,14 @@ Run these before any merge:
   session's agent profile, for every tool that names a server, with no canary in its event. The database-privilege
   suite also checks that the agent worker's role cannot read a provider key, a tool call, an approval, a secret value,
   a vault key or the platform's SSH key, nor change or delete a transcript row. It covers the model relay's role
-  `megooitadmin_relay` too: it reads only the columns a relayed request needs and writes only audit events.
+  `megooitadmin_relay` too: it reads only the columns a relayed request needs and writes only audit events and the
+  usage count. For ACP turns the worker reads six columns of `tool_calls` (`id`, `session_id`, `tool`, `arguments`,
+  `state`, `created_at`) and the usage count; the gateway reads three columns of `agent_messages` (`session_id`,
+  `role`, `created_at`) and the profile's `max_commands`; the relay writes the usage count and reads the profile's
+  `token_budget`. The suite checks what stays denied: approvals, `tool_calls.detail`, `agent_messages.content` and
+  the profile's other columns.
+  The canary suite also runs an ACP turn: the provider key leaves the relay only towards the provider, and the
+  agent session's token and its relay token are in no row, event or log.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
   `python tools/release/versions.py check`. `make release-check` runs `check` and `plan` and belongs to a release
   (step 6 below), because `plan` passes only there.
@@ -198,7 +211,8 @@ that file. CI does not replace the checks above: run them before you push.
   granted in its migration and declared in `AGENT_GRANTS` or `GATEWAY_GRANTS` (column grants in `AGENT_COLUMN_GRANTS`
   or `GATEWAY_COLUMN_GRANTS`) in `backend/tests/security/test_db_privileges.py`. The model relay's role
   `megooitadmin_relay` comes from migration 0036; the entrypoint gives it the password of `DATABASE_RELAY_URL`. A
-  table it needs is declared in `RELAY_GRANTS` (column grants in `RELAY_COLUMN_GRANTS`).
+  table it needs is declared in `RELAY_GRANTS` (column grants in `RELAY_COLUMN_GRANTS`). Migration 0037's
+  `agent_session_usage` is declared in `RELAY_GRANTS` and `AGENT_GRANTS`.
 
 ## Safety
 

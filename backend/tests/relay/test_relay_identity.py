@@ -8,7 +8,7 @@ from agents_helpers import make_profile, make_session
 from approvals_helpers import as_role
 from conftest import owner_session
 from gateway_helpers import make_agent_session, make_person
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.agents.models import AgentProfile
 from app.relay import identity
@@ -33,7 +33,22 @@ async def test_a_session_is_served_by_its_profiles_api_base_and_key(vault_door, 
 
     served = await _served_or_refused(relay_sessions, session_id)
 
-    assert served == identity.Served(session_id, profile_id, API_BASE, changed_at)
+    assert served == identity.Served(session_id, profile_id, API_BASE, changed_at, 2_000_000, 0)
+
+
+async def test_a_session_is_served_with_its_profiles_token_budget_and_its_usage_count(vault_door, relay_sessions):
+    person = await make_person("counted@example.com")
+    session_id = await make_session(person, await make_profile(api_base=API_BASE, key="sk-relay", token_budget=500))
+    async with owner_session() as session:
+        await session.execute(
+            text("INSERT INTO agent_session_usage (session_id, input_tokens, output_tokens) VALUES (:id, 30, 12)"),
+            {"id": session_id},
+        )
+        await session.commit()
+
+    served = await _served_or_refused(relay_sessions, session_id)
+
+    assert (served.token_budget, served.tokens_used) == (500, 42)
 
 
 async def _unknown(person):

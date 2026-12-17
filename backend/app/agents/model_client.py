@@ -10,17 +10,11 @@ from typing import Any
 
 import httpx
 
+from app.agents.driver import ToolCallAsked
 from app.core.litellm_quiet import litellm
 
 REASONS = ("too_slow", "key_refused", "unknown_model", "unreachable", "provider_error", "context_too_long", "error")
 RETRIES = 2
-
-
-@dataclass(frozen=True)
-class ToolCallAsked:
-    id: str
-    name: str
-    arguments: dict[str, Any] | None  # None when the model's arguments are not a JSON object
 
 
 @dataclass(frozen=True)

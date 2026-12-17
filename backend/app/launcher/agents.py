@@ -8,12 +8,16 @@ AGENTS: dict[str, str] = {}
 
 # The probe agent, for the checks only: it runs no model and answers what a sandbox can reach.
 PROBE = ("probe", "megooitadmin-probe-agent")
+# The test agent, for the checks only: a small ACP agent whose model is the checks' model stub.
+TEST = ("test", "megooitadmin-test-agent")
 
 
 def agent_list(settings: LauncherSettings) -> dict[str, str]:
     agents = dict(AGENTS)
     if settings.launcher_probe_agent:
         agents[PROBE[0]] = PROBE[1]
+    if settings.launcher_test_agent:
+        agents[TEST[0]] = TEST[1]
     return agents
 
 

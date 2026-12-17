@@ -6,7 +6,8 @@ received.
 A reply is {"text": str} or {"tool_calls": [{"name", "arguments"}]}, with an optional
 "usage": {"prompt_tokens", "completion_tokens"} (11 and 7 by default), or {"status": int, "error": {...}}. The replies
 of `script` are served in order; once it is empty, `policy` answers (the tour unless a test sets another). The tour
-lists the servers, runs `uptime` on the first one, then says so.
+lists the servers, runs `uptime` on the first one, then says so; when a person's message says "twice", it runs `uptime`
+twice before it says so.
 
 A request with "stream": true gets its 200 answer as server-sent events: the role, the text's pieces, the tool calls,
 the finish reason, the usage (when "stream_options" asks for it), then [DONE]. Such a reply may also carry
@@ -28,25 +29,37 @@ def tour(messages):
     tool_messages = [message for message in messages if message.get("role") == "tool"]
     if not tool_messages:
         return {"tool_calls": [{"name": "list_servers", "arguments": {}}]}
-    content = _text(tool_messages[-1].get("content"))
-    found = TOOL_LINE.search(content)
-    tool = found.group(1) if found else None
-    if tool == "list_servers":
-        return {
-            "tool_calls": [
-                {
-                    "name": "run_command",
-                    "arguments": {
-                        "servers": [_first_server(content)],
-                        "command": "uptime",
-                        "reason": "See how long the server has run.",
-                        "expected_effect": "None: it only reads.",
-                        "undo": "Nothing to undo.",
-                    },
-                }
-            ]
-        }
+    contents = [_text(message.get("content")) for message in tool_messages]
+    tools = [_tool_of(content) for content in contents]
+    listed = next((content for content, tool in zip(contents, tools) if tool == "list_servers"), None)
+    if tools[-1] == "list_servers":
+        return _uptime(_first_server(contents[-1]))
+    twice = any("twice" in _text(message.get("content")) for message in messages if message.get("role") == "user")
+    if tools[-1] == "run_command" and twice and tools.count("run_command") < 2 and listed is not None:
+        return _uptime(_first_server(listed))
     return {"text": "uptime ran."}
+
+
+def _tool_of(content):
+    found = TOOL_LINE.search(content)
+    return found.group(1) if found else None
+
+
+def _uptime(server):
+    return {
+        "tool_calls": [
+            {
+                "name": "run_command",
+                "arguments": {
+                    "servers": [server],
+                    "command": "uptime",
+                    "reason": "See how long the server has run.",
+                    "expected_effect": "None: it only reads.",
+                    "undo": "Nothing to undo.",
+                },
+            }
+        ]
+    }
 
 
 def _text(content):

@@ -1,5 +1,5 @@
-"""The turn budget: active time without the time a proposal waits for a person, proposals, model calls and the
-session's tokens."""
+"""The turn budget: active time without the time a proposal waits for a person, model calls and the session's tokens.
+The command limit is the gateway's."""
 
 from app.agents.limits import LIMITS, MODEL_CALLS_PER_TURN, TurnBudget
 
@@ -17,10 +17,9 @@ class FakeClock:
         self.now[0] += seconds
 
 
-def budget(clock: FakeClock, *, timeout_seconds=None, max_commands=None, token_budget=None, tokens_used=0):
+def budget(clock: FakeClock, *, timeout_seconds=None, token_budget=None, tokens_used=0):
     return TurnBudget(
         timeout_seconds=timeout_seconds,
-        max_commands=max_commands,
         token_budget=token_budget,
         tokens_used=tokens_used,
         clock=clock,
@@ -74,14 +73,42 @@ def test_the_wait_ends_even_when_the_call_raises():
     assert b.remaining_seconds() == 500
 
 
-def test_proposals_stop_at_max_commands():
-    b = budget(FakeClock(), max_commands=2)
-    assert [b.take_proposal() for _ in range(3)] == [None, None, "max_commands"]
+def test_set_waiting_stops_the_clock_until_it_is_released():
+    clock = FakeClock()
+    b = budget(clock, timeout_seconds=10)
+    clock.advance(3)
+    b.set_waiting(True)
+    clock.advance(100)
+    assert b.remaining_seconds() == 7
+    b.set_waiting(False)
+    clock.advance(2)
+    assert b.remaining_seconds() == 5
 
 
-def test_no_max_commands_never_stops_proposals():
-    b = budget(FakeClock())
-    assert all(b.take_proposal() is None for _ in range(1_000))
+def test_a_wait_still_running_is_left_out():
+    clock = FakeClock()
+    b = budget(clock, timeout_seconds=10)
+    b.set_waiting(True)
+    clock.advance(1_000)
+    assert b.remaining_seconds() == 10
+    assert b.timed_out() is False
+
+
+def test_set_waiting_twice_starts_one_wait():
+    clock = FakeClock()
+    b = budget(clock, timeout_seconds=10)
+    b.set_waiting(True)
+    clock.advance(4)
+    b.set_waiting(True)
+    clock.advance(4)
+    b.set_waiting(False)
+    b.set_waiting(False)
+    clock.advance(1)
+    assert b.remaining_seconds() == 9
+
+
+def test_the_budget_counts_no_proposals():
+    assert not hasattr(TurnBudget, "take_proposal")
 
 
 def test_model_calls_stop_past_fifty():

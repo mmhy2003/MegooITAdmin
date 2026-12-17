@@ -462,6 +462,26 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   or it gives up before a person decides. A proposal whose call ends, or that waits while the gateway restarts, is
   withdrawn and never runs.
 - **ACP agents run in sandboxes.** With `SANDBOXES=on` (see [First start](#first-start)), the agent worker asks the
-  launcher for one sandbox per agent session. Its only way to a server is the gateway's tools, so every command
-  still waits for an approval, and its only way to its model is the model relay. No agent is on the launcher's list
-  yet: each comes with its own release.
+  launcher for one sandbox for each turn of an agent session, and removes it when the turn ends. Its only way to a
+  server is the gateway's tools, so every command still waits for an approval, and its only way to its model is the
+  model relay. No agent is on the launcher's list yet: each comes with its own release.
+- **An ACP turn.** Each sandbox opens a new ACP session. The worker replays the agent session's transcript as text
+  in its first prompt, under the profile's instructions. The agent's only tools are the gateway's: the worker gives
+  it one HTTP MCP server, `megooitadmin`, and advertises no file or terminal access. The worker answers every
+  permission prompt with "allow once" ("allow always" when the agent offers no other way to allow): the gateway's
+  approval is the control, not the agent's prompt. What the agent says and the tool calls it makes are stored in
+  the same transcript rows as a LiteLLM agent session, each tool row linked to the gateway's record of the call. The
+  agent's thoughts and plans are not stored.
+- **Who counts each limit.** An ACP agent cannot pass its profile's limits, because the platform counts them:
+  - The timeout: the worker. Its clock stops while a proposal waits for a person.
+  - The command limit: the gateway, for every backend. It counts the proposals since the person's last message and
+    refuses the next one with `max_commands`, which ends the turn.
+  - The token budget: the model relay. It adds each answer's input and output tokens to the agent session's usage
+    count, and refuses a request past the budget with `409 token_budget`, which ends the agent session.
+- **The relay's API families.** The relay reads token counts from three API families: Anthropic Messages, OpenAI
+  Chat Completions and OpenAI Responses. While a profile has a token budget, it refuses any other generating request
+  with `409 uncounted_api`, until the Owner removes the budget or a reader for that API family is added. To read the
+  counts, it asks the provider for an uncompressed answer, and adds `stream_options.include_usage` to a streaming
+  Chat Completions request.
+- **Sandbox events.** The audit log records each sandbox of an agent session: `agent_session.sandbox_started` (the
+  agent) and `agent_session.sandbox_ended` (the agent, its exit code and why it ended).

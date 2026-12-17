@@ -1,5 +1,6 @@
-"""The launcher's agent list and a sandbox's fixed shape: the probe is listed only when the checks ask for it, an
-image's name is the settings' prefix, the list's name and the settings' tag, and the limits come from the settings."""
+"""The launcher's agent list and a sandbox's fixed shape: the probe and the test agent are listed only when the checks
+ask for them, an image's name is the settings' prefix, the list's name and the settings' tag, and the limits come from
+the settings."""
 
 import uuid
 
@@ -12,6 +13,13 @@ def test_the_probe_is_listed_only_with_launcher_probe_agent():
     assert AGENTS == {}
     assert agent_list(LauncherSettings()) == {}
     assert agent_list(LauncherSettings(launcher_probe_agent=True)) == {"probe": "megooitadmin-probe-agent"}
+
+
+def test_the_test_agent_is_listed_only_with_launcher_test_agent():
+    assert "test" not in agent_list(LauncherSettings())
+    assert agent_list(LauncherSettings(launcher_test_agent=True)) == {"test": "megooitadmin-test-agent"}
+    local = LauncherSettings(launcher_test_agent=True, launcher_image_prefix="", launcher_image_tag="dev")
+    assert image_of(local, "test") == "megooitadmin-test-agent:dev"
 
 
 def test_an_image_is_the_prefix_the_name_and_the_tag():

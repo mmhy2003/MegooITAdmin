@@ -1,5 +1,6 @@
-"""The budget of one turn: the profile's active time, its proposals and the session's tokens, plus a fixed cap on model
-calls. The time a proposal waits for a person is not active time."""
+"""The budget of one turn: the profile's active time and the session's tokens, plus a fixed cap on model calls. The
+command limit is the gateway's. The time a proposal waits for a person is not active time: the ACP driver stops the
+clock while the gateway holds a pending proposal of the session."""
 
 import time
 from collections.abc import Callable, Iterator
@@ -14,26 +15,26 @@ class TurnBudget:
         self,
         *,
         timeout_seconds: int | None,
-        max_commands: int | None,
         token_budget: int | None,
         tokens_used: int,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._timeout = timeout_seconds
-        self._max_commands = max_commands
         self._token_budget = token_budget
         self._tokens_used = tokens_used
         self._clock = clock
         self._started = clock()
         self._waited = 0.0
+        self._wait_started: float | None = None
         self._model_calls = 0
-        self._proposals = 0
 
     def remaining_seconds(self) -> float | None:
         """None without a timeout; never below 0."""
         if self._timeout is None:
             return None
-        active = self._clock() - self._started - self._waited
+        now = self._clock()
+        running = 0.0 if self._wait_started is None else now - self._wait_started
+        active = now - self._started - self._waited - running
         return max(0.0, self._timeout - active)
 
     def timed_out(self) -> bool:
@@ -48,18 +49,19 @@ class TurnBudget:
         finally:
             self._waited += self._clock() - start
 
+    def set_waiting(self, waiting: bool) -> None:
+        """True starts a wait unless one runs; False ends the running one, and its time does not count."""
+        if waiting and self._wait_started is None:
+            self._wait_started = self._clock()
+        elif not waiting and self._wait_started is not None:
+            self._waited += self._clock() - self._wait_started
+            self._wait_started = None
+
     def take_model_call(self) -> str | None:
         """Gives "model_calls" once the turn has made MODEL_CALLS_PER_TURN calls; else None, and the call is counted."""
         if self._model_calls >= MODEL_CALLS_PER_TURN:
             return "model_calls"
         self._model_calls += 1
-        return None
-
-    def take_proposal(self) -> str | None:
-        """Gives "max_commands" once max_commands proposals are taken; else None, and the proposal is counted."""
-        if self._max_commands is not None and self._proposals >= self._max_commands:
-            return "max_commands"
-        self._proposals += 1
         return None
 
     def add_tokens(self, n: int) -> None:

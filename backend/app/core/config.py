@@ -206,6 +206,9 @@ class LauncherSettings(BaseSettings):
     launcher_max_sandboxes: int = Field(default=8, ge=1, le=256)
     # Puts the probe agent on the agent list. On in the checks only.
     launcher_probe_agent: bool = False
+    # Puts the test agent on the agent list: a small ACP agent whose model is the checks' model stub. On in the checks
+    # only.
+    launcher_test_agent: bool = False
 
     @field_validator("launcher_image_prefix")
     @classmethod

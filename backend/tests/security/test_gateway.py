@@ -129,7 +129,7 @@ async def denied(sql: str, params: dict | None = None) -> None:
     "sql",
     [
         "SELECT * FROM secret_values",
-        "SELECT * FROM agent_messages",
+        "SELECT content FROM agent_messages",
         "SELECT * FROM secret_usage",
         "SELECT password_hash FROM users",
         "SELECT totp_secret FROM users",
@@ -138,10 +138,12 @@ async def denied(sql: str, params: dict | None = None) -> None:
         " VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'probe', 'true')",
         "UPDATE servers SET name = name",
         "SELECT api_key FROM decision_model",
+        "SELECT api_key FROM agent_profiles",
+        "SELECT token_budget FROM agent_profiles",
     ],
     ids=[
         "secret_values",
-        "agent_messages",
+        "agent_messages-content",
         "secret_usage",
         "password_hash",
         "totp_secret",
@@ -149,6 +151,8 @@ async def denied(sql: str, params: dict | None = None) -> None:
         "insert-execution",
         "update-servers",
         "model-key",
+        "profile-key",
+        "token-budget",
     ],
 )
 async def test_the_gateway_role_is_refused(database_at_head, sql):

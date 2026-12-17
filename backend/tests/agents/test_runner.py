@@ -199,8 +199,9 @@ async def test_a_backend_with_no_driver_fails_the_turn(world):
         " VALUES (gen_random_uuid(), 'acp agent', 'acp', 'agent --acp') RETURNING id"
     )
     session_id = await make_session(inventory.admin, profile_id, ASK, backend="acp")
+    driverless = Runner(runner.sessions, runner.settings, drivers=lambda backend: None)
 
-    await runner.run_turn(session_id)
+    await driverless.run_turn(session_id)
 
     assert await notes_of(session_id) == [{"event": "turn_failed", "reason": "backend_unavailable"}]
     assert await ended_at(session_id) is None

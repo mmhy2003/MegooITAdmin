@@ -287,6 +287,7 @@ LAUNCHER_SETTINGS = (
     "LAUNCHER_WORKSPACE_MB",
     "LAUNCHER_MAX_SANDBOXES",
     "LAUNCHER_PROBE_AGENT",
+    "LAUNCHER_TEST_AGENT",
 )
 
 
@@ -300,7 +301,7 @@ def test_the_launcher_settings_have_their_defaults(monkeypatch):
     assert (settings.launcher_image_prefix, settings.launcher_image_tag) == ("ghcr.io/mmhy2003/", "latest")
     assert (settings.launcher_memory_mb, settings.launcher_cpus, settings.launcher_pids) == (1024, 1.0, 256)
     assert (settings.launcher_workspace_mb, settings.launcher_max_sandboxes) == (256, 8)
-    assert settings.launcher_probe_agent is False
+    assert (settings.launcher_probe_agent, settings.launcher_test_agent) == (False, False)
     assert get_launcher_settings.__wrapped__().launcher_port == 8300
 
 

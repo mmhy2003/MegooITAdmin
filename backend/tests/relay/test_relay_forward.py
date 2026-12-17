@@ -44,7 +44,7 @@ async def upstream():
 @pytest.fixture
 async def setup(vault_door, upstream) -> Setup:
     person = await make_person("relay@example.com")
-    profile_id = await make_profile(api_base=upstream.url + "/v1", key=CANARY)
+    profile_id = await make_profile(api_base=upstream.url + "/v1", key=CANARY, token_budget=None)
     session_id = await make_session(person, profile_id)
     return Setup(upstream, session_id, tokens.make(KEY, session_id))
 
@@ -290,7 +290,8 @@ async def test_the_relay_logs_no_body_header_or_query(setup, relay_sessions, exe
     assert response.status_code == 200
     relay_lines = [r.getMessage() for r in caplog.records if r.name == "app.relay"]
     assert relay_lines == [
-        f"relay session={setup.session_id} method=POST status=200 sent={len(BODY)} received={len(response.content)}"
+        f"relay session={setup.session_id} family=openai_chat: no usage read",
+        f"relay session={setup.session_id} method=POST status=200 sent={len(BODY)} received={len(response.content)}",
     ]
     for secret in ("header-canary", "query-canary", "body-canary", setup.token, CANARY):
         assert secret not in caplog.text

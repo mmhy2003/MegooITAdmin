@@ -6,6 +6,7 @@ set keeps a table closed on purpose)."""
 
 import pytest
 from conftest import owner_session
+from gateway_helpers import make_agent_session, make_person
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
@@ -96,6 +97,8 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "proposal_views": frozenset({"SELECT", "INSERT"}),
     # The Owner sets the App address in place; the migration inserts its one row.
     "notification_settings": frozenset({"SELECT", "UPDATE"}),
+    # The relay writes an agent session's usage count; the API reads the totals from the transcript.
+    "agent_session_usage": frozenset(),
 }
 # An approval's decision is set in place, never what it asks to run.
 DECISION_COLUMNS = (
@@ -215,15 +218,17 @@ EXECUTOR_COLUMN_GRANTS = (
     | {("agent_profiles", column, "SELECT") for column in ("id", "api_key")}
 )
 # The agent worker reads its profile, renames and ends its conversation, and writes the transcript with its audit
-# events. It writes no tool call and no approval.
+# events. It reads an ACP session's usage count for the budget, and writes no tool call and no approval.
 AGENT_GRANTS: dict[str, frozenset[str]] = {
     "agent_sessions": frozenset({"SELECT"}),
     "agent_messages": frozenset({"SELECT", "INSERT"}),
     "audit_log": frozenset({"INSERT"}),
     "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
+    "agent_session_usage": frozenset({"SELECT"}),
 }
 # Of a profile, the worker reads everything but the sealed provider key, which it opens through the vault door. Of a
-# person, it reads their name and whether they are disabled.
+# person, it reads their name and whether they are disabled. Of a tool call, it reads what it links an ACP session's
+# transcript rows by, never the gateway's detail.
 AGENT_COLUMN_GRANTS = (
     {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at")}
     | {
@@ -240,9 +245,14 @@ AGENT_COLUMN_GRANTS = (
             "max_commands",
             "token_budget",
             "updated_at",
+            "launch_command",
         )
     }
     | {("users", column, "SELECT") for column in ("id", "name", "disabled_at")}
+    | {
+        ("tool_calls", column, "SELECT")
+        for column in ("id", "session_id", "tool", "arguments", "state", "created_at")
+    }
 )
 # The gateway records each tool call with its risk class, and never reads a transcript.
 GATEWAY_GRANTS: dict[str, frozenset[str]] = {
@@ -273,23 +283,28 @@ GATEWAY_GRANTS: dict[str, frozenset[str]] = {
 }
 # A tool call's outcome is set in place, never its tool, arguments or risk class. Of a person, the gateway reads their
 # name, role and whether they are disabled, never a hash or an authenticator's secret. Of the decision model, it reads
-# the settings and never the sealed key, which it opens through the vault door.
+# the settings and never the sealed key, which it opens through the vault door. For an ACP session's command limit it
+# reads when each message of a transcript came and whose it was, never its content, and the profile's limit.
 GATEWAY_COLUMN_GRANTS = (
     {("tool_calls", column, "UPDATE") for column in ("state", "detail", "finished_at")}
     | {("users", column, "SELECT") for column in ("id", "name", "platform_role", "disabled_at")}
     | {("decision_model", column, "SELECT") for column in ("id", "enabled", "model", "api_base", "updated_at")}
+    | {("agent_messages", column, "SELECT") for column in ("session_id", "role", "created_at")}
+    | {("agent_profiles", column, "SELECT") for column in ("id", "max_commands")}
 )
 RELAY_ROLE = "megooitadmin_relay"
 # The model relay audits each refusal, as the gateway does, and reads only what it serves a session by: whether the
 # session is open, whether its person is disabled, and its profile's API base and whether a key is saved. It opens the
-# key through the vault door, and never reads a transcript.
+# key through the vault door, and never reads a transcript. It adds each answer's tokens to the session's usage count
+# and reads the profile's token budget.
 RELAY_GRANTS: dict[str, frozenset[str]] = {
     "audit_log": frozenset({"INSERT"}),
     "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
+    "agent_session_usage": frozenset({"SELECT", "INSERT", "UPDATE"}),
 }
 RELAY_COLUMN_GRANTS = (
     {("agent_sessions", column, "SELECT") for column in ("id", "user_id", "agent_profile_id", "ended_at")}
-    | {("agent_profiles", column, "SELECT") for column in ("id", "api_base", "key_changed_at")}
+    | {("agent_profiles", column, "SELECT") for column in ("id", "api_base", "key_changed_at", "token_budget")}
     | {("users", column, "SELECT") for column in ("id", "disabled_at")}
 )
 ROLE_OID = "(SELECT oid FROM pg_roles WHERE rolname = :role)"
@@ -631,7 +646,7 @@ async def test_the_gateway_reads_the_decision_models_settings_and_not_its_key():
     "sql",
     [
         "SELECT api_key FROM agent_profiles",
-        "SELECT * FROM tool_calls",
+        "SELECT detail FROM tool_calls",
         "SELECT * FROM approvals",
         "SELECT * FROM secret_values",
         "SELECT * FROM vault_keys",
@@ -642,7 +657,7 @@ async def test_the_gateway_reads_the_decision_models_settings_and_not_its_key():
     ],
     ids=[
         "provider-key",
-        "tool-calls",
+        "tool-call-detail",
         "approvals",
         "secret-values",
         "vault-keys",
@@ -676,6 +691,7 @@ async def test_the_agent_role_cannot_read_a_key_a_tool_call_or_an_approval_nor_c
         "SELECT password_hash FROM users",
         "UPDATE agent_sessions SET ended_at = now()",
         "DELETE FROM audit_log",
+        "SELECT max_commands FROM agent_profiles",
     ],
     ids=[
         "provider-key",
@@ -690,6 +706,7 @@ async def test_the_agent_role_cannot_read_a_key_a_tool_call_or_an_approval_nor_c
         "password-hash",
         "end-session",
         "delete-audit",
+        "max-commands",
     ],
 )
 async def test_the_relay_role_cannot_read_a_key_a_transcript_a_tool_call_a_secret_or_credentials(sql: str):
@@ -699,6 +716,37 @@ async def test_the_relay_role_cannot_read_a_key_a_transcript_a_tool_call_a_secre
             await session.execute(text(sql))
         await session.rollback()
     assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+async def test_the_agent_role_reads_six_columns_of_a_tool_call():
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {AGENT_ROLE}"))
+        await session.execute(text("SELECT id, session_id, tool, arguments, state, created_at FROM tool_calls"))
+        await session.rollback()
+
+
+@pytest.mark.usefixtures("clean_auth")
+async def test_the_relay_role_adds_to_the_usage_count():
+    session_id = await make_agent_session(await make_person("usage@example.com"))
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {RELAY_ROLE}"))
+        for _ in range(2):
+            await session.execute(
+                text(
+                    "INSERT INTO agent_session_usage (session_id, input_tokens, output_tokens, updated_at)"
+                    " VALUES (:id, 3, 4, now()) ON CONFLICT (session_id) DO UPDATE SET"
+                    " input_tokens = agent_session_usage.input_tokens + EXCLUDED.input_tokens,"
+                    " output_tokens = agent_session_usage.output_tokens + EXCLUDED.output_tokens, updated_at = now()"
+                ),
+                {"id": session_id},
+            )
+        assert (
+            await session.execute(
+                text("SELECT input_tokens, output_tokens FROM agent_session_usage WHERE session_id = :id"),
+                {"id": session_id},
+            )
+        ).all() == [(6, 8)]
+        await session.rollback()
 
 
 async def test_a_vault_opening_may_name_the_relay_and_no_unknown_caller():

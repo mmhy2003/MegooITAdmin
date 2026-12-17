@@ -7,7 +7,7 @@ import re
 import time
 
 import pytest
-from agents_helpers import profile_now, turn_for
+from agents_helpers import ASK, make_profile, make_session, profile_now, turn_for
 from approvals_helpers import approve, as_role, decide, make_allowlist_entry
 from conftest import owner_session
 from gateway_helpers import fake_server_in, gateway_with_executor, make_inventory
@@ -172,18 +172,22 @@ async def test_an_expired_proposal_answers_expired_and_the_turn_goes_on(world):
     assert replied.text == "Too late."
 
 
-async def test_the_proposal_past_max_commands_is_not_sent(world):
-    stub, _, inventory, server = world
+async def test_the_gateways_max_commands_refusal_ends_the_turn_after_its_row(world):
+    stub, url, inventory, server = world
     await make_allowlist_entry(server.id, "uptime", inventory.owner)
     stub.script = [{"tool_calls": [proposing("uptime")["tool_calls"][0], proposing("uptime")["tool_calls"][0]]}]
+    session_id = await make_session(inventory.admin, await make_profile(max_commands=1, api_base=stub.url), ASK)
 
-    events = await run(turn(world, max_commands=1))
+    events = await run(turn_for(session_id, profile_now(stub.url, max_commands=1), USER, url))
 
-    said, answered, ended = events
+    said, ran, refused, ended = events
     assert len(said.tool_calls) == 2
-    assert answered.answer["outcome"] == "run"
+    assert ran.answer["outcome"] == "run"
+    rows = await tool_calls()
+    assert len(rows) == 2
+    assert (refused.is_error, refused.answer, refused.tool_call_id) == (True, {"error": "max_commands"}, rows[1].id)
+    assert (rows[1].state, rows[1].detail) == ("failed", "max_commands")
     assert ended == TurnEnded("limit_reached", "max_commands")
-    assert len(await tool_calls()) == 1
 
 
 async def test_a_model_slower_than_the_timeout_reaches_the_limit(world):
