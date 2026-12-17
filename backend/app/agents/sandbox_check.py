@@ -17,6 +17,7 @@ from app.agents.sandbox_client import Exited, SandboxConnection, SandboxRefused,
 from app.core.config import Settings, get_settings
 
 EXIT_SECONDS = 300
+CHECK_MODEL = "probe"  # the probe runs no model; the door still wants one
 
 
 def _lines(stdin: BinaryIO) -> asyncio.Queue[bytes | None]:
@@ -56,7 +57,7 @@ async def check(
 ) -> int:
     """The agent's exit code, 2 on a refusal or 3 when it did not exit in time."""
     try:
-        async with open_sandbox(settings, agent, session_id) as sandbox:
+        async with open_sandbox(settings, agent, session_id, CHECK_MODEL) as sandbox:
             copy_in = asyncio.create_task(_copy_in(_lines(stdin), sandbox))
             try:
                 async with asyncio.timeout(EXIT_SECONDS):

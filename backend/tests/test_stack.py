@@ -2195,7 +2195,7 @@ def _acp_profile(
     assert created.status_code == 201, created.text
     profile_id = str(UUID(created.json()["id"]))
     _owner_sql(
-        f"UPDATE agent_profiles SET backend = 'acp', model = NULL, launch_command = 'test' WHERE id = '{profile_id}'"
+        f"UPDATE agent_profiles SET backend = 'acp', launch_command = 'test' WHERE id = '{profile_id}'"
     )
     return profile_id, key
 
@@ -2425,7 +2425,7 @@ UNREACHABLE_NAMES = [
     ("meilisearch", 7700), ("db", 5432), ("valkey", 6379), ("vault-door", 8101), ("executor-door", 8100),
     ("launcher-door", 8300), ("gateway-core", 8200), ("fake-server", 22),
 ]
-MEGOO_NAMES = {"MEGOO_RELAY_URL", "MEGOO_RELAY_TOKEN", "MEGOO_GATEWAY_URL"}
+MEGOO_NAMES = {"MEGOO_RELAY_URL", "MEGOO_RELAY_TOKEN", "MEGOO_GATEWAY_URL", "MEGOO_MODEL"}
 # Mounts the kernel or Docker make, which hold nothing of the host.
 VIRTUAL_MOUNTS = {"overlay", "proc", "sysfs", "tmpfs", "devpts", "mqueue", "cgroup", "cgroup2"}
 

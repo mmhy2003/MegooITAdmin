@@ -1,8 +1,9 @@
 """The sandbox suite (PRD §7.2, §3.6), run by make test-security. Every agent on the launcher's list gets one fixed
 shape: no mount, no device, no capability, no published port and no host namespace, a read-only root, a user other than
-root, only /workspace and /tmp as writable tmpfs, only the sandbox network, the image's own entrypoint and the three
-MEGOO_* variables. Nothing the worker sends changes it but the container's labels and the relay token, however hostile
-the token. The launcher's code loads nothing of the database or the vault."""
+root, only /workspace, /tmp and the agent's home /home/agent as writable tmpfs, only the sandbox network, the image's
+own entrypoint and the four MEGOO_* variables. Nothing the worker sends changes it but the container's labels, the relay
+token and the model, however hostile the token and the model. The launcher's code loads nothing of the database or the
+vault."""
 
 import subprocess
 import sys
@@ -13,15 +14,15 @@ import pytest
 
 from app.core.config import LauncherSettings
 from app.launcher.agents import agent_list, image_of
-from app.launcher.shape import WORKSPACE, sandbox_config
+from app.launcher.shape import HOME, WORKSPACE, sandbox_config
 
 BACKEND = Path(__file__).resolve().parents[2]
 NETWORK = "megooitadmin_sandbox"
 SETTINGS = LauncherSettings(launcher_probe_agent=True)
-ENV_NAMES = ["MEGOO_RELAY_URL", "MEGOO_RELAY_TOKEN", "MEGOO_GATEWAY_URL"]
+ENV_NAMES = ["MEGOO_RELAY_URL", "MEGOO_RELAY_TOKEN", "MEGOO_GATEWAY_URL", "MEGOO_MODEL"]
 
 
-def _config(agent: str, session_id: uuid.UUID, relay_token: str) -> dict:
+def _config(agent: str, session_id: uuid.UUID, relay_token: str, model: str = "megoo-model") -> dict:
     image = image_of(SETTINGS, agent)
     assert image is not None
     return sandbox_config(
@@ -32,6 +33,7 @@ def _config(agent: str, session_id: uuid.UUID, relay_token: str) -> dict:
         agent=agent,
         session_id=session_id,
         relay_token=relay_token,
+        model=model,
     )
 
 
@@ -63,7 +65,7 @@ def test_the_shape_holds_no_mount_device_capability_port_or_host_namespace(agent
     user = config["User"]
     assert user and user.split(":")[0] not in ("0", "root")
 
-    assert set(host["Tmpfs"]) == {WORKSPACE, "/tmp"}
+    assert set(host["Tmpfs"]) == {WORKSPACE, "/tmp", HOME}
     assert list(config["NetworkingConfig"]["EndpointsConfig"]) == [NETWORK]
     assert "Cmd" not in config
     assert "Entrypoint" not in config
@@ -81,7 +83,7 @@ def _diff(a, b, path=()):
         yield path
 
 
-def test_no_message_from_the_worker_changes_anything_but_the_name_the_labels_and_the_token():
+def test_no_message_from_the_worker_changes_anything_but_the_name_the_labels_the_token_and_the_model():
     first = _config("probe", uuid.uuid4(), "a" * 40)
     hostile = "x\nMEGOO_GATEWAY_URL=http://db:5432\n$HOME ${PATH} $(id)"
     second = sandbox_config(
@@ -92,13 +94,15 @@ def test_no_message_from_the_worker_changes_anything_but_the_name_the_labels_and
         agent="other",
         session_id=uuid.uuid4(),
         relay_token=hostile,
+        model=hostile,
     )
 
     changed = list(_diff(first, second))
     assert changed
-    assert all(path[0] == "Labels" or path == ("Env", 1) for path in changed), changed
-    assert len(second["Env"]) == 3
+    assert all(path[0] == "Labels" or path in (("Env", 1), ("Env", 3)) for path in changed), changed
+    assert len(second["Env"]) == 4
     assert second["Env"][1] == f"MEGOO_RELAY_TOKEN={hostile}"
+    assert second["Env"][3] == f"MEGOO_MODEL={hostile}"
 
 
 def test_the_launcher_imports_nothing_of_the_database_or_the_vault():

@@ -1,10 +1,10 @@
 """The ACP driver: one turn of an agent session, run by the profile's ACP agent in a sandbox of its own.
 
-Each turn opens one sandbox for the agent that the profile's launch_command names, and closes it when the turn ends:
-the worker keeps nothing between turns. The agent remembers nothing either, so the replay gives it the earlier
-transcript as text in its first prompt. The platform's rules and the profile's instructions go as the ACP session's
-system prompt when the agent takes one, otherwise at the top of that prompt. The agent's only MCP server is the gateway,
-as a sandbox sees it, with the session token.
+Each turn opens one sandbox for the agent that the profile's launch_command names, with the profile's model (a profile
+without one fails no_model), and closes it when the turn ends: the worker keeps nothing between turns. The agent
+remembers nothing either, so the replay gives it the earlier transcript as text in its first prompt. The platform's
+rules and the profile's instructions go as the ACP session's system prompt when the agent takes one, otherwise at the
+top of that prompt. The agent's only MCP server is the gateway, as a sandbox sees it, with the session token.
 
 The agent's message pieces and tool calls become the rows of a LiteLLM turn (acp_events). Beside them runs the platform
 watch: before each row, and every watch_seconds, it reads the gateway's tool calls and the relay's usage count. Each
@@ -58,7 +58,7 @@ STOPPED: dict[str, tuple[Literal["turn_failed", "limit_reached"], str]] = {
     "cancelled": ("turn_failed", "agent_cancelled"),
 }
 
-Sandboxes = Callable[[Settings, str, UUID], AbstractAsyncContextManager[SandboxLike]]
+Sandboxes = Callable[[Settings, str, UUID, str], AbstractAsyncContextManager[SandboxLike]]
 
 
 class _Tokens:
@@ -100,6 +100,9 @@ class AcpDriver:
         self._start_timeout = start_timeout
 
     async def run_turn(self, turn: Turn) -> AsyncIterator[TurnEvent]:
+        if not turn.profile.model:
+            yield _ended(turn, "turn_failed", "no_model")
+            return
         async with self._sessions() as db:
             rows_in, rows_out, _ = await store.read_totals(db, turn.session_id)
             usage = await store.read_usage(db, turn.session_id)
@@ -110,7 +113,7 @@ class AcpDriver:
         end = _End()
         started = False
         try:
-            async with self._sandboxes(self._settings, agent, turn.session_id) as sandbox:
+            async with self._sandboxes(self._settings, agent, turn.session_id, turn.profile.model) as sandbox:
                 started = True
                 yield SandboxStarted(agent)
                 async with aclosing(self._converse(turn, sandbox, end, _Tokens(rows_in, rows_out))) as events:

@@ -279,8 +279,8 @@ class _Watched(sandboxes):
         self.closed: list[Any] = []
 
     @asynccontextmanager
-    async def __call__(self, settings: Any, agent: str, session_id: Any):
-        async with super().__call__(settings, agent, session_id) as sandbox:
+    async def __call__(self, settings: Any, agent: str, session_id: Any, model: str):
+        async with super().__call__(settings, agent, session_id, model) as sandbox:
             try:
                 yield sandbox
             finally:

@@ -1,11 +1,12 @@
 """The launcher's door: GET /health and WS /sandbox, the one way the agent worker opens a sandbox. It is not part of
 app.main, and it serves no documentation.
 
-The token is checked before the socket opens. The first message names the agent, the session and its relay token;
-nothing starts until it is checked, the agent is on the list, the project is under its limit and the image is present.
-Then the worker's binary frames go to the sandbox's stdin, its stdout comes back as binary frames and its stderr as
-small text events, cut off after 64 KiB. However the connection ends, the sandbox is removed. The door imports nothing
-of the database or the vault: app.executor.auth would pull in the database, so the token check lives here."""
+The token is checked before the socket opens. The first message names the agent, the session, its relay token and the
+profile's model; nothing starts until it is checked (the model by its shape alone), the agent is on the list, the
+project is under its limit and the image is present. Then the worker's binary frames go to the sandbox's stdin, its
+stdout comes back as binary frames and its stderr as small text events, cut off after 64 KiB. However the connection
+ends, the sandbox is removed. The door imports nothing of the database or the vault: app.executor.auth would pull in the
+database, so the token check lives here."""
 
 import asyncio
 import codecs
@@ -23,6 +24,7 @@ from starlette.websockets import WebSocketDisconnect
 from app.core.config import LauncherSettings
 from app.launcher.agents import image_of
 from app.launcher.runtime import AlreadyRunning, DockerUnavailable, Runtime, RuntimeFailed, Sandbox
+from app.launcher import shape
 from app.launcher.shape import container_name, sandbox_config
 from app.relay import tokens
 
@@ -30,7 +32,7 @@ logger = logging.getLogger("app.launcher")
 
 MIN_TOKEN = 32
 FIRST_MESSAGE_SECONDS = 10
-FIRST_KEYS = {"agent", "session_id", "relay_token"}
+FIRST_KEYS = {"agent", "session_id", "relay_token", "model"}
 STDERR_EVENT_BYTES = 4096
 STDERR_TOTAL_BYTES = 64 * 1024
 STDOUT, STDERR = 1, 2
@@ -49,16 +51,16 @@ class Refused(Exception):
         self.reason = reason
 
 
-def _request(message: dict) -> tuple[str, UUID, str]:
-    """The agent, the session and the relay token of a first message, or Refused("bad_request")."""
+def _request(message: dict) -> tuple[str, UUID, str, str]:
+    """The agent, the session, the relay token and the model of a first message, or Refused("bad_request")."""
     try:
         body = json.loads(message["text"]) if message.get("text") is not None else None
     except ValueError:
         body = None
     if not isinstance(body, dict) or set(body) != FIRST_KEYS:
         raise Refused("bad_request")
-    agent, session, relay_token = body["agent"], body["session_id"], body["relay_token"]
-    if not all(isinstance(value, str) for value in (agent, session, relay_token)):
+    agent, session, relay_token, model = body["agent"], body["session_id"], body["relay_token"], body["model"]
+    if not all(isinstance(value, str) for value in (agent, session, relay_token)) or not shape.model_ok(model):
         raise Refused("bad_request")
     try:
         session_id = UUID(session)
@@ -66,7 +68,7 @@ def _request(message: dict) -> tuple[str, UUID, str]:
         raise Refused("bad_request") from None
     if not tokens.looks_like(relay_token, session_id):
         raise Refused("bad_request")
-    return agent, session_id, relay_token
+    return agent, session_id, relay_token, model
 
 
 class StderrCutter:
@@ -191,7 +193,7 @@ def create_app(settings: LauncherSettings, runtime: Runtime, project: str, netwo
                     raise Refused("bad_request") from None
                 if first["type"] == "websocket.disconnect":
                     return
-                agent, session_id, relay_token = _request(first)
+                agent, session_id, relay_token, model = _request(first)
                 image = image_of(settings, agent)
                 if image is None:
                     raise Refused("unknown_agent")
@@ -209,6 +211,7 @@ def create_app(settings: LauncherSettings, runtime: Runtime, project: str, netwo
                         agent=agent,
                         session_id=session_id,
                         relay_token=relay_token,
+                        model=model,
                     )
                     # From here the name is this connection's: a start that fails after its create leaves a
                     # container Docker never removes. Only AlreadyRunning names another connection's sandbox, which

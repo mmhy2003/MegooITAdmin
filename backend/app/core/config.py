@@ -197,11 +197,12 @@ class LauncherSettings(BaseSettings):
     # The agent images are <prefix><name>:<tag>. The prefix is empty or ends with "/"; the tag is a Docker tag.
     launcher_image_prefix: str = "ghcr.io/mmhy2003/"
     launcher_image_tag: str = "latest"
-    # Each sandbox's limits: memory in MiB, CPUs, processes and its working directory's size in MiB.
+    # Each sandbox's limits: memory in MiB, CPUs, processes, its working directory's and its agent's home's size in MiB.
     launcher_memory_mb: int = Field(default=1024, ge=64)
     launcher_cpus: float = Field(default=1.0, gt=0, le=64)
     launcher_pids: int = Field(default=256, ge=16)
     launcher_workspace_mb: int = Field(default=256, ge=1)
+    launcher_home_mb: int = Field(default=256, ge=1)
     # The most sandboxes that run at once.
     launcher_max_sandboxes: int = Field(default=8, ge=1, le=256)
     # Puts the probe agent on the agent list. On in the checks only.

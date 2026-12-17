@@ -22,6 +22,7 @@ from app.agents.driver import (
     SandboxStarted,
     ToolAnswered,
     ToolCallAsked,
+    TurnEnded,
     TurnEvent,
 )
 from app.agents.models import AgentMessage, AgentSessionUsage
@@ -77,6 +78,25 @@ async def test_a_turn_tours_the_gateway_and_writes_linked_rows(world):
     assert ended == SandboxEnded("test", ANY, "closed")
     assert agents.opened == [("test", session_id)]
 
+
+async def test_the_profiles_model_reaches_the_sandbox(world):
+    world.stub.script = [{"text": "All is well."}]
+    session_id, profile_id = await _owed(world, model="openai/megoo-stub")
+    agents = world.test_agents()
+
+    await _run(world.driver(sandboxes=agents), session_id, profile_id)
+
+    assert agents.models == ["openai/megoo-stub"]
+
+
+async def test_a_profile_without_a_model_fails_no_model_and_opens_nothing(world):
+    session_id, profile_id = await _owed(world, model=None)
+    agents = world.test_agents()
+
+    events = await _run(world.driver(sandboxes=agents), session_id, profile_id)
+
+    assert events == [TurnEnded("turn_failed", "no_model")]
+    assert agents.opened == []
 
 async def test_tokens_on_the_rows_come_from_the_usage_count(world):
     world.stub.script = [LIST_SERVERS, {"text": "All is well."}]

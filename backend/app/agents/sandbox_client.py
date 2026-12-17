@@ -1,9 +1,9 @@
 """The worker's client of the launcher's door: one WebSocket for each sandbox.
 
-open_sandbox() sends the agent's name, the session's ID and the session's relay token, and yields the sandbox once the
-launcher says it started. The caller writes the agent's stdin and reads its stdout, its stderr and its exit as frames.
-The sandbox lives as long as the connection. Not getting one is SandboxRefused with a reason: sandboxes_off,
-launcher_unavailable, launcher_refused, or the launcher's own. Nothing here logs the relay token."""
+open_sandbox() sends the agent's name, the session's ID, the session's relay token and the profile's model, and yields
+the sandbox once the launcher says it started. The caller writes the agent's stdin and reads its stdout, its stderr and
+its exit as frames. The sandbox lives as long as the connection. Not getting one is SandboxRefused with a reason:
+sandboxes_off, launcher_unavailable, launcher_refused, or the launcher's own. Nothing here logs the relay token."""
 
 import asyncio
 import json
@@ -89,7 +89,9 @@ async def _started(websocket: ClientConnection) -> None:
 
 
 @asynccontextmanager
-async def open_sandbox(settings: Settings, agent: str, session_id: UUID) -> AsyncIterator[SandboxConnection]:
+async def open_sandbox(
+    settings: Settings, agent: str, session_id: UUID, model: str
+) -> AsyncIterator[SandboxConnection]:
     key = settings.relay_session_key
     if not settings.launcher_url or not key or len(key) < tokens.MIN_KEY:
         raise SandboxRefused("sandboxes_off")
@@ -106,7 +108,12 @@ async def open_sandbox(settings: Settings, agent: str, session_id: UUID) -> Asyn
     except (OSError, TimeoutError, WebSocketException):
         raise SandboxRefused("launcher_unavailable") from None
     try:
-        first = {"agent": agent, "session_id": str(session_id), "relay_token": tokens.make(key, session_id)}
+        first = {
+            "agent": agent,
+            "session_id": str(session_id),
+            "relay_token": tokens.make(key, session_id),
+            "model": model,
+        }
         try:
             await websocket.send(json.dumps(first))
         except ConnectionClosed:

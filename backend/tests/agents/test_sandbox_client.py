@@ -47,7 +47,10 @@ def _closed_port() -> int:
 async def test_a_sandbox_takes_stdin_and_gives_stdout_stderr_and_its_exit():
     runtime = FakeRuntime()
     session_id = uuid.uuid4()
-    async with running(_app(runtime)) as url, open_sandbox(_settings(url), "probe", session_id) as sandbox:
+    async with (
+        running(_app(runtime)) as url,
+        open_sandbox(_settings(url), "probe", session_id, "megoo-model") as sandbox,
+    ):
         await sandbox.write(b"hi\nexit\n")
         assert await _frames(sandbox) == [Stderr("warn\n"), Stdout(b"hi\n"), Exited(0)]
         with pytest.raises(EOFError):
@@ -55,6 +58,7 @@ async def test_a_sandbox_takes_stdin_and_gives_stdout_stderr_and_its_exit():
     [(_, config)] = runtime.started
     [relay_token] = [env.split("=", 1)[1] for env in config["Env"] if env.startswith("MEGOO_RELAY_TOKEN=")]
     assert tokens.session_of(RELAY_KEY, relay_token) == session_id
+    assert "MEGOO_MODEL=megoo-model" in config["Env"]
 
 
 @pytest.mark.parametrize(
@@ -69,7 +73,7 @@ async def test_without_a_launcher_url_or_a_relay_key_sandboxes_are_off(change):
     runtime = FakeRuntime()
     async with running(_app(runtime)) as url:
         with pytest.raises(SandboxRefused) as refused:
-            async with open_sandbox(_settings(url, **change), "probe", uuid.uuid4()):
+            async with open_sandbox(_settings(url, **change), "probe", uuid.uuid4(), "megoo-model"):
                 pass
     assert refused.value.reason == "sandboxes_off"
     assert runtime.started == []
@@ -78,7 +82,8 @@ async def test_without_a_launcher_url_or_a_relay_key_sandboxes_are_off(change):
 async def test_a_wrong_launcher_token_is_launcher_refused():
     async with running(_app(FakeRuntime())) as url:
         with pytest.raises(SandboxRefused) as refused:
-            async with open_sandbox(_settings(url, launcher_token="wrong-" + "w" * 30), "probe", uuid.uuid4()):
+            wrong = _settings(url, launcher_token="wrong-" + "w" * 30)
+            async with open_sandbox(wrong, "probe", uuid.uuid4(), "megoo-model"):
                 pass
     assert refused.value.reason == "launcher_refused"
 
@@ -86,7 +91,7 @@ async def test_a_wrong_launcher_token_is_launcher_refused():
 async def test_a_closed_port_is_launcher_unavailable():
     settings = _settings(f"http://127.0.0.1:{_closed_port()}")
     with pytest.raises(SandboxRefused) as refused:
-        async with open_sandbox(settings, "probe", uuid.uuid4()):
+        async with open_sandbox(settings, "probe", uuid.uuid4(), "megoo-model"):
             pass
     assert refused.value.reason == "launcher_unavailable"
 
@@ -95,7 +100,7 @@ async def test_the_launchers_own_refusal_gives_its_reason():
     runtime = FakeRuntime()
     async with running(_app(runtime)) as url:
         with pytest.raises(SandboxRefused) as refused:
-            async with open_sandbox(_settings(url), "nobody", uuid.uuid4()):
+            async with open_sandbox(_settings(url), "nobody", uuid.uuid4(), "megoo-model"):
                 pass
     assert refused.value.reason == "unknown_agent"
     assert runtime.started == []
