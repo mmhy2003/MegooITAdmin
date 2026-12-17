@@ -124,9 +124,11 @@ It runs on every push to `main`, and two pushes close together wait for each oth
   under the names a server pulls, tagged `:smoke`, runs `make up` with `MEGOOITADMIN_VERSION=smoke` on
   `127.0.0.1:8080`, calls `curl /api/health` and checks that the backend's `APP_VERSION` is the new version. It
   always removes the stack, and publishes nothing.
-- **images** waits for `tests` and `app`, then runs four native builds: the backend and the frontend, amd64 on
-  `ubuntu-24.04` and arm64 on `ubuntu-24.04-arm`. Each build is pushed to GHCR by digest, without a tag.
-- **publish** joins each image's two digests and tags it `:X.Y.Z` and `:latest`, then runs
+- **images** waits for `tests` and `app`, then runs twelve native builds of six images: the backend, the frontend
+  and the four agent images (`claude-code-agent`, `codex-agent`, `omp-agent` and `hermes-agent`, each built from
+  `agents/<name>/`), amd64 on `ubuntu-24.04` and arm64 on `ubuntu-24.04-arm`. Each build is pushed to GHCR by
+  digest, without a tag.
+- **publish** joins each of the six images' two digests and tags it `:X.Y.Z` and `:latest`, then runs
   `gh release create vX.Y.Z --latest` with the release note as its text. That also creates the tag.
 
 Rights: the default is `contents: read`; `images` adds `packages: write`, and `publish` has `contents: write` and
@@ -150,7 +152,8 @@ never runs `git tag` or `git push`, and never edits or deletes a release.
 
 ## Once, after the first release
 
-- GitHub creates the two GHCR packages (`megooitadmin-backend` and `megooitadmin-frontend`) private. Make both
-  public, or run `docker login ghcr.io` on every server; otherwise `make up` ends with "denied".
+- GitHub creates the GHCR packages (`megooitadmin-backend`, `megooitadmin-frontend` and the four
+  `megooitadmin-<name>-agent`) private. Make all six public, or run `docker login ghcr.io` on every server; otherwise
+  `make up` ends with "denied".
 - The owner's own instance: `make up` now pulls `latest`, so before `v0.1.0` exists it fails. A running stack
   keeps running.

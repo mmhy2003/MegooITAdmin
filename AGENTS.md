@@ -94,6 +94,17 @@ Run these before any merge:
   session through the API, approves its `run_command` proposal and finds the transcript's rows, each tool row linked
   to the gateway's tool call, and the tokens of the usage count. It also finds an agent session refused at
   `max_commands`, one ended at its token budget, and no sandbox left.
+  The stack set also builds the four agent images from `agents/<name>/` (Claude Code, Codex, omp, Hermes), and the
+  done-when `test_each_acp_agent_starts_a_session_in_its_sandbox` runs each against the model stub, which speaks
+  Anthropic Messages, OpenAI Chat Completions and OpenAI Responses. The sandbox suite pins a sandbox's four
+  variables (`MEGOO_RELAY_URL`, `MEGOO_RELAY_TOKEN`, `MEGOO_GATEWAY_URL`, `MEGOO_MODEL`) and the agent's home
+  `/home/agent`.
+  To change an agent's pin, edit `ARG AGENT_VERSION` in `agents/<name>/Dockerfile` and its version in
+  `backend/app/agents/acp_agents.py` together, plus Codex's `CODEX_VERSION`, omp's two `OMP_SHA256_*` and Hermes's
+  image digest when they change with it. Then run, from `backend/`,
+  `megoocolab-runner services run stack -- uv run pytest -m stack -k each_acp_agent`.
+  `tests/test_agent_images.py` keeps `acp_agents.py`, the `agents/*` folders and their pins, the launcher's list and
+  the Compose files equal; `tests/test_workflows.py` keeps the release's images equal to them.
   The backend tests set `VAULT_RESEAL=false` and point the callers' vault door client at the vault door app
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
@@ -212,7 +223,8 @@ that file. CI does not replace the checks above: run them before you push.
   or `GATEWAY_COLUMN_GRANTS`) in `backend/tests/security/test_db_privileges.py`. The model relay's role
   `megooitadmin_relay` comes from migration 0036; the entrypoint gives it the password of `DATABASE_RELAY_URL`. A
   table it needs is declared in `RELAY_GRANTS` (column grants in `RELAY_COLUMN_GRANTS`). Migration 0037's
-  `agent_session_usage` is declared in `RELAY_GRANTS` and `AGENT_GRANTS`.
+  `agent_session_usage` is declared in `RELAY_GRANTS` and `AGENT_GRANTS`. Migration 0038 renames
+  `agent_profiles.launch_command` to `agent` and rebuilds its check.
 
 ## Safety
 
