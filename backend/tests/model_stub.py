@@ -1,55 +1,85 @@
-"""A local stand-in for an agent's model provider: an HTTP server that records the POSTs it gets and answers
-`POST …/chat/completions` with an OpenAI chat completion. Standard library only, so the stack runs this file as a script
-in a plain Python image: `python model_stub.py` serves the tour on 0.0.0.0:8091, and `GET /received` tells what it has
-received.
+"""A local stand-in for an agent's model provider: an HTTP server that records the POSTs it gets and answers them in
+the three API families the relay counts, by the path's ending (its query and a trailing "/" stripped):
+`…/chat/completions` with an OpenAI chat completion, `…/messages` with an Anthropic message, `…/responses` with an
+OpenAI response, and `…/messages/count_tokens` with {"input_tokens": 11}; any other path is 404. Standard library
+only, so the stack runs this file as a script in a plain Python image: `python model_stub.py` serves the tour on
+0.0.0.0:8091, and `GET /received` tells what it has received.
 
-A reply is {"text": str} or {"tool_calls": [{"name", "arguments"}]}, with an optional
-"usage": {"prompt_tokens", "completion_tokens"} (11 and 7 by default), or {"status": int, "error": {...}}. The replies
-of `script` are served in order; once it is empty, `policy` answers (the tour unless a test sets another). The tour
-lists the servers, runs `uptime` on the first one, then says so; when a person's message says "twice", it runs `uptime`
-twice before it says so.
+A reply is {"text": str} and/or {"tool_calls": [{"name", "arguments"}]}, with an optional
+"usage": {"prompt_tokens", "completion_tokens"} (11 and 7 by default; Anthropic and Responses answers give them as
+input and output tokens), or {"status": int, "error": {...}}. A request without tools (a title, a summary, an agent's
+side call) gets {"text": "megoo stub"}. Otherwise the replies of `script` are served in order; once it is empty,
+`policy` answers (the tour unless a test sets another). The tour takes a `Seen`, the family's request made neutral; a
+policy set by a test gets a chat request's messages, and a `Seen` in the other families. The tour lists the servers,
+proposes `uptime` on the first one, then says so; when a person's message says "twice", it proposes `uptime` twice
+before it says so. It calls the offered tool whose name ends with the gateway's (`mcp__megooitadmin__list_servers`),
+and knows a result's tool by the call it answers, or by its `<tool-data tool="…">` line. A Responses `namespace`
+tool's functions are offered as "namespace.name", and called with the namespace apart, as Codex expects.
 
-A request with "stream": true gets its 200 answer as server-sent events: the role, the text's pieces, the tool calls,
-the finish reason, the usage (when "stream_options" asks for it), then [DONE]. Such a reply may also carry
+A request with "stream": true gets its 200 answer as server-sent events. Chat: the role, the text's pieces, the tool
+calls, the finish reason, the usage (when "stream_options" asks for it), then [DONE]; such a reply may also carry
 "pieces": [str] (the text's pieces; by default it is split after each run of spaces), "piece_delay": float (seconds
-slept before each piece) and "fail_after": int (after that many pieces, an error event, and the stream closes)."""
+slept before each piece) and "fail_after": int (after that many pieces, an error event, and the stream closes).
+Anthropic: message_start (input tokens), each block's start, deltas and stop, message_delta (output tokens),
+message_stop. Responses: response.created, response.in_progress, each item's events, response.completed with the
+whole response."""
 
 import asyncio
 import json
 import re
+from dataclasses import dataclass, field
 
 USAGE = {"prompt_tokens": 11, "completion_tokens": 7}
+COUNTED = {"input_tokens": 11}
+NO_TOOLS = {"text": "megoo stub"}
 TOOL_LINE = re.compile(r'<tool-data[^>\n]*\btool="([^"]*)"')
 PIECE = re.compile(r"\S+\s*|\s+")
+NAMESPACE = "."  # between a Responses namespace tool's name and its function's: a function's name has no "."
 STREAM_ERROR = {"error": {"message": "The stub failed mid-answer.", "type": "stub"}}
+CHAT, ANTHROPIC, RESPONSES, COUNT_TOKENS = "chat", "anthropic", "responses", "count_tokens"
+ENDINGS = (
+    ("/messages/count_tokens", COUNT_TOKENS),
+    ("/chat/completions", CHAT),
+    ("/messages", ANTHROPIC),
+    ("/responses", RESPONSES),
+)
 
 
-def tour(messages):
-    """The tour's reply to the request's messages."""
-    tool_messages = [message for message in messages if message.get("role") == "tool"]
-    if not tool_messages:
-        return {"tool_calls": [{"name": "list_servers", "arguments": {}}]}
-    contents = [_text(message.get("content")) for message in tool_messages]
-    tools = [_tool_of(content) for content in contents]
-    listed = next((content for content, tool in zip(contents, tools) if tool == "list_servers"), None)
-    if tools[-1] == "list_servers":
-        return _uptime(_first_server(contents[-1]))
-    twice = any("twice" in _text(message.get("content")) for message in messages if message.get("role") == "user")
-    if tools[-1] == "run_command" and twice and tools.count("run_command") < 2 and listed is not None:
-        return _uptime(_first_server(listed))
+@dataclass
+class Seen:
+    """A request's view, whatever its family."""
+
+    tools: list[str] = field(default_factory=list)  # the tool names the request offers
+    results: list[tuple[str, str]] = field(default_factory=list)  # (tool name, result text), in order
+    user_texts: list[str] = field(default_factory=list)
+
+
+def tour(seen):
+    """The tour's reply to `seen` (or to a chat request's messages)."""
+    if not isinstance(seen, Seen):
+        seen = chat_seen({"messages": seen})
+    if not seen.results:
+        return {"tool_calls": [{"name": _offered(seen, "list_servers"), "arguments": {}}]}
+    tools = [tool for tool, _ in seen.results]
+    listed = next((text for tool, text in seen.results if tool.endswith("list_servers")), None)
+    if tools[-1].endswith("list_servers"):
+        return _uptime(seen, _first_server(seen.results[-1][1]))
+    twice = any("twice" in text for text in seen.user_texts)
+    ran = len([tool for tool in tools if tool.endswith("run_command")])
+    if tools[-1].endswith("run_command") and twice and ran < 2 and listed is not None:
+        return _uptime(seen, _first_server(listed))
     return {"text": "uptime ran."}
 
 
-def _tool_of(content):
-    found = TOOL_LINE.search(content)
-    return found.group(1) if found else None
+def _offered(seen, name):
+    return next((tool for tool in seen.tools if tool.endswith(name)), name)
 
 
-def _uptime(server):
+def _uptime(seen, server):
     return {
         "tool_calls": [
             {
-                "name": "run_command",
+                "name": _offered(seen, "run_command"),
                 "arguments": {
                     "servers": [server],
                     "command": "uptime",
@@ -62,25 +92,129 @@ def _uptime(server):
     }
 
 
+def _first_server(text):
+    """The first server's `name` in the JSON found in `text`, however deep it is wrapped (JSON inside JSON strings),
+    or None."""
+    decoder = json.JSONDecoder()
+    start = 0
+    while start < len(text):
+        if text[start] not in "{[":
+            start += 1
+            continue
+        try:
+            data, end = decoder.raw_decode(text, start)
+        except ValueError:
+            start += 1
+            continue
+        name = _server_in(data)
+        if name is not None:
+            return name
+        start = end
+    return None
+
+
+def _server_in(data):
+    if isinstance(data, str):
+        return _first_server(data)
+    if isinstance(data, dict):
+        servers = data.get("servers")
+        if isinstance(servers, list) and servers and isinstance(servers[0], dict) and "name" in servers[0]:
+            return servers[0]["name"]
+        inside = data.values()
+    elif isinstance(data, list):
+        if data and isinstance(data[0], dict) and "name" in data[0]:
+            return data[0]["name"]
+        inside = data
+    else:
+        return None
+    return next((name for name in map(_server_in, inside) if name is not None), None)
+
+
 def _text(content):
     if isinstance(content, list):
         return "".join(part.get("text", "") for part in content if isinstance(part, dict))
-    return content or ""
+    if isinstance(content, str):
+        return content
+    return "" if content is None else json.dumps(content)
 
 
-def _first_server(content):
-    """The `name` of the first server in the tool data's JSON, or None."""
-    start = content.find("{", content.find("\n") + 1)
-    if start < 0:
-        return None
-    try:
-        data, _ = json.JSONDecoder().raw_decode(content[start:])
-    except ValueError:
-        return None
-    servers = data.get("servers") if isinstance(data, dict) else data
-    if isinstance(servers, list) and servers and isinstance(servers[0], dict):
-        return servers[0].get("name")
-    return None
+def _dicts(items):
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+
+
+def chat_seen(body):
+    """A Chat Completions request's view: a result's tool is its `<tool-data>` line's, else its call's."""
+    seen, names = Seen(), {}
+    seen.tools = [(tool.get("function") or {}).get("name") or "" for tool in _dicts(body.get("tools"))]
+    for message in _dicts(body.get("messages")):
+        role = message.get("role")
+        if role == "assistant":
+            for call in _dicts(message.get("tool_calls")):
+                names[call.get("id")] = (call.get("function") or {}).get("name") or ""
+        elif role == "tool":
+            text = _text(message.get("content"))
+            found = TOOL_LINE.search(text)
+            seen.results.append((found.group(1) if found else names.get(message.get("tool_call_id"), ""), text))
+        elif role == "user":
+            seen.user_texts.append(_text(message.get("content")))
+    return seen
+
+
+def anthropic_seen(body):
+    """An Anthropic Messages request's view, from the messages' tool_use and tool_result blocks."""
+    seen, names = Seen(), {}
+    seen.tools = [tool.get("name") or "" for tool in _dicts(body.get("tools"))]
+    for message in _dicts(body.get("messages")):
+        content = message.get("content")
+        if isinstance(content, str):
+            if message.get("role") == "user":
+                seen.user_texts.append(content)
+            continue
+        for block in _dicts(content):
+            kind = block.get("type")
+            if kind == "tool_use":
+                names[block.get("id")] = block.get("name") or ""
+            elif kind == "tool_result":
+                seen.results.append((names.get(block.get("tool_use_id"), ""), _text(block.get("content"))))
+            elif kind == "text" and message.get("role") == "user":
+                seen.user_texts.append(block.get("text") or "")
+    return seen
+
+
+def responses_seen(body):
+    """An OpenAI Responses request's view, from its input items; a string input is the person's text."""
+    seen, names = Seen(), {}
+    for tool in _dicts(body.get("tools")):
+        if tool.get("type") == "function":
+            seen.tools.append(tool.get("name") or "")
+        elif tool.get("type") == "namespace":
+            prefix = (tool.get("name") or "") + NAMESPACE
+            seen.tools += [prefix + (inner.get("name") or "") for inner in _dicts(tool.get("tools"))]
+    items = body.get("input")
+    if isinstance(items, str):
+        seen.user_texts.append(items)
+        return seen
+    for item in _dicts(items):
+        kind = item.get("type", "message")
+        if kind == "function_call":
+            names[item.get("call_id")] = item.get("name") or ""
+        elif kind == "function_call_output":
+            seen.results.append((names.get(item.get("call_id"), ""), _text(item.get("output"))))
+        elif kind == "message" and item.get("role") == "user":
+            seen.user_texts.append(_text(item.get("content")))
+    return seen
+
+
+SEEN = {CHAT: chat_seen, ANTHROPIC: anthropic_seen, RESPONSES: responses_seen}
+
+
+def _arguments(call):
+    return call["arguments"] if isinstance(call["arguments"], str) else json.dumps(call["arguments"])
+
+
+def _usage(reply):
+    usage = {**USAGE, **reply.get("usage", {})}
+    return usage["prompt_tokens"], usage["completion_tokens"]
 
 
 def completion(model, reply, number, first_call):
@@ -90,25 +224,81 @@ def completion(model, reply, number, first_call):
         {
             "id": f"call_{first_call + index}",
             "type": "function",
-            "function": {
-                "name": call["name"],
-                "arguments": call["arguments"] if isinstance(call["arguments"], str) else json.dumps(call["arguments"]),
-            },
+            "function": {"name": call["name"], "arguments": _arguments(call)},
         }
         for index, call in enumerate(reply.get("tool_calls", []))
     ]
     if tool_calls:
         message["tool_calls"] = tool_calls
-    usage = {**USAGE, **reply.get("usage", {})}
-    usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+    prompt, completed = _usage(reply)
     return {
         "id": f"chatcmpl-stub-{number}",
         "object": "chat.completion",
         "created": 0,
         "model": model,
         "choices": [{"index": 0, "message": message, "finish_reason": "tool_calls" if tool_calls else "stop"}],
-        "usage": usage,
+        "usage": {"prompt_tokens": prompt, "completion_tokens": completed, "total_tokens": prompt + completed},
     }
+
+
+def message(model, reply, number, first_call):
+    """The `number`th Anthropic message, of `reply`; its tool uses are numbered from `first_call`."""
+    content = [{"type": "text", "text": reply["text"]}] if reply.get("text") else []
+    content += [
+        {"type": "tool_use", "id": f"toolu_{first_call + index}", "name": call["name"], "input": _input(call)}
+        for index, call in enumerate(reply.get("tool_calls", []))
+    ]
+    prompt, completed = _usage(reply)
+    return {
+        "id": f"msg_stub_{number}",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": content,
+        "stop_reason": "tool_use" if reply.get("tool_calls") else "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": prompt, "output_tokens": completed},
+    }
+
+
+def _input(call):
+    return json.loads(call["arguments"]) if isinstance(call["arguments"], str) else call["arguments"]
+
+
+def _function_call(call, number):
+    """A Responses function call; a namespaced tool's name ("namespace.name") goes out as its namespace and name."""
+    namespace, _, name = call["name"].rpartition(NAMESPACE)
+    item = {"type": "function_call", "id": f"fc_stub_{number}", "call_id": f"call_{number}", "name": name}
+    if namespace:
+        item["namespace"] = namespace
+    return {**item, "arguments": _arguments(call), "status": "completed"}
+
+
+def response(model, reply, number, first_call):
+    """The `number`th OpenAI response, of `reply`; its function calls are numbered from `first_call`."""
+    output = []
+    if reply.get("text"):
+        output.append({
+            "type": "message",
+            "id": f"msg_stub_{number}",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": reply["text"], "annotations": []}],
+        })
+    output += [_function_call(call, first_call + index) for index, call in enumerate(reply.get("tool_calls", []))]
+    prompt, completed = _usage(reply)
+    return {
+        "id": f"resp_stub_{number}",
+        "object": "response",
+        "created_at": 0,
+        "status": "completed",
+        "model": model,
+        "output": output,
+        "usage": {"input_tokens": prompt, "output_tokens": completed, "total_tokens": prompt + completed},
+    }
+
+
+ANSWERS = {CHAT: completion, ANTHROPIC: message, RESPONSES: response}
 
 
 def chunks(model, reply, full, include_usage):
@@ -131,6 +321,81 @@ def chunks(model, reply, full, include_usage):
     yield chunk({}, full["choices"][0]["finish_reason"])
     if include_usage:
         yield {**base, "choices": [], "usage": full["usage"]}
+
+
+def chat_events(streamed):
+    """A chat answer's server-sent events, as (frame, is a piece of text)."""
+    for event in chunks(streamed.model, streamed.reply, streamed.full, streamed.include_usage):
+        piece = event is not None and "content" in (event["choices"] or [{}])[0].get("delta", {})
+        yield f"data: {json.dumps(STREAM_ERROR if event is None else event)}\n\n", piece
+        if event is None:
+            return
+    yield "data: [DONE]\n\n", False
+
+
+def _frame(data):
+    return f"event: {data['type']}\ndata: {json.dumps(data)}\n\n"
+
+
+def _pieces(reply, text):
+    return reply.get("pieces") or PIECE.findall(text)
+
+
+def anthropic_events(streamed):
+    """An Anthropic answer's server-sent events, as (frame, is a piece of text)."""
+    full, reply = streamed.full, streamed.reply
+    start = {**full, "content": [], "stop_reason": None, "usage": {**full["usage"], "output_tokens": 0}}
+    yield _frame({"type": "message_start", "message": start}), False
+    for index, block in enumerate(full["content"]):
+        if block["type"] == "text":
+            opened = {"type": "text", "text": ""}
+            yield _frame({"type": "content_block_start", "index": index, "content_block": opened}), False
+            for piece in _pieces(reply, block["text"]):
+                delta = {"type": "text_delta", "text": piece}
+                yield _frame({"type": "content_block_delta", "index": index, "delta": delta}), True
+        else:
+            opened = {**block, "input": {}}
+            yield _frame({"type": "content_block_start", "index": index, "content_block": opened}), False
+            delta = {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+            yield _frame({"type": "content_block_delta", "index": index, "delta": delta}), False
+        yield _frame({"type": "content_block_stop", "index": index}), False
+    delta = {"stop_reason": full["stop_reason"], "stop_sequence": None}
+    usage = {"output_tokens": full["usage"]["output_tokens"]}
+    yield _frame({"type": "message_delta", "delta": delta, "usage": usage}), False
+    yield _frame({"type": "message_stop"}), False
+
+
+def responses_events(streamed):
+    """An OpenAI Responses answer's server-sent events, as (frame, is a piece of text); each event's data carries its
+    type and a rising sequence number."""
+    full, reply = streamed.full, streamed.reply
+    number = iter(range(1 << 30))
+
+    def event(kind, **data):
+        return _frame({"type": kind, "sequence_number": next(number), **data})
+
+    pending = {**full, "status": "in_progress", "output": [], "usage": None}
+    yield event("response.created", response=pending), False
+    yield event("response.in_progress", response=pending), False
+    for index, item in enumerate(full["output"]):
+        where = {"item_id": item["id"], "output_index": index}
+        if item["type"] == "message":
+            yield event("response.output_item.added", output_index=index,
+                        item={**item, "status": "in_progress", "content": []}), False
+            text = item["content"][0]["text"]
+            for piece in _pieces(reply, text):
+                yield event("response.output_text.delta", **where, content_index=0, delta=piece), True
+            yield event("response.output_text.done", **where, content_index=0, text=text), False
+        else:
+            yield event("response.output_item.added", output_index=index,
+                        item={**item, "status": "in_progress", "arguments": ""}), False
+            yield event("response.function_call_arguments.delta", **where, delta=item["arguments"]), False
+            yield event("response.function_call_arguments.done", **where, arguments=item["arguments"]), False
+        yield event("response.output_item.done", output_index=index, item=item), False
+    yield event("response.completed", response=full), False
+
+
+EVENTS = {CHAT: chat_events, ANTHROPIC: anthropic_events, RESPONSES: responses_events}
 
 
 class ModelStub:
@@ -199,7 +464,7 @@ class ModelStub:
             self.requests.append({"path": path, "authorization": headers.get("authorization"), "body": parsed})
             if self.delay:
                 await asyncio.sleep(self.delay)
-            status, answer = self._answer(path, parsed if isinstance(parsed, dict) else {})
+            status, answer = self._answer(path.split("?", 1)[0], parsed if isinstance(parsed, dict) else {})
         elif method == "GET" and path == "/received":
             status, answer = 200, self.requests
         else:
@@ -218,38 +483,45 @@ class ModelStub:
     def _answer(self, path, body):
         if self.status != 200:
             return self.status, {"error": {"message": "The stub's status.", "type": "stub", "code": None}}
-        if not path.rstrip("/").endswith("/chat/completions"):
+        family = next((family for ending, family in ENDINGS if path.rstrip("/").endswith(ending)), None)
+        if family is None:
             return 404, None
-        reply = self.script.pop(0) if self.script else self.policy(body.get("messages") or [])
+        if family == COUNT_TOKENS:
+            return 200, COUNTED
+        if not _dicts(body.get("tools")):
+            reply = NO_TOOLS
+        elif self.script:
+            reply = self.script.pop(0)
+        elif self.policy is tour or family != CHAT:
+            reply = self.policy(SEEN[family](body))
+        else:
+            reply = self.policy(body.get("messages") or [])
         if "status" in reply:
             return reply["status"], {"error": reply.get("error")}
-        answer = completion(body.get("model"), reply, len(self.requests), self._tool_calls + 1)
+        answer = ANSWERS[family](body.get("model"), reply, len(self.requests), self._tool_calls + 1)
         self._tool_calls += len(reply.get("tool_calls", []))
         if body.get("stream") is True:
             include_usage = (body.get("stream_options") or {}).get("include_usage") is True
-            return 200, StreamedAnswer(body.get("model"), reply, answer, include_usage)
+            return 200, StreamedAnswer(family, body.get("model"), reply, answer, include_usage)
         return 200, answer
 
     async def _stream(self, writer, streamed):
         writer.write(b"HTTP/1.1 200 Stub\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
         await writer.drain()
         delay = streamed.reply.get("piece_delay", 0)
-        for event in chunks(streamed.model, streamed.reply, streamed.full, streamed.include_usage):
-            if delay and event is not None and "content" in (event["choices"] or [{}])[0].get("delta", {}):
+        for frame, piece in EVENTS[streamed.family](streamed):
+            if delay and piece:
                 await asyncio.sleep(delay)
-            writer.write(f"data: {json.dumps(STREAM_ERROR if event is None else event)}\n\n".encode())
+            writer.write(frame.encode())
             await writer.drain()
-            if event is None:
-                return
-        writer.write(b"data: [DONE]\n\n")
-        await writer.drain()
 
 
 class StreamedAnswer:
     """A 200 answer sent as server-sent events."""
 
-    def __init__(self, model, reply, full, include_usage):
-        self.model, self.reply, self.full, self.include_usage = model, reply, full, include_usage
+    def __init__(self, family, model, reply, full, include_usage):
+        self.family, self.model, self.reply, self.full = family, model, reply, full
+        self.include_usage = include_usage
 
 
 async def main():

@@ -1,10 +1,12 @@
 """The ACP driver: one turn of an agent session, run by the profile's ACP agent in a sandbox of its own.
 
-Each turn opens one sandbox for the agent that the profile's launch_command names, and closes it when the turn ends:
-the worker keeps nothing between turns. The agent remembers nothing either, so the replay gives it the earlier
-transcript as text in its first prompt. The platform's rules and the profile's instructions go as the ACP session's
-system prompt when the agent takes one, otherwise at the top of that prompt. The agent's only MCP server is the gateway,
-as a sandbox sees it, with the session token.
+Each turn opens one sandbox for the profile's agent (its name on the launcher's list), with the profile's model (a
+profile without one fails no_model), and closes it when the turn ends: the worker keeps nothing between turns. The agent
+remembers nothing either, so the replay gives it the earlier transcript as text in its first prompt. The platform's
+rules and the profile's instructions go as the ACP session's system prompt when the agent takes one, otherwise at the
+top of that prompt. The agent's only MCP server is the gateway, as a sandbox sees it, with the session token; an agent
+the ACP agent table marks http_mcp_unsaid is trusted to take it although its initialize does not say so. An agent has
+start_timeout seconds to answer initialize and session/new, or the time its table entry gives it.
 
 The agent's message pieces and tool calls become the rows of a LiteLLM turn (acp_events). Beside them runs the platform
 watch: before each row, and every watch_seconds, it reads the gateway's tool calls and the relay's usage count. Each
@@ -26,7 +28,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.agents import acp_client, replay
+from app.agents import acp_agents, acp_client, replay
 from app.agents.acp_client import AcpClient, AgentFailed, SandboxLike
 from app.agents.acp_events import Assembler, Update
 from app.agents.acp_watch import WATCH_SECONDS, Watch
@@ -58,7 +60,7 @@ STOPPED: dict[str, tuple[Literal["turn_failed", "limit_reached"], str]] = {
     "cancelled": ("turn_failed", "agent_cancelled"),
 }
 
-Sandboxes = Callable[[Settings, str, UUID], AbstractAsyncContextManager[SandboxLike]]
+Sandboxes = Callable[[Settings, str, UUID, str], AbstractAsyncContextManager[SandboxLike]]
 
 
 class _Tokens:
@@ -100,17 +102,20 @@ class AcpDriver:
         self._start_timeout = start_timeout
 
     async def run_turn(self, turn: Turn) -> AsyncIterator[TurnEvent]:
+        if not turn.profile.model:
+            yield _ended(turn, "turn_failed", "no_model")
+            return
         async with self._sessions() as db:
             rows_in, rows_out, _ = await store.read_totals(db, turn.session_id)
             usage = await store.read_usage(db, turn.session_id)
         if _spent(turn, usage):
             yield _ended(turn, "limit_reached", "token_budget", end_session=True)
             return
-        agent = turn.profile.launch_command or ""
+        agent = turn.profile.agent or ""
         end = _End()
         started = False
         try:
-            async with self._sandboxes(self._settings, agent, turn.session_id) as sandbox:
+            async with self._sandboxes(self._settings, agent, turn.session_id, turn.profile.model) as sandbox:
                 started = True
                 yield SandboxStarted(agent)
                 async with aclosing(self._converse(turn, sandbox, end, _Tokens(rows_in, rows_out))) as events:
@@ -184,9 +189,17 @@ class AcpDriver:
 
         try:
             instructions = replay.instructions(profile.system_instructions)
+            entry = acp_agents.entry(profile.agent)
+            start_timeout = (entry and entry.start_timeout) or self._start_timeout
             try:
-                async with asyncio.timeout(self._start_timeout):
-                    took = await client.start(f"{self._gateway_url}/mcp", turn.session_token, instructions)
+                async with asyncio.timeout(start_timeout):
+                    took = await client.start(
+                        f"{self._gateway_url}/mcp",
+                        turn.session_token,
+                        instructions,
+                        http_mcp_unsaid=bool(entry and entry.http_mcp_unsaid),
+                        timeout=start_timeout,
+                    )
             except TimeoutError:
                 end.ended = _ended(turn, "turn_failed", "agent_too_slow")
                 return

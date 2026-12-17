@@ -52,8 +52,7 @@ class AgentProfile(Base):
         CheckConstraint("char_length(name) BETWEEN 1 AND 100", name="agent_profiles_name_check"),
         CheckConstraint(f"backend IN ({_in(BACKENDS)})", name="agent_profiles_backend_check"),
         CheckConstraint(
-            "(backend = 'litellm' AND model IS NOT NULL AND launch_command IS NULL)"
-            " OR (backend = 'acp' AND launch_command IS NOT NULL)",
+            "(backend = 'litellm' AND model IS NOT NULL AND agent IS NULL) OR (backend = 'acp' AND agent IS NOT NULL)",
             name="agent_profiles_fields_check",
         ),
         CheckConstraint(
@@ -69,7 +68,7 @@ class AgentProfile(Base):
     name: Mapped[str] = mapped_column(Text)
     backend: Mapped[str] = mapped_column(Text)
     model: Mapped[str | None] = mapped_column(Text)
-    launch_command: Mapped[str | None] = mapped_column(Text)
+    agent: Mapped[str | None] = mapped_column(Text)
     api_base: Mapped[str | None] = mapped_column(Text)
     api_key: Mapped[bytes | None] = mapped_column(LargeBinary)
     key_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -29,10 +29,10 @@ class closing(sandboxes):
         self.closed: list[LoopbackSandbox] = []
 
     @asynccontextmanager
-    async def __call__(self, settings: Any, agent: str, session_id: Any) -> AsyncIterator[LoopbackSandbox]:
+    async def __call__(self, settings: Any, agent: str, session_id: Any, model: str) -> AsyncIterator[LoopbackSandbox]:
         opened = None
         try:
-            async with super().__call__(settings, agent, session_id) as sandbox:
+            async with super().__call__(settings, agent, session_id, model) as sandbox:
                 opened = sandbox
                 yield sandbox
         finally:

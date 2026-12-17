@@ -5,6 +5,8 @@ export type AgentProfile = {
   id: string;
   name: string;
   backend: string;
+  /** The ACP agent's name on the launcher's agent list; null for a LiteLLM profile. */
+  agent: string | null;
   model: string | null;
   api_base: string | null;
   key_set: boolean;
@@ -17,6 +19,29 @@ export type AgentProfile = {
   groups_total: number;
   created_at: string;
   updated_at: string;
+};
+
+/** An ACP agent a profile may run: what it speaks to the model relay and the version its agent image pins. */
+export type AcpAgent = {
+  name: string;
+  label: string;
+  api_family: string;
+  api_base_example: string;
+  version: string;
+};
+
+/** The ACP agents, and whether this instance runs sandboxes. */
+export type AcpAgents = { sandboxes: boolean; agents: AcpAgent[] };
+
+export function readAcpAgents(): Promise<AcpAgents> {
+  return apiFetch<AcpAgents>("/agent-profiles/agents");
+}
+
+/** Each API family's name, as the provider calls it. */
+export const API_FAMILY_TEXT: Record<string, string> = {
+  anthropic_messages: "Anthropic Messages",
+  openai_chat: "OpenAI Chat Completions",
+  openai_responses: "OpenAI Responses",
 };
 
 export type AgentProfileTest = { ok: boolean; ms: number; reason: string | null };

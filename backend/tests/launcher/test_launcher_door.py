@@ -37,7 +37,12 @@ def _connect(url: str, token: str | None = TOKEN):
 
 
 def _first(session_id: uuid.UUID, /, **change) -> str:
-    message = {"agent": "probe", "session_id": str(session_id), "relay_token": tokens.make(RELAY_KEY, session_id)}
+    message = {
+        "agent": "probe",
+        "session_id": str(session_id),
+        "relay_token": tokens.make(RELAY_KEY, session_id),
+        "model": "megoo-model",
+    }
     message.update(change)
     return json.dumps(message)
 
@@ -120,6 +125,7 @@ async def test_a_sandbox_starts_echoes_reports_stderr_and_exits():
     assert config["Image"] == "megooitadmin-probe-agent:dev"
     assert config["HostConfig"]["NetworkMode"] == NETWORK
     assert f"MEGOO_RELAY_TOKEN={tokens.make(RELAY_KEY, session_id)}" in config["Env"]
+    assert config["Env"][3] == "MEGOO_MODEL=megoo-model"
     assert runtime.removed == [name]
 
 
@@ -133,6 +139,15 @@ async def test_a_sandbox_starts_echoes_reports_stderr_and_exits():
             lambda sid: _first(sid, relay_token=tokens.make(RELAY_KEY, uuid.uuid4())), id="another session's token"
         ),
         pytest.param(lambda sid: _first(sid, agent=7), id="agent not a string"),
+        pytest.param(
+            lambda sid: json.dumps({key: value for key, value in json.loads(_first(sid)).items() if key != "model"}),
+            id="missing model",
+        ),
+        pytest.param(lambda sid: _first(sid, model="m" * 201), id="model of 201 characters"),
+        pytest.param(lambda sid: _first(sid, model="a\nb"), id="model with a new line"),
+        pytest.param(lambda sid: _first(sid, model="-x"), id="model starting with a dash"),
+        pytest.param(lambda sid: _first(sid, model="a b"), id="model with a space"),
+        pytest.param(lambda sid: _first(sid, model=7), id="model not a string"),
         pytest.param(lambda sid: "not json", id="not json"),
     ],
 )

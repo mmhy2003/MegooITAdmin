@@ -1,7 +1,7 @@
 # The sandboxes of the stack set and of make up STACK=dev|e2e, added after docker-compose.sandboxes.yml: the probe
-# agent's and the test agent's images, the launcher and the relay on the images built from this checkout, and the model
-# stub on the relay's way out. The real instance never gets it. Paths are relative to the repository root, where
-# docker-compose.yml is.
+# agent's and the test agent's images, the four agent images (Claude Code, Codex, omp and Hermes) built from agents/,
+# the launcher and the relay on the images built from this checkout, and the model stub on the relay's way out. The
+# real instance never gets it. Paths are relative to the repository root, where docker-compose.yml is.
 services:
   probe-agent:
     # Only builds the probe agent's image, which the launcher starts as a sandbox. It idles without a network.
@@ -26,6 +26,60 @@ services:
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "pass"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  claude-code-agent-build:
+    # Only builds the Claude Code agent image, which the launcher starts as a sandbox. It idles without a network.
+    build: ./agents/claude-code
+    image: megooitadmin-claude-code-agent:${MEGOOITADMIN_VERSION:-dev}
+    entrypoint: ["node", "-e", "setInterval(() => {}, 1 << 30)"]
+    network_mode: none
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "0"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  codex-agent-build:
+    # Only builds the Codex agent image, which the launcher starts as a sandbox. It idles without a network.
+    build: ./agents/codex
+    image: megooitadmin-codex-agent:${MEGOOITADMIN_VERSION:-dev}
+    entrypoint: ["node", "-e", "setInterval(() => {}, 1 << 30)"]
+    network_mode: none
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "0"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  omp-agent-build:
+    # Only builds the omp agent image, which the launcher starts as a sandbox. It idles without a network.
+    build: ./agents/omp
+    image: megooitadmin-omp-agent:${MEGOOITADMIN_VERSION:-dev}
+    entrypoint: ["sleep", "infinity"]
+    network_mode: none
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+  hermes-agent-build:
+    # Only builds the Hermes agent image, which the launcher starts as a sandbox. It idles without a network, as the
+    # sandbox's user.
+    build: ./agents/hermes
+    image: megooitadmin-hermes-agent:${MEGOOITADMIN_VERSION:-dev}
+    entrypoint: ["sleep", "infinity"]
+    user: "65534:65534"
+    network_mode: none
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "true"]
       interval: 5s
       timeout: 5s
       retries: 5

@@ -27,7 +27,7 @@ async def _acp_profile() -> object:
                 name="test agent",
                 backend="acp",
                 model=None,
-                launch_command="test",
+                agent="test",
                 timeout_seconds=600,
                 max_commands=20,
                 token_budget=2_000_000,
@@ -65,7 +65,7 @@ async def test_read_profile_gives_the_agents_name(clean_auth, worker_sessions):
         profile = await store.read_profile(db, profile_id)
 
     assert profile is not None
-    assert (profile.backend, profile.model, profile.launch_command) == ("acp", None, "test")
+    assert (profile.backend, profile.model, profile.agent) == ("acp", None, "test")
 
 
 async def test_read_tool_calls_gives_the_sessions_rows_oldest_first(clean_auth, worker_sessions):

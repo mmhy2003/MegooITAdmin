@@ -102,17 +102,19 @@ class LoopbackSandbox:
 
 
 class sandboxes:  # lower case: it stands for the function open_sandbox
-    """Stands for open_sandbox(settings, agent, session_id): a LoopbackSandbox of agent_factory(session_id), with each
-    opened (agent, session_id) recorded in `opened`."""
+    """Stands for open_sandbox(settings, agent, session_id, model): a LoopbackSandbox of agent_factory(session_id), with
+    each opened (agent, session_id) recorded in `opened` and its model in `models`."""
 
     def __init__(self, agent_factory: Callable[[Any], Agent], *, chunk: int = 65536) -> None:
         self.agent_factory = agent_factory
         self.chunk = chunk
         self.opened: list[tuple[str, Any]] = []
+        self.models: list[str] = []
 
     @asynccontextmanager
-    async def __call__(self, settings: Any, agent: str, session_id: Any) -> AsyncIterator[LoopbackSandbox]:
+    async def __call__(self, settings: Any, agent: str, session_id: Any, model: str) -> AsyncIterator[LoopbackSandbox]:
         self.opened.append((agent, session_id))
+        self.models.append(model)
         sandbox = await LoopbackSandbox(self.agent_factory(session_id), chunk=self.chunk).open()
         try:
             yield sandbox
@@ -124,7 +126,7 @@ def refusing(reason: str) -> Callable[..., Any]:
     """Stands for open_sandbox() when the launcher refuses with `reason`."""
 
     @asynccontextmanager
-    async def refuse(settings: Any, agent: str, session_id: Any) -> AsyncIterator[LoopbackSandbox]:
+    async def refuse(settings: Any, agent: str, session_id: Any, model: str) -> AsyncIterator[LoopbackSandbox]:
         raise SandboxRefused(reason)
         yield
 
@@ -261,6 +263,7 @@ async def make_acp_profile(
     api_base: str,
     key: str = "sk-provider",
     agent: str = "test",
+    model: str | None = "megoo-stub",
     system_instructions: str | None = None,
     timeout_seconds: int | None = 600,
     max_commands: int | None = 20,
@@ -275,8 +278,8 @@ async def make_acp_profile(
                 id=profile_id,
                 name="test agent",
                 backend="acp",
-                model=None,
-                launch_command=agent,
+                model=model,
+                agent=agent,
                 api_base=api_base,
                 api_key=await seal_value(session, "agent-key", profile_id, key.encode()),
                 key_changed_at=func.now(),

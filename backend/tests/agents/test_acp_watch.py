@@ -63,6 +63,24 @@ def test_another_tool_or_none_left_gives_none():
     assert match((), set(), "get_server", {"server": "app-1"}) is None
 
 
+def test_a_name_of_no_gateway_tool_links_by_arguments_when_one_row_has_them():
+    listing = _seen("list_servers", {}, 0)
+    arguments = {"server": "app-1", "command": "uptime"}
+    command = _seen("run_command", arguments, 1)
+    rows = (listing, command)
+
+    assert match(rows, set(), "Run uptime on app-1", arguments) == command.id
+    assert match(rows, {command.id}, "Run uptime on app-1", arguments) is None
+    assert match(rows, set(), "Run uptime on app-1", {"command": "uptime"}) is None
+
+
+def test_a_name_of_no_gateway_tool_links_nothing_when_two_rows_have_them():
+    first = _seen("get_server", {"server": "app-1"}, 0)
+    second = _seen("read_logs", {"server": "app-1"}, 1)
+
+    assert match((first, second), set(), "Look at app-1", {"server": "app-1"}) is None
+
+
 async def _session() -> object:
     user_id = await make_person("ada@example.com")
     return await make_session(user_id, None, ASK, backend="acp")

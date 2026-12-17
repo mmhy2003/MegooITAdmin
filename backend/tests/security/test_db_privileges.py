@@ -245,7 +245,7 @@ AGENT_COLUMN_GRANTS = (
             "max_commands",
             "token_budget",
             "updated_at",
-            "launch_command",
+            "agent",
         )
     }
     | {("users", column, "SELECT") for column in ("id", "name", "disabled_at")}

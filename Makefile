@@ -19,7 +19,9 @@ ifeq ($(STACK),)
 SANDBOX_FILES := $(if $(shell grep -qx 'SANDBOXES=on' .env 2>/dev/null && echo on),-f docker-compose.yml -f docker-compose.sandboxes.yml)
 COMPOSE := docker compose$(if $(SANDBOX_FILES), $(SANDBOX_FILES))
 ENV_FILE := .env
-# The real instance runs the published images: up pulls only what is missing, upgrade pulls the newest.
+# The real instance runs the published images: up pulls only what is missing, upgrade pulls the newest. The four
+# agent images run in no service but as the launcher's sandboxes: only with SANDBOXES=on, up and upgrade pull them
+# too (the profile agents of docker-compose.sandboxes.yml).
 UP := up -d --wait --wait-timeout 300 --remove-orphans
 else ifeq ($(filter-out dev e2e,$(STACK))$(word 2,$(STACK)),)
 # The dev and e2e stacks build the images from this checkout (docker-compose.build.yml) and also run the fake
@@ -237,18 +239,21 @@ help:
 	fi
 
 up: $(ENV_FILE)
+ifneq ($(SANDBOX_FILES),)
+	$(COMPOSE) --profile agents pull --policy missing
+endif
 	$(COMPOSE) $(UP)
 ifneq ($(STACK),)
 	$(COMPOSE) exec -T backend python -m app.ssh.cli public-key | $(COMPOSE) exec -T fake-server authorize-key
 endif
 
-# Pulls every image of the stack (MEGOOITADMIN_VERSION in .env, latest by default) and restarts what changed.
-# Run git pull first, so the Compose file belongs to the same release.
+# Pulls every image of the stack (MEGOOITADMIN_VERSION in .env, latest by default), the agent images only with
+# SANDBOXES=on, and restarts what changed. Run git pull first, so the Compose file belongs to the same release.
 upgrade: $(ENV_FILE)
 ifneq ($(STACK),)
 	@echo "make upgrade acts on the real instance only: the dev and e2e stacks build from the checkout, use make up STACK=$(STACK)" >&2; exit 1
 endif
-	$(COMPOSE) pull
+	$(COMPOSE)$(if $(SANDBOX_FILES), --profile agents) pull
 	$(COMPOSE) $(UP)
 
 # Never with -v: the database volume holds the data.

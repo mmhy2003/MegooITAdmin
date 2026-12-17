@@ -61,7 +61,10 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   - Turning sandboxes on restarts the gateway once. Turning them off, then `make up`, removes the two services.
   - An Engine older than 28 fails to create the `sandbox` network. The launcher refuses to start while the network
     has an address on the Docker host (a network made before the switch): run `make down`, then `make up`.
-  - The agent list stays empty until each agent's own release.
+  - The launcher's list holds the four ACP agents, each in its own image at a pinned version (see
+    [Agents and approvals](#agents-and-approvals)). With `SANDBOXES=on`, `make up` pulls the four agent images when
+    they are missing (about 3 GB, Hermes about 1.2 GB of it), and `make upgrade` pulls their newest. They run in no
+    service, only as sandboxes. Without `SANDBOXES=on` neither pulls them.
 - **The gateway.** The `gateway` service is the one service agents call. It answers MCP on `POST /mcp`, port 8200,
   on its addresses on the internal `core` and `sandbox` networks only, publishes no port and never listens on
   `exec`, `vault` or `model_egress`. Without `GATEWAY_SESSION_KEY`, or with one shorter than 32 characters, only the
@@ -464,7 +467,34 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
 - **ACP agents run in sandboxes.** With `SANDBOXES=on` (see [First start](#first-start)), the agent worker asks the
   launcher for one sandbox for each turn of an agent session, and removes it when the turn ends. Its only way to a
   server is the gateway's tools, so every command still waits for an approval, and its only way to its model is the
-  model relay. No agent is on the launcher's list yet: each comes with its own release.
+  model relay.
+- **The four ACP agents.** The Owner picks one in Settings → Agent profiles: "Runs with" ACP, then the agent. Each
+  runs in its own image at the pinned version below, and speaks to its model in one API family:
+
+  | Agent | Pin | API family | Example API base |
+  |---|---|---|---|
+  | Claude Code | `claude-agent-acp` 0.118.1 | Anthropic Messages | `https://api.anthropic.com` |
+  | Codex | `codex-acp` 2.16.1, with `@openai/codex` 0.178.0 | OpenAI Responses | `https://api.openai.com/v1` |
+  | omp | `omp` 19.7.0 | OpenAI Chat Completions | `https://openrouter.ai/api/v1` |
+  | Hermes | `nousresearch/hermes-agent` v1.0.6 | OpenAI Chat Completions | `https://openrouter.ai/api/v1` |
+
+  The two adapters are the npm packages `@agentclientprotocol/claude-agent-acp` and `@agentclientprotocol/codex-acp`.
+
+  - An ACP profile needs a model, an API base and a provider key. The key stays with the platform: the agent gets
+    only a relay token, and the model relay calls the API base with the key.
+  - "Runs with" (LiteLLM or ACP) and the agent are fixed once the profile is saved: make a new profile instead.
+  - An ACP profile has no Test: the agent's model is first called in a sandbox, in an agent session's turn.
+  - A turn of a profile without a model ends with the reason `no_model`, before any sandbox starts.
+  - Hermes starts a gateway daemon of its own in each sandbox, so its turns take longer to begin.
+- **The agents' own tools stay on, web search included.** The platform does not switch any agent tool off. Claude
+  Code's `WebSearch` and Codex's `web_search` run at the provider, not in the sandbox, so they work although the
+  sandbox has no internet. That is a known way out of the sandbox: text a server gave the agent can reach a search,
+  and a web page can bring instructions back. Use an agent without web search, or a provider that has none, when
+  that matters.
+- **Codex in the sandbox.** Codex runs in its `agent-full-access` mode inside the sandbox: the sandbox, not Codex,
+  is the boundary. It sends one extra request per turn to title the conversation, counted like any other. Its
+  compaction request is an API the relay cannot count, so while the profile has a token budget, a Codex turn long
+  enough to compact fails with `uncounted_api`.
 - **An ACP turn.** Each sandbox opens a new ACP session. The worker replays the agent session's transcript as text
   in its first prompt, under the profile's instructions. The agent's only tools are the gateway's: the worker gives
   it one HTTP MCP server, `megooitadmin`, and advertises no file or terminal access. The worker answers every

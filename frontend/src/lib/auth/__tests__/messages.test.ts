@@ -22,6 +22,8 @@ describe("messageFor", () => {
     ["email_taken", "An account with this email exists already."],
     ["name_taken", "Something with this name exists already. Choose another name."],
     ["unknown_profile", "An agent profile was deleted meanwhile. The list has been reloaded."],
+    ["key_required", "An ACP profile needs a provider key. A model server without one takes any text."],
+    ["backend_fixed", "A profile keeps what it runs with. Create a new profile instead."],
     ["turn_in_progress", "The agent is still answering. Wait for its reply, or stop it."],
     ["session_ended", "This agent session has ended. Start a new one."],
     ["no_turn", "The agent is not answering anything right now."],

@@ -3,7 +3,8 @@ limit or a link. Every WATCH_SECONDS, and before each row the driver writes, it 
 gateway recorded them and its usage count as the relay counted it, in one database session. The turn's rows are those
 made after the watch started; a pending row of the session, from this turn or an earlier one, means a proposal waits
 for a person. Each tool call the agent reports takes one of the turn's rows that no call took yet: the oldest with the
-same tool and the same arguments, else the oldest of the same tool, else none."""
+same tool and the same arguments, else the oldest of the same tool, else none. A call under a name that maps to no
+gateway tool (an agent's intent or title) takes the one such row with the same arguments, else none."""
 
 from collections.abc import Sequence
 from typing import Any
@@ -11,6 +12,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agents import acp_names
 from app.agents.models import PROPOSAL_TOOLS
 from app.agents.worker import store
 from app.agents.worker.store import ToolCallSeen
@@ -20,7 +22,11 @@ WATCH_SECONDS = 2.0
 
 def match(rows: Sequence[ToolCallSeen], linked: set[UUID], tool: str, arguments: Any) -> UUID | None:
     """The oldest unlinked row with the same tool and the same arguments, else the oldest unlinked row of the same
-    tool, else None."""
+    tool, else None. For a tool that is not the gateway's: the one unlinked row with the same arguments, else None."""
+    if tool not in acp_names.GATEWAY_TOOLS:
+        # A name that maps to no gateway tool (an intent, a title): the one unlinked row with these arguments, if one.
+        same = [row for row in rows if row.id not in linked and row.arguments == arguments]
+        return same[0].id if len(same) == 1 else None
     free = [row for row in rows if row.tool == tool and row.id not in linked]
     same = [row for row in free if row.arguments == arguments]
     chosen = same or free

@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from app.agents.acp_agents import AGENTS
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 INSTALL = "https://raw.githubusercontent.com/mmhy2003/MegooColab/main/runner/install.sh"
@@ -23,6 +25,8 @@ JOBS = {
     "frontend-image": ("frontend", ["npm ci", "megoocolab-runner services run web -- npm run test:image"]),
     "stack": ("backend", ["megoocolab-runner services run stack -- uv run pytest -m stack"]),
 }
+# Minutes a job may take: 30, but the stack check builds and runs the four agent images too.
+LIMITS = {"stack": 60}
 
 
 def workflow(name: str) -> dict:
@@ -76,7 +80,7 @@ def test_each_job_runs_its_commands_in_its_directory(ci, name):
 def test_each_job_runs_on_ubuntu_with_a_timeout_and_a_read_only_checkout(ci, name):
     job = ci["jobs"][name]
     assert job["runs-on"] == "ubuntu-24.04"
-    assert 0 < job["timeout-minutes"] <= 30
+    assert 0 < job["timeout-minutes"] <= LIMITS.get(name, 30)
     first = job["steps"][0]
     assert first["uses"].startswith("actions/checkout@")
     assert first["with"]["persist-credentials"] is False
@@ -240,13 +244,24 @@ def test_no_script_pastes_an_expression(release):
 
 
 def test_the_workflow_publishes_exactly_the_images_compose_pulls(release):
-    # Images, not services: the collector runs the backend's image.
+    # Images, not services: the collector runs the backend's image. The agent images are on the launcher's agent list:
+    # the sandboxes file names them for the pull only (test_agent_images.py).
     services = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"].values()
     pulled = {s["image"].removeprefix(GHCR).split(":")[0] for s in services if s.get("image", "").startswith(GHCR)}
     built = {name for name, s in yaml.safe_load((ROOT / "docker-compose.build.yml").read_text())["services"].items() if "build" in s}
-    matrix = set(release["jobs"]["images"]["strategy"]["matrix"]["image"])
-    published = set(release["jobs"]["publish"]["env"]["IMAGES"].split())
-    assert pulled == built == matrix == published == {"backend", "frontend"}
+    assert pulled == built == {"backend", "frontend"}
+    agents = {f"{a.name}-agent" for a in AGENTS}
+    matrix = release["jobs"]["images"]["strategy"]["matrix"]
+    published = release["jobs"]["publish"]["env"]["IMAGES"].split()
+    assert matrix["image"] == published
+    assert set(published) == pulled | agents
+    contexts = {entry["image"]: entry["context"] for entry in matrix["include"]}
+    assert contexts == {f"{a.name}-agent": f"agents/{a.name}" for a in AGENTS}
+
+
+def test_images_builds_each_image_from_its_folder(release):
+    (build,) = steps_using(release["jobs"]["images"], "docker/build-push-action")
+    assert build["with"]["context"] == "${{ matrix.context || matrix.image }}"
 
 
 def test_every_job_has_a_timeout_and_every_checkout_keeps_no_credentials(release):

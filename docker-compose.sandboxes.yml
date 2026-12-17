@@ -89,8 +89,25 @@ services:
 
   backend:
     environment:
+      # Settings tells the Owner whether a session with an ACP profile can run here.
+      SANDBOXES_ON: "true"
       # The entrypoint gives the relay's role this password, then unsets it before the server starts.
       DATABASE_RELAY_URL: postgresql+asyncpg://megooitadmin_relay:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
+
+  # The agent images. Only for docker compose --profile agents pull: never started; the launcher starts each as a
+  # sandbox.
+  claude-code-agent:
+    image: ghcr.io/mmhy2003/megooitadmin-claude-code-agent:${MEGOOITADMIN_VERSION:-latest}
+    profiles: [agents]
+  codex-agent:
+    image: ghcr.io/mmhy2003/megooitadmin-codex-agent:${MEGOOITADMIN_VERSION:-latest}
+    profiles: [agents]
+  omp-agent:
+    image: ghcr.io/mmhy2003/megooitadmin-omp-agent:${MEGOOITADMIN_VERSION:-latest}
+    profiles: [agents]
+  hermes-agent:
+    image: ghcr.io/mmhy2003/megooitadmin-hermes-agent:${MEGOOITADMIN_VERSION:-latest}
+    profiles: [agents]
 
 networks:
   # The agent worker and the launcher only.
