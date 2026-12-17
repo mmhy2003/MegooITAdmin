@@ -4,7 +4,8 @@ Each turn opens one sandbox for the profile's agent (its name on the launcher's 
 profile without one fails no_model), and closes it when the turn ends: the worker keeps nothing between turns. The agent
 remembers nothing either, so the replay gives it the earlier transcript as text in its first prompt. The platform's
 rules and the profile's instructions go as the ACP session's system prompt when the agent takes one, otherwise at the
-top of that prompt. The agent's only MCP server is the gateway, as a sandbox sees it, with the session token.
+top of that prompt. The agent's only MCP server is the gateway, as a sandbox sees it, with the session token; an agent
+the ACP agent table marks http_mcp_unsaid is trusted to take it although its initialize does not say so.
 
 The agent's message pieces and tool calls become the rows of a LiteLLM turn (acp_events). Beside them runs the platform
 watch: before each row, and every watch_seconds, it reads the gateway's tool calls and the relay's usage count. Each
@@ -26,7 +27,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.agents import acp_client, replay
+from app.agents import acp_agents, acp_client, replay
 from app.agents.acp_client import AcpClient, AgentFailed, SandboxLike
 from app.agents.acp_events import Assembler, Update
 from app.agents.acp_watch import WATCH_SECONDS, Watch
@@ -187,9 +188,15 @@ class AcpDriver:
 
         try:
             instructions = replay.instructions(profile.system_instructions)
+            entry = acp_agents.entry(profile.agent)
             try:
                 async with asyncio.timeout(self._start_timeout):
-                    took = await client.start(f"{self._gateway_url}/mcp", turn.session_token, instructions)
+                    took = await client.start(
+                        f"{self._gateway_url}/mcp",
+                        turn.session_token,
+                        instructions,
+                        http_mcp_unsaid=bool(entry and entry.http_mcp_unsaid),
+                    )
             except TimeoutError:
                 end.ended = _ended(turn, "turn_failed", "agent_too_slow")
                 return

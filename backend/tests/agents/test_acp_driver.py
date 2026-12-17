@@ -158,6 +158,17 @@ async def test_a_built_in_tool_call_is_never_linked(world):
     assert replied.tool_calls == ()
 
 
+async def test_hermes_is_started_without_the_http_mcp_line(world):
+    session_id, profile_id = await _owed(world, agent="hermes")
+    agent = ScriptedAgent([("say", "Hello.")], http_mcp=False)
+
+    events = await _run(world.driver(sandboxes=sandboxes(lambda _: agent)), session_id, profile_id)
+
+    [replied] = [event for event in events if isinstance(event, AgentSaid)]
+    assert replied.text == "Hello."
+    assert not [event for event in events if isinstance(event, TurnEnded)]
+
+
 async def test_the_replay_and_instructions_reach_the_agent(world):
     earlier = [ASK, ("assistant", {"text": "All is well.", "tool_calls": []})]
     session_id, profile_id = await _owed(world, *earlier, system_instructions="Be brief.")

@@ -5,7 +5,9 @@ size, so the chunks are joined into lines of at most 4 MiB. The agent's stderr i
 no filesystem and no terminal, and gives it one MCP server: the gateway, with the session token. Every permission
 prompt is answered here with its "allow once" option (else "allow always", else cancelled), and never stored or shown:
 the gateway's approval of each command is the control, not the agent's prompt. The agent's message pieces and tool
-calls reach the driver as acp_events updates; its thoughts, plans and every other update are dropped.
+calls reach the driver as acp_events updates; its thoughts, plans and every other update are dropped. A tool call is
+reported under the gateway's name and arguments when it stands for a gateway tool (acp_names), else as the agent named
+it. An agent must say in initialize that it takes an HTTP MCP server, unless the caller trusts it to (http_mcp_unsaid).
 
 An agent that exits, sends a line that is not a JSON object or is over 4 MiB, or does not start in time fails with a
 reason: AgentFailed. Nothing here logs a message, the session token or the instructions."""
@@ -33,6 +35,7 @@ from acp.schema import (
     ToolCallStart,
 )
 
+from app.agents import acp_names
 from app.agents.acp_events import MessagePiece, ToolFinished, ToolReported, Update
 from app.agents.sandbox_client import Exited, Frame, Stdout
 
@@ -122,6 +125,12 @@ def _text_of(content: list | None) -> str:
     return "\n".join(block.text for block in blocks if isinstance(block, TextContentBlock))
 
 
+def _reported(update: ToolCallStart | ToolCallProgress) -> ToolReported:
+    """The tool call as the gateway knows it, when it stands for a gateway tool."""
+    tool, arguments = acp_names.gateway_call(update.name or update.title, update.raw_input)
+    return ToolReported(update.tool_call_id, tool, arguments)
+
+
 class _Client:
     """The SDK's client side: permission prompts and session updates. No filesystem or terminal method exists here,
     so the SDK answers any such request as an unknown method."""
@@ -146,10 +155,10 @@ class _Client:
             if isinstance(update.content, TextContentBlock):
                 self._on_update(MessagePiece(update.content.text))
         elif isinstance(update, ToolCallStart):
-            self._on_update(ToolReported(update.tool_call_id, update.name or update.title, update.raw_input))
+            self._on_update(_reported(update))
         elif isinstance(update, ToolCallProgress):
             if update.name or update.title or update.raw_input is not None:
-                self._on_update(ToolReported(update.tool_call_id, update.name or update.title, update.raw_input))
+                self._on_update(_reported(update))
             if update.status in ("completed", "failed"):
                 output = update.raw_output if update.raw_output is not None else _text_of(update.content)
                 self._on_update(ToolFinished(update.tool_call_id, update.status == "failed", output))
@@ -165,9 +174,12 @@ class AcpClient:
     def exit_code(self) -> int | None:
         return self._transport.exit_code
 
-    async def start(self, mcp_url: str, session_token: str, instructions: str) -> bool:
+    async def start(
+        self, mcp_url: str, session_token: str, instructions: str, *, http_mcp_unsaid: bool = False
+    ) -> bool:
         """initialize, then session/new with the gateway as the one MCP server. Gives whether the instructions went as
-        the ACP session's system prompt, which happens only when the agent says it takes one."""
+        the ACP session's system prompt, which happens only when the agent says it takes one. An agent that does not
+        say it takes an HTTP MCP server fails agent_no_http_mcp, unless `http_mcp_unsaid` trusts it to."""
         capabilities = ClientCapabilities(
             fs=FileSystemCapabilities(read_text_file=False, write_text_file=False), terminal=False
         )
@@ -184,7 +196,7 @@ class AcpClient:
                 )
                 agent = answer.agent_capabilities
                 mcp = agent.mcp_capabilities if agent else None
-                if not (mcp and mcp.http):
+                if not (mcp and mcp.http) and not http_mcp_unsaid:
                     raise AgentFailed("agent_no_http_mcp")
                 sessions = agent.session_capabilities
                 takes_system_prompt = bool(sessions and sessions.system_prompt is not None)

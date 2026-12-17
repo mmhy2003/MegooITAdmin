@@ -81,6 +81,19 @@ async def test_an_agent_without_http_mcp_fails_agent_no_http_mcp():
     assert agent.mcp_servers is None
 
 
+async def test_an_agent_marked_http_mcp_unsaid_starts_without_the_line():
+    agent = ScriptedAgent(http_mcp=False)
+    sandbox = await LoopbackSandbox(agent).open()
+    client = AcpClient(sandbox, lambda update: None)
+    try:
+        await client.start(MCP_URL, "tok", "rules", http_mcp_unsaid=True)
+    finally:
+        await client.close()
+        await sandbox.aclose()
+    [server] = agent.mcp_servers
+    assert (server.type, server.name, server.url) == ("http", "megooitadmin", MCP_URL)
+
+
 async def test_a_slow_start_fails_agent_too_slow(monkeypatch):
     monkeypatch.setattr(acp_client, "START_TIMEOUT", 0.2)
     with pytest.raises(AgentFailed) as failed:
@@ -111,6 +124,21 @@ async def test_updates_come_as_pieces_and_tool_reports():
         ToolReported("c1", "list_servers", {"group": "web"}),
         ToolFinished("c1", False, {"servers": []}),
         MessagePiece("None."),
+    ]
+
+
+async def test_tool_reports_carry_the_gateways_names():
+    wrapped = {"server": "megooitadmin", "tool": "run_command", "arguments": {"command": "uptime"}}
+    agent = ScriptedAgent(
+        [
+            ("tool", "c1", "megooitadmin: run_command", {"command": "df -h"}),
+            ("tool", "c2", "Tool: megooitadmin/run_command", wrapped),
+        ]
+    )
+    _, updates, _ = await _run(agent)
+    assert updates == [
+        ToolReported("c1", "run_command", {"command": "df -h"}),
+        ToolReported("c2", "run_command", {"command": "uptime"}),
     ]
 
 
