@@ -128,6 +128,20 @@ async def test_a_reached_limit_wins_over_the_agents_failure(world):
     ]
 
 
+async def test_a_reply_still_coming_past_the_budget_is_kept_through_the_watch(world):
+    # The relay counts the answer before its last bytes, so a watch can see the budget reached while the agent still
+    # writes the reply that answer brought.
+    session_id, profile_id = await _owed(world, token_budget=10)
+    agent = _Spending(session_id, [("say", "All is "), ("spend", 100), ("sleep", 0.5), ("say", "well.")])
+
+    events = await _run(world.driver(sandboxes=_scripted(agent), watch_seconds=0.05), session_id, profile_id)
+
+    replied, ended, note = _rows(events)[1:]
+    assert (replied.text, replied.tool_calls) == ("All is well.", ())
+    assert ended == SandboxEnded("test", ended.exit_code, "token_budget")
+    assert note == TurnEnded("limit_reached", "token_budget", end_session=True)
+
+
 async def test_the_gateways_command_limit_ends_the_turn(world):
     await make_allowlist_entry(world.server.id, "uptime", world.inventory.owner)
     uptime = proposing("uptime")["tool_calls"][0]

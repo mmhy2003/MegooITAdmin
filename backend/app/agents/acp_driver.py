@@ -10,7 +10,8 @@ The agent's message pieces and tool calls become the rows of a LiteLLM turn (acp
 watch: before each row, and every watch_seconds, it reads the gateway's tool calls and the relay's usage count. Each
 tool row is linked to the gateway's record of its call (acp_watch.match), and each agent row carries the growth of the
 usage count since the session's last agent row; cost stays empty. No agent report counts a limit: the gateway counts the
-commands and the relay the tokens. The turn's session token and relay token are removed from all it yields.
+commands and the relay the tokens. A reached token budget ends the turn when the prompt ends, so the reply that went
+past it is kept. The turn's session token and relay token are removed from all it yields.
 
 Nothing here logs a message, an answer, the instructions or a token: one info line per turn end names the session, the
 outcome and the reason."""
@@ -164,11 +165,14 @@ class AcpDriver:
                         linked.add(row_id)
                     yield replace(event, tool_call_id=row_id)
 
-        def reached(*, settled: bool) -> TurnEnded | None:
+        def reached(*, settled: bool, answering: bool = False) -> TurnEnded | None:
             """The first limit the watch and the clock show reached, in the order token budget, command limit,
             timeout. The command limit waits until the agent has reported each of the turn's proposals, so the
-            gateway's refusal is in the transcript before the note, unless `settled`: the agent went quiet or ended."""
-            if _spent(turn, watch.usage):
+            gateway's refusal is in the transcript before the note, unless `settled`: the agent went quiet or ended.
+            The token budget waits for the prompt's end while the agent is `answering`: the relay counts an answer
+            before its last bytes, so the agent may still be writing the reply it brought, and the relay refuses the
+            agent's next model call."""
+            if not answering and _spent(turn, watch.usage):
                 return _ended(turn, "limit_reached", "token_budget", end_session=True)
             if profile.max_commands is not None and watch.proposals > profile.max_commands:
                 proposals = [row.id for row in watch.rows if row.tool in PROPOSAL_TOOLS]
@@ -203,12 +207,12 @@ class AcpDriver:
                     update, getter = getter.result(), None
                     async for event in rows(assembler.feed(update)):
                         yield event
-                    limit = reached(settled=False)
+                    limit = reached(settled=False, answering=True)
                 elif prompting in done:
                     break
                 else:
                     await refresh()
-                    limit = reached(settled=True)
+                    limit = reached(settled=True, answering=True)
                 if limit is not None:
                     async for event in rows(assembler.abandon()):
                         yield event
