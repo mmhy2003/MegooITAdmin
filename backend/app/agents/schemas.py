@@ -7,15 +7,19 @@ from uuid import UUID
 
 from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 
+from app.agents import acp_agents
 from app.decision.schemas import ApiBase, _blank_is_none
+from app.launcher import shape
 
 
 class AgentProfileIn(BaseModel):
     """The whole profile, for POST and PUT. api_key omitted or None keeps the saved key, "" removes it, and any other
-    text replaces it. An empty limit means none."""
+    text replaces it. An empty limit means none. A litellm profile takes no agent; an acp profile names one of
+    app/agents/acp_agents.py, a model of the launcher's shape and an api_base."""
 
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
-    backend: Literal["litellm"] = "litellm"
+    backend: Literal["litellm", "acp"] = "litellm"
+    agent: Annotated[str | None, BeforeValidator(_blank_is_none)] = None
     model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     api_base: ApiBase = None
     api_key: Annotated[str | None, Field(max_length=4096)] = None
@@ -24,6 +28,20 @@ class AgentProfileIn(BaseModel):
     max_commands: Annotated[int, Field(ge=1, le=1000)] | None = 20
     token_budget: Annotated[int, Field(ge=1, le=10_000_000_000)] | None = 2_000_000
 
+    @model_validator(mode="after")
+    def _fields_of_the_backend(self) -> "AgentProfileIn":
+        if self.backend == "litellm":
+            if self.agent is not None:
+                raise ValueError("a litellm profile takes no agent")
+            return self
+        if acp_agents.entry(self.agent) is None:
+            raise ValueError("agent must be one of " + ", ".join(agent.name for agent in acp_agents.AGENTS))
+        if not shape.model_ok(self.model):
+            raise ValueError("the model is one letter or digit, then up to 199 of letters, digits and . _ : / @ + -")
+        if self.api_base is None:
+            raise ValueError("an acp profile needs an api_base")
+        return self
+
 
 class AgentProfileOut(BaseModel):
     """A profile, with whether a key is saved but never the key, and how many server groups allow it of how many."""
@@ -31,6 +49,7 @@ class AgentProfileOut(BaseModel):
     id: UUID
     name: str
     backend: str
+    agent: str | None
     model: str | None
     api_base: str | None
     key_set: bool
@@ -43,6 +62,21 @@ class AgentProfileOut(BaseModel):
     groups_total: int
     created_at: datetime
     updated_at: datetime
+
+
+class AcpAgentOut(BaseModel):
+    name: str
+    label: str
+    api_family: str
+    api_base_example: str
+    version: str
+
+
+class AcpAgentsOut(BaseModel):
+    """The ACP agents a profile may run, and whether this instance runs sandboxes."""
+
+    sandboxes: bool
+    agents: list[AcpAgentOut]
 
 
 class AgentProfileTestOut(BaseModel):

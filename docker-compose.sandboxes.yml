@@ -89,6 +89,8 @@ services:
 
   backend:
     environment:
+      # Settings tells the Owner whether a session with an ACP profile can run here.
+      SANDBOXES_ON: "true"
       # The entrypoint gives the relay's role this password, then unsets it before the server starts.
       DATABASE_RELAY_URL: postgresql+asyncpg://megooitadmin_relay:${POSTGRES_RELAY_PASSWORD:?POSTGRES_RELAY_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
 

@@ -27,6 +27,7 @@ from app.vault.sealing import seal_value
 FIELDS = (
     "name",
     "backend",
+    "agent",
     "model",
     "api_base",
     "system_instructions",
@@ -117,6 +118,8 @@ async def list_profiles(db: AsyncSession) -> list[AgentProfileOut]:
 
 async def create_profile(db: AsyncSession, request: Request, owner: User, body: AgentProfileIn) -> AgentProfileOut:
     await _check_name(db, body.name)
+    if body.backend == "acp" and not body.api_key:
+        raise HTTPException(409, "key_required")
     profile = AgentProfile(id=uuid4(), **{field: getattr(body, field) for field in FIELDS})
     if body.api_key:
         profile.api_key, profile.key_changed_at = await _seal(db, profile.id, body.api_key), func.now()
@@ -143,6 +146,11 @@ async def update_profile(
     db: AsyncSession, request: Request, owner: User, profile_id: UUID, body: AgentProfileIn
 ) -> AgentProfileOut:
     profile = await _locked(db, profile_id)
+    if body.backend != profile.backend:
+        raise HTTPException(409, "backend_fixed")
+    # The relay has a key to send for an ACP profile: a model server without one takes any text.
+    if profile.backend == "acp" and (body.api_key == "" or (body.api_key is None and profile.api_key is None)):
+        raise HTTPException(409, "key_required")
     if body.name.lower() != profile.name.lower():
         await _check_name(db, body.name, profile.id)
     before = _audited(profile)

@@ -1,5 +1,7 @@
+from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from agents_helpers import make_profile, profile_body
 from auth_helpers import add_grant, events, make_group, signed_in
 from conftest import owner_session
@@ -7,7 +9,9 @@ from model_stub import ModelStub
 from sqlalchemy import select, text
 from vault_door_helpers import forget_master_key, open_column, refusing_door
 
+from app.agents import acp_agents
 from app.agents.models import AgentProfile, AgentSession, ServerGroupAgentProfile
+from app.core.config import get_settings
 from app.vault.crypto import is_sealed_blob
 from app.vault.door import use_door
 
@@ -36,6 +40,7 @@ async def test_create_answers_the_defaults_and_no_key(api, clock):
     assert {key: out[key] for key in out if key not in ("id", "created_at", "updated_at")} == {
         "name": "Claude",
         "backend": "litellm",
+        "agent": None,
         "model": "openrouter/anthropic/claude-sonnet-4.5",
         "api_base": None,
         "key_set": False,
@@ -137,6 +142,106 @@ async def test_the_body_is_checked(api, clock):
     assert len(await events("agent_profile.created")) == 1
 
 
+def acp_body(**over: Any) -> dict[str, Any]:
+    return profile_body(
+        backend="acp", agent="codex", model="gpt-5", api_base="https://api.openai.com/v1", api_key=KEY
+    ) | over
+
+
+async def test_an_acp_profile_is_created_with_its_agent(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        response = await client.post(URL, json=acp_body())
+        listed = await client.get(URL)
+
+    assert response.status_code == 201, response.text
+    out = response.json()
+    assert (out["backend"], out["agent"], out["model"], out["key_set"]) == ("acp", "codex", "gpt-5", True)
+    assert listed.json() == [out]
+    assert (await saved(out["id"])).agent == "codex"
+    (created,) = await events("agent_profile.created")
+    assert created.result_detail == {"key": "set"}
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"agent": "vim"},
+        {"agent": None},
+        {"model": "-x"},
+        {"model": "gpt 5"},
+        {"api_base": None},
+        {"backend": "litellm", "agent": "codex"},
+    ],
+    ids=["unknown agent", "missing agent", "model -x", "model with a space", "no api_base", "litellm with agent"],
+)
+async def test_an_acp_profile_is_checked(api, clock, over):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        response = await client.post(URL, json=acp_body(**over))
+
+    assert response.status_code == 422, response.text
+    assert await events("agent_profile.created") == []
+
+
+async def test_an_acp_profile_without_a_key_is_409_key_required(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        keyless = await client.post(URL, json=acp_body(api_key=None))
+        created = (await client.post(URL, json=acp_body())).json()
+        removed = await client.put(f"{URL}/{created['id']}", json=acp_body(api_key=""))
+        kept = await client.put(f"{URL}/{created['id']}", json=acp_body(api_key=None))
+
+    assert [(r.status_code, r.json()) for r in (keyless, removed)] == [(409, {"detail": "key_required"})] * 2
+    assert kept.status_code == 200, kept.text
+    assert await saved_key(created["id"]) == KEY
+    assert len(await events("agent_profile.created")) == 1
+    assert [e.result_detail for e in await events("agent_profile.changed")] == [{"key": "kept"}]
+
+
+async def test_a_put_that_changes_the_backend_is_409_backend_fixed(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        litellm = (await client.post(URL, json=profile_body(name="litellm"))).json()
+        acp = (await client.post(URL, json=acp_body(name="acp"))).json()
+        to_acp = await client.put(f"{URL}/{litellm['id']}", json=acp_body(name="litellm"))
+        to_litellm = await client.put(f"{URL}/{acp['id']}", json=profile_body(name="acp"))
+
+    assert [(r.status_code, r.json()) for r in (to_acp, to_litellm)] == [(409, {"detail": "backend_fixed"})] * 2
+    assert ((await saved(litellm["id"])).backend, (await saved(acp["id"])).backend) == ("litellm", "acp")
+    assert await events("agent_profile.changed") == []
+
+
+async def test_a_change_of_agent_is_in_the_event(api, clock):
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        created = (await client.post(URL, json=acp_body())).json()
+        changed = await client.put(f"{URL}/{created['id']}", json=acp_body(agent="omp", api_key=None))
+
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["agent"] == "omp"
+    (event,) = await events("agent_profile.changed")
+    assert event.change == {"agent": {"before": "codex", "after": "omp"}}
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_the_agents_route_lists_the_four_agents_and_whether_sandboxes_are_on(api, clock, monkeypatch, on):
+    monkeypatch.setattr(get_settings(), "sandboxes_on", on)
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        response = await client.get(f"{URL}/agents")
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "sandboxes": on,
+        "agents": [
+            {
+                "name": agent.name,
+                "label": agent.label,
+                "api_family": agent.api_family,
+                "api_base_example": agent.api_base_example,
+                "version": agent.version,
+            }
+            for agent in acp_agents.AGENTS
+        ],
+    }
+    assert [agent["name"] for agent in response.json()["agents"]] == ["claude-code", "codex", "omp", "hermes"]
+
+
 async def test_a_name_taken_without_regard_to_case_is_409(api, clock):
     async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
         first = await client.post(URL, json=profile_body(name="name"))
@@ -220,12 +325,13 @@ async def test_others_get_403(api, clock):
         for client in (admin_client, operator_client):
             answers += [
                 await client.get(URL),
+                await client.get(f"{URL}/agents"),
                 await client.post(URL, json=profile_body()),
                 await client.put(f"{URL}/{profile_id}", json=profile_body()),
                 await client.delete(f"{URL}/{profile_id}"),
             ]
 
-    assert [(r.status_code, r.json()) for r in answers] == [(403, {"detail": "forbidden"})] * 8
+    assert [(r.status_code, r.json()) for r in answers] == [(403, {"detail": "forbidden"})] * 10
     assert (await saved(profile_id)).name == "guarded"
     assert [e for action in ("created", "changed", "deleted") for e in await events(f"agent_profile.{action}")] == []
 

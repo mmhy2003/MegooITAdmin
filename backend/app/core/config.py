@@ -75,6 +75,8 @@ class Settings(BaseSettings):
     database_agent_url: str | None = None
     # The worker. Where the launcher answers on its network: unset keeps sandboxes off.
     launcher_url: str | None = None
+    # The backend. Whether this instance runs sandboxes: docker-compose.sandboxes.yml sets SANDBOXES_ON.
+    sandboxes_on: bool = False
     # The worker. Its token for the launcher.
     launcher_token: str | None = Field(default=None, repr=False)
     # The worker and the relay. The key that signs relay tokens (app/relay/tokens.py checks its length at their start).

@@ -182,6 +182,7 @@ def test_the_agent_profile_routes_declare_their_events():
         for method in route.methods
     }
     assert declared[("GET", "/api/agent-profiles")] == set()
+    assert declared[("GET", "/api/agent-profiles/agents")] == set()
     assert declared[("POST", "/api/agent-profiles")] == {"agent_profile.created"}
     assert declared[("PUT", "/api/agent-profiles/{profile_id}")] == {"agent_profile.changed"}
     assert declared[("DELETE", "/api/agent-profiles/{profile_id}")] == {"agent_profile.deleted"}

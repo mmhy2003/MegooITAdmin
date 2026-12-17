@@ -130,6 +130,13 @@ def test_the_notification_settings_have_their_defaults(monkeypatch):
     assert settings.webhook_allow_http is False
 
 
+def test_sandboxes_are_off_unless_the_environment_says_on(monkeypatch):
+    monkeypatch.delenv("SANDBOXES_ON", raising=False)
+    assert Settings(database_url=URL).sandboxes_on is False
+    monkeypatch.setenv("SANDBOXES_ON", "true")
+    assert Settings(database_url=URL).sandboxes_on is True
+
+
 def test_the_log_stream_settings_have_their_defaults(monkeypatch):
     for name in ("LOG_STREAM_MAX_LINES_PER_SECOND", "LOG_STREAM_IDLE_MINUTES", "LOGS_HEARTBEAT_FILE"):
         monkeypatch.delenv(name, raising=False)
