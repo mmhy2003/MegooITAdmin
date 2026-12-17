@@ -1441,5 +1441,28 @@ def test_the_search_text_holds_string_values_not_keys():
     assert "before" not in found
 
 
+def _profile_agent_column() -> tuple[list, list]:
+    columns = _fetch(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'agent_profiles'"
+        " AND column_name IN ('agent', 'launch_command')"
+    )
+    grants = _fetch(
+        "SELECT column_name FROM information_schema.column_privileges WHERE table_name = 'agent_profiles'"
+        " AND grantee = 'megooitadmin_agent' AND privilege_type = 'SELECT'"
+        " AND column_name IN ('agent', 'launch_command')"
+    )
+    return columns, grants
+
+
+def test_0038_goes_down_and_up_and_the_workers_grant_follows():
+    assert _profile_agent_column() == ([("agent",)], [("agent",)])
+    command.downgrade(_config(), "0037")
+    try:
+        assert _profile_agent_column() == ([("launch_command",)], [("launch_command",)])
+    finally:
+        upgrade_to_head()
+    assert _profile_agent_column() == ([("agent",)], [("agent",)])
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

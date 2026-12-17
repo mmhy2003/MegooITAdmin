@@ -195,7 +195,7 @@ async def test_a_deleted_profile_ends_the_session(world):
 async def test_a_backend_with_no_driver_fails_the_turn(world):
     _, inventory, runner = world
     profile_id = await as_role(
-        "INSERT INTO agent_profiles (id, name, backend, launch_command)"
+        "INSERT INTO agent_profiles (id, name, backend, agent)"
         " VALUES (gen_random_uuid(), 'acp agent', 'acp', 'agent --acp') RETURNING id"
     )
     session_id = await make_session(inventory.admin, profile_id, ASK, backend="acp")

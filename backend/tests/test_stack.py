@@ -2183,8 +2183,8 @@ def _acp_profile(
     owner: httpx.Client, name: str, *, max_commands: int = 20, token_budget: int = 2_000_000
 ) -> tuple[str, str]:
     """(profile ID, provider key) of an acp profile that runs the test agent against the model stub. The API makes only
-    litellm profiles (MITA-56), so it is made as one and turned into an acp profile as a row: its key stays sealed to
-    its ID, so the relay opens it."""
+    litellm profiles (MITA-56), so it is made as one and turned into an acp profile with the agent "test" as a row: its
+    key stays sealed to its ID, so the relay opens it."""
     key = "stack-provider-key-not-a-secret-" + uuid4().hex
     profile = {
         "name": name, "backend": "litellm", "model": "openai/megoo-stub", "api_base": "http://model-stub:8091",
@@ -2195,7 +2195,7 @@ def _acp_profile(
     assert created.status_code == 201, created.text
     profile_id = str(UUID(created.json()["id"]))
     _owner_sql(
-        f"UPDATE agent_profiles SET backend = 'acp', launch_command = 'test' WHERE id = '{profile_id}'"
+        f"UPDATE agent_profiles SET backend = 'acp', agent = 'test' WHERE id = '{profile_id}'"
     )
     return profile_id, key
 

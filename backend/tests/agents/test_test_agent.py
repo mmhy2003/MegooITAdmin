@@ -55,7 +55,7 @@ async def _acp_profile(api_base: str, key: str) -> UUID:
                 id=profile_id,
                 name="test agent",
                 backend="acp",
-                launch_command="test",
+                agent="test",
                 api_base=api_base,
                 api_key=await seal_value(session, "agent-key", profile_id, key.encode()),
                 key_changed_at=func.now(),

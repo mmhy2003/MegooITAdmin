@@ -279,7 +279,7 @@ async def make_acp_profile(
                 name="test agent",
                 backend="acp",
                 model=model,
-                launch_command=agent,
+                agent=agent,
                 api_base=api_base,
                 api_key=await seal_value(session, "agent-key", profile_id, key.encode()),
                 key_changed_at=func.now(),

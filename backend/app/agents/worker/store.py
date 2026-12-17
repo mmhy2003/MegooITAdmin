@@ -75,7 +75,7 @@ async def read_profile(db: AsyncSession, profile_id: UUID) -> ProfileNow | None:
         AgentProfile.timeout_seconds,
         AgentProfile.max_commands,
         AgentProfile.token_budget,
-        AgentProfile.launch_command,
+        AgentProfile.agent,
     ).where(AgentProfile.id == profile_id)
     row = (await db.execute(query)).one_or_none()
     if row is None:
@@ -91,7 +91,7 @@ async def read_profile(db: AsyncSession, profile_id: UUID) -> ProfileNow | None:
         timeout_seconds=row.timeout_seconds,
         max_commands=row.max_commands,
         token_budget=row.token_budget,
-        launch_command=row.launch_command,
+        agent=row.agent,
     )
 
 

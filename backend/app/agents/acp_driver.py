@@ -1,7 +1,7 @@
 """The ACP driver: one turn of an agent session, run by the profile's ACP agent in a sandbox of its own.
 
-Each turn opens one sandbox for the agent that the profile's launch_command names, with the profile's model (a profile
-without one fails no_model), and closes it when the turn ends: the worker keeps nothing between turns. The agent
+Each turn opens one sandbox for the profile's agent (its name on the launcher's list), with the profile's model (a
+profile without one fails no_model), and closes it when the turn ends: the worker keeps nothing between turns. The agent
 remembers nothing either, so the replay gives it the earlier transcript as text in its first prompt. The platform's
 rules and the profile's instructions go as the ACP session's system prompt when the agent takes one, otherwise at the
 top of that prompt. The agent's only MCP server is the gateway, as a sandbox sees it, with the session token.
@@ -109,7 +109,7 @@ class AcpDriver:
         if _spent(turn, usage):
             yield _ended(turn, "limit_reached", "token_budget", end_session=True)
             return
-        agent = turn.profile.launch_command or ""
+        agent = turn.profile.agent or ""
         end = _End()
         started = False
         try:

@@ -36,7 +36,7 @@ class ProfileNow:
     timeout_seconds: int | None
     max_commands: int | None
     token_budget: int | None
-    launch_command: str | None = None  # the agent's name on the launcher's list, for acp
+    agent: str | None = None  # the agent's name on the launcher's list, for acp
 
 
 @dataclass(frozen=True)
