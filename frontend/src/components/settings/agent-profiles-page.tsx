@@ -5,15 +5,18 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import { AgentProfileDialog } from "@/components/settings/agent-profile-dialog";
 import { DeleteAgentProfileDialog } from "@/components/settings/delete-agent-profile-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import {
+  type AcpAgents,
   type AgentProfile,
   type AgentProfileTest,
   TEST_REASON_TEXT,
   groupsText,
   limitText,
+  readAcpAgents,
 } from "@/lib/agent-profiles";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
@@ -32,6 +35,18 @@ function keyText(profile: AgentProfile): string {
   return profile.key_changed_at ? `Saved, changed ${agoText(profile.key_changed_at, new Date())}` : "Saved";
 }
 
+/** What a profile runs with: LiteLLM, or its ACP agent by the agent list's label (its name if the list lacks it). */
+function RunsWith({ profile, acp }: { profile: AgentProfile; acp: AcpAgents | null }) {
+  if (profile.backend !== "acp") return "LiteLLM";
+  const label = acp?.agents.find((a) => a.name === profile.agent)?.label ?? profile.agent;
+  return (
+    <span className="inline-flex items-center gap-2">
+      {label}
+      <Badge variant="outline">ACP</Badge>
+    </span>
+  );
+}
+
 /** The Agent profiles tab of Settings: how agents are run, with a Test of each profile's model. */
 export function AgentProfilesPage() {
   const [profiles, setProfiles] = useState<AgentProfile[] | null>(null);
@@ -40,6 +55,7 @@ export function AgentProfilesPage() {
   const [editing, setEditing] = useState<AgentProfile | null | undefined>(undefined);
   const [deleting, setDeleting] = useState<AgentProfile | null>(null);
   const [tests, setTests] = useState<Record<string, TestLine>>({});
+  const [acp, setAcp] = useState<AcpAgents | null>(null);
 
   const reload = useCallback(
     () =>
@@ -56,6 +72,11 @@ export function AgentProfilesPage() {
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  useEffect(() => {
+    // Without the agent list, an ACP profile shows its agent's name instead of its label.
+    readAcpAgents().then(setAcp, () => setAcp(null));
+  }, []);
 
   function saved() {
     setEditing(undefined);
@@ -112,6 +133,7 @@ export function AgentProfilesPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>Name</TableHead>
+                    <TableHead>Runs with</TableHead>
                     <TableHead>Model</TableHead>
                     <TableHead>Limits</TableHead>
                     <TableHead>Groups</TableHead>
@@ -129,6 +151,9 @@ export function AgentProfilesPage() {
                         <TableRow>
                           <TableCell className="font-medium">{profile.name}</TableCell>
                           <TableCell>
+                            <RunsWith profile={profile} acp={acp} />
+                          </TableCell>
+                          <TableCell>
                             <div className="font-mono">{profile.model}</div>
                             {profile.api_base && (
                               <div className="font-mono text-muted-foreground">{profile.api_base}</div>
@@ -138,15 +163,17 @@ export function AgentProfilesPage() {
                           <TableCell>{groupsText(profile)}</TableCell>
                           <TableCell>{keyText(profile)}</TableCell>
                           <TableCell className="text-right">
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              aria-label={`Test ${profile.name}`}
-                              disabled={test === "testing"}
-                              onClick={() => void sendTest(profile)}
-                            >
-                              <FlaskConical aria-hidden />
-                            </Button>
+                            {profile.backend !== "acp" && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={`Test ${profile.name}`}
+                                disabled={test === "testing"}
+                                onClick={() => void sendTest(profile)}
+                              >
+                                <FlaskConical aria-hidden />
+                              </Button>
+                            )}
                             <Button
                               variant="ghost"
                               size="icon"
@@ -167,7 +194,7 @@ export function AgentProfilesPage() {
                         </TableRow>
                         {test && (
                           <TableRow>
-                            <TableCell colSpan={6}>
+                            <TableCell colSpan={7}>
                               <p
                                 aria-live="polite"
                                 className={test !== "testing" && !test.ok ? "text-sm text-pink-ink" : "text-sm"}
@@ -182,6 +209,9 @@ export function AgentProfilesPage() {
                   })}
                 </TableBody>
               </Table>
+              <p className="mt-2 text-sm text-muted-foreground">
+                ACP profiles have no Test: the first agent session shows a failure and its reason in the chat.
+              </p>
             </div>
           )}
         </CardContent>

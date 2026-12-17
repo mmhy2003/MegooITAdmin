@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentProfilesPage } from "@/components/settings/agent-profiles-page";
-import { type AgentProfile, type AgentProfileTest, DEFAULT_LIMITS } from "@/lib/agent-profiles";
+import { type AcpAgents, type AgentProfile, type AgentProfileTest, DEFAULT_LIMITS } from "@/lib/agent-profiles";
 import { ApiError, apiFetch } from "@/lib/api";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
@@ -36,6 +36,30 @@ const LOCAL: AgentProfile = {
   groups_allowed: 3,
 };
 
+const CODEX: AgentProfile = {
+  ...TRIAGE,
+  id: "p3",
+  name: "Coder",
+  backend: "acp",
+  agent: "codex",
+  model: "gpt-5",
+  api_base: "https://api.openai.com/v1",
+};
+const HERMES: AgentProfile = { ...CODEX, id: "p4", name: "Helper", agent: "hermes" };
+
+const AGENTS: AcpAgents = {
+  sandboxes: true,
+  agents: [
+    {
+      name: "codex",
+      label: "Codex",
+      api_family: "openai_responses",
+      api_base_example: "https://api.openai.com/v1",
+      version: "0.7.1",
+    },
+  ],
+};
+
 const PASSED: AgentProfileTest = { ok: true, ms: 812, reason: null };
 const NO_TOOL: AgentProfileTest = { ok: false, ms: 640, reason: "no_tool_call" };
 
@@ -47,6 +71,7 @@ function mockApi(profiles: AgentProfile[], test: () => Promise<unknown> = async 
   vi.mocked(apiFetch).mockImplementation(async (path: string, init?: { method?: string }) => {
     if (/^\/agent-profiles\/[^/]+\/test$/.test(path) && init?.method === "POST") return test();
     if (path === "/agent-profiles" && !init) return profiles;
+    if (path === "/agent-profiles/agents" && !init) return AGENTS;
     throw new Error(`unexpected ${path}`);
   });
 }
@@ -70,6 +95,7 @@ describe("AgentProfilesPage", () => {
     expect(c.getByRole("button", { name: "New profile" })).toBeInTheDocument();
     expect(c.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
       "Name",
+      "Runs with",
       "Model",
       "Limits",
       "Groups",
@@ -78,6 +104,7 @@ describe("AgentProfilesPage", () => {
     ]);
 
     const triage = await rowOf("Triage");
+    expect(triage.getByText("LiteLLM")).toBeInTheDocument();
     expect(triage.getByText("openrouter/anthropic/claude-sonnet-4.5")).toBeInTheDocument();
     expect(triage.getByText("600 s · 20 commands · 2,000,000 tokens")).toBeInTheDocument();
     expect(triage.getByText("All groups")).toBeInTheDocument();
@@ -91,6 +118,40 @@ describe("AgentProfilesPage", () => {
     expect(local.getByText("no time limit · 20 commands · 2,000,000 tokens")).toBeInTheDocument();
     expect(local.getByText("3 of 5 groups")).toBeInTheDocument();
     expect(local.getByText("None")).toBeInTheDocument();
+  });
+
+  it("shows an ACP profile's agent with the ACP badge, and gives it no Test", async () => {
+    mockApi([TRIAGE, CODEX, HERMES]);
+    render(<AgentProfilesPage />);
+
+    const coder = await rowOf("Coder");
+    expect(await coder.findByText("Codex")).toBeInTheDocument();
+    expect(coder.getByText("ACP")).toHaveAttribute("data-slot", "badge");
+    expect(coder.getByText("gpt-5")).toBeInTheDocument();
+    expect(coder.queryByRole("button", { name: "Test Coder" })).not.toBeInTheDocument();
+    expect(coder.getByRole("button", { name: "Edit Coder" })).toBeInTheDocument();
+
+    // An agent missing from the agent list shows by its name.
+    const helper = await rowOf("Helper");
+    expect(helper.getByText("hermes")).toBeInTheDocument();
+    expect(helper.getByText("ACP")).toBeInTheDocument();
+    expect(helper.queryByRole("button", { name: "Test Helper" })).not.toBeInTheDocument();
+
+    const triage = await rowOf("Triage");
+    expect(triage.queryByText("ACP")).not.toBeInTheDocument();
+    expect(triage.getByRole("button", { name: "Test Triage" })).toBeInTheDocument();
+  });
+
+  it("says ACP profiles have no Test", async () => {
+    mockApi([TRIAGE, CODEX]);
+    render(<AgentProfilesPage />);
+
+    const c = await card();
+    expect(
+      await c.findByText(
+        "ACP profiles have no Test: the first agent session shows a failure and its reason in the chat.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("shows the warning about the data an agent sends to its provider", async () => {
