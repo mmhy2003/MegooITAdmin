@@ -140,6 +140,31 @@ async def test_responses_tour_lists_then_proposes_uptime_then_replies():
     assert third["usage"] == {"input_tokens": 11, "output_tokens": 7, "total_tokens": 18}
 
 
+# Codex offers an MCP server's tools as one namespace tool, and its function calls name the namespace apart.
+NAMESPACED_TOOLS = [
+    {"type": "function", "name": "exec_command", "parameters": {"type": "object"}},
+    {"type": "namespace", "name": "mcp__megooitadmin", "description": "", "tools": [
+        {"type": "function", "name": "list_servers", "parameters": {"type": "object"}},
+        {"type": "function", "name": "run_command", "parameters": {"type": "object"}},
+    ]},
+]
+
+
+async def test_responses_tour_calls_a_namespaced_tool_by_its_namespace_and_name():
+    async with ModelStub() as stub:
+        items: list[dict] = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": USER}]}]
+        first = (await _post(stub, "/v1/responses", _responses(items, tools=NAMESPACED_TOOLS))).json()
+        [listing] = first["output"]
+        assert (listing["namespace"], listing["name"]) == ("mcp__megooitadmin", "list_servers")
+
+        listed = {"type": "function_call_output", "call_id": listing["call_id"], "output": json.dumps(LISTED)}
+        items += [listing, listed]
+        second = (await _post(stub, "/v1/responses", _responses(items, tools=NAMESPACED_TOOLS, stream=True)))
+    [running] = [event["item"] for event in _events(second) if event["type"] == "response.output_item.done"]
+    assert (running["namespace"], running["name"]) == ("mcp__megooitadmin", "run_command")
+    assert json.loads(running["arguments"])["servers"] == ["acp-lab"]
+
+
 async def test_a_string_input_is_the_persons_text():
     async with ModelStub() as stub:
         answer = (await _post(stub, "/v1/responses", _responses(USER))).json()

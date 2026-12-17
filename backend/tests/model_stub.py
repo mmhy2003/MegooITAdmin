@@ -13,7 +13,8 @@ side call) gets {"text": "megoo stub"}. Otherwise the replies of `script` are se
 policy set by a test gets a chat request's messages, and a `Seen` in the other families. The tour lists the servers,
 proposes `uptime` on the first one, then says so; when a person's message says "twice", it proposes `uptime` twice
 before it says so. It calls the offered tool whose name ends with the gateway's (`mcp__megooitadmin__list_servers`),
-and knows a result's tool by the call it answers, or by its `<tool-data tool="…">` line.
+and knows a result's tool by the call it answers, or by its `<tool-data tool="…">` line. A Responses `namespace`
+tool's functions are offered as "namespace.name", and called with the namespace apart, as Codex expects.
 
 A request with "stream": true gets its 200 answer as server-sent events. Chat: the role, the text's pieces, the tool
 calls, the finish reason, the usage (when "stream_options" asks for it), then [DONE]; such a reply may also carry
@@ -33,6 +34,7 @@ COUNTED = {"input_tokens": 11}
 NO_TOOLS = {"text": "megoo stub"}
 TOOL_LINE = re.compile(r'<tool-data[^>\n]*\btool="([^"]*)"')
 PIECE = re.compile(r"\S+\s*|\s+")
+NAMESPACE = "."  # between a Responses namespace tool's name and its function's: a function's name has no "."
 STREAM_ERROR = {"error": {"message": "The stub failed mid-answer.", "type": "stub"}}
 CHAT, ANTHROPIC, RESPONSES, COUNT_TOKENS = "chat", "anthropic", "responses", "count_tokens"
 ENDINGS = (
@@ -182,7 +184,12 @@ def anthropic_seen(body):
 def responses_seen(body):
     """An OpenAI Responses request's view, from its input items; a string input is the person's text."""
     seen, names = Seen(), {}
-    seen.tools = [tool.get("name") or "" for tool in _dicts(body.get("tools")) if tool.get("type") == "function"]
+    for tool in _dicts(body.get("tools")):
+        if tool.get("type") == "function":
+            seen.tools.append(tool.get("name") or "")
+        elif tool.get("type") == "namespace":
+            prefix = (tool.get("name") or "") + NAMESPACE
+            seen.tools += [prefix + (inner.get("name") or "") for inner in _dicts(tool.get("tools"))]
     items = body.get("input")
     if isinstance(items, str):
         seen.user_texts.append(items)
@@ -258,6 +265,15 @@ def _input(call):
     return json.loads(call["arguments"]) if isinstance(call["arguments"], str) else call["arguments"]
 
 
+def _function_call(call, number):
+    """A Responses function call; a namespaced tool's name ("namespace.name") goes out as its namespace and name."""
+    namespace, _, name = call["name"].rpartition(NAMESPACE)
+    item = {"type": "function_call", "id": f"fc_stub_{number}", "call_id": f"call_{number}", "name": name}
+    if namespace:
+        item["namespace"] = namespace
+    return {**item, "arguments": _arguments(call), "status": "completed"}
+
+
 def response(model, reply, number, first_call):
     """The `number`th OpenAI response, of `reply`; its function calls are numbered from `first_call`."""
     output = []
@@ -269,17 +285,7 @@ def response(model, reply, number, first_call):
             "status": "completed",
             "content": [{"type": "output_text", "text": reply["text"], "annotations": []}],
         })
-    output += [
-        {
-            "type": "function_call",
-            "id": f"fc_stub_{first_call + index}",
-            "call_id": f"call_{first_call + index}",
-            "name": call["name"],
-            "arguments": _arguments(call),
-            "status": "completed",
-        }
-        for index, call in enumerate(reply.get("tool_calls", []))
-    ]
+    output += [_function_call(call, first_call + index) for index, call in enumerate(reply.get("tool_calls", []))]
     prompt, completed = _usage(reply)
     return {
         "id": f"resp_stub_{number}",

@@ -42,6 +42,19 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+  codex-agent-build:
+    # Only builds the Codex agent image, which the launcher starts as a sandbox. It idles without a network.
+    build: ./agents/codex
+    image: megooitadmin-codex-agent:${MEGOOITADMIN_VERSION:-dev}
+    entrypoint: ["node", "-e", "setInterval(() => {}, 1 << 30)"]
+    network_mode: none
+    read_only: true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "node", "-e", "0"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
   launcher:
     # The image the backend service builds: never pulled. The probe agent and the test agent go on the agent list,
     # under their local names.

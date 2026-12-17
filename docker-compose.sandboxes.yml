@@ -99,6 +99,9 @@ services:
   claude-code-agent:
     image: ghcr.io/mmhy2003/megooitadmin-claude-code-agent:${MEGOOITADMIN_VERSION:-latest}
     profiles: [agents]
+  codex-agent:
+    image: ghcr.io/mmhy2003/megooitadmin-codex-agent:${MEGOOITADMIN_VERSION:-latest}
+    profiles: [agents]
 
 networks:
   # The agent worker and the launcher only.

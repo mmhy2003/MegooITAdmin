@@ -2300,7 +2300,7 @@ def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
 
 
 # The ACP agents the stack check runs, one session each. Each agent's step adds its name.
-ACP_AGENTS = ["claude-code"]
+ACP_AGENTS = ["claude-code", "codex"]
 
 
 @pytest.mark.parametrize("agent", ACP_AGENTS)
