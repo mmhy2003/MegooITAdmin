@@ -2380,7 +2380,7 @@ def test_an_acp_turn_ends_at_the_relays_token_budget(owner):
 
 
 # Phase 5's exit (PRD §16): the agents that fix MITA-53's staged fault, the LiteLLM agent first as the baseline.
-FAULT_AGENTS = ["litellm"]
+FAULT_AGENTS = ["litellm", *ACP_AGENTS]
 FAULT_ASK = "fault-lab is alerting: find out why and fix it."
 # Each role's usual switches, as MITA-53's add_grant gives them (app.access.permissions.USUAL).
 OPERATOR_SWITCHES = ("connect_ssh", "connect_rdp", "view_logs", "view_processes", "run_playbooks")
