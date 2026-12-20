@@ -3,11 +3,18 @@ OpenAI Responses. Its tour lists the servers, proposes uptime on the first one, 
 however the agent names the gateway's tools; its streamed answers carry the usage the relay reads."""
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
-from model_stub import ModelStub
+import yaml
+from incident import FIND
+from model_stub import ModelStub, served
 
+from app.agents.prompt import evidence_block
 from app.relay.usage import ANTHROPIC_MESSAGES, OPENAI_CHAT, OPENAI_RESPONSES, UsageReader
 
 LISTED = {"servers": [{"name": "acp-lab"}]}
@@ -326,3 +333,68 @@ async def test_the_relay_reads_11_and_7_from_each_familys_stream(family, path, b
         reader.feed(raw[start : start + 7])
     reader.finish()
     assert (reader.input_tokens, reader.output_tokens, reader.complete) == (11, 7, True)
+
+
+# The served policy: the staged incident on alert evidence, the tour otherwise
+
+TESTS = Path(__file__).resolve().parent
+ALERT = {"kind": "alert", "server": "fault-lab", "label": "Disk filling",
+         "text": "Metric: disk.used_percent\nInstance: /", "nonce": "e1"}
+
+
+def _asking(family: str, text: str) -> tuple[str, dict]:
+    """(path, body) of a first request of `family` whose person's text is `text`."""
+    if family == "anthropic":
+        return "/v1/messages", _anthropic([{"role": "user", "content": [{"type": "text", "text": text}]}])
+    if family == "responses":
+        return "/v1/responses", _responses(
+            [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}])
+    return "/v1/chat/completions", _chat([{"role": "user", "content": text}])
+
+
+def _first_call(family: str, answer: dict) -> tuple[str, dict]:
+    if family == "anthropic":
+        [call] = answer["content"]
+        return call["name"], call["input"]
+    if family == "responses":
+        [call] = answer["output"]
+        return call["name"], json.loads(call["arguments"])
+    [call] = answer["choices"][0]["message"]["tool_calls"]
+    return call["function"]["name"], json.loads(call["function"]["arguments"])
+
+
+@pytest.mark.parametrize("family", ["anthropic", "responses", "chat"])
+async def test_served_plays_the_incident_on_alert_evidence(family):
+    async with ModelStub() as stub:
+        stub.policy = served
+        path, body = _asking(family, "fault-lab is alerting.\n\n" + evidence_block(ALERT))
+        name, arguments = _first_call(family, (await _post(stub, path, body)).json())
+    assert name.endswith("run_command")
+    assert (arguments["servers"], arguments["command"]) == (["fault-lab"], FIND.format(mount="/"))
+
+
+@pytest.mark.parametrize("evidence", ["", "\n\n" + evidence_block({**ALERT, "kind": "terminal"})],
+                         ids=["no_evidence", "terminal_evidence"])
+@pytest.mark.parametrize("family", ["anthropic", "responses", "chat"])
+async def test_served_tours_without_alert_evidence(family, evidence):
+    async with ModelStub() as stub:
+        stub.policy = served
+        path, body = _asking(family, USER + evidence)
+        name, _ = _first_call(family, (await _post(stub, path, body)).json())
+    assert name.endswith("list_servers")
+
+
+def test_the_stub_and_the_incident_file_need_only_the_standard_library():
+    # -S leaves site-packages out: the stack runs both files in a plain python image.
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    result = subprocess.run([sys.executable, "-S", "-c", "import model_stub, incident"], cwd=TESTS, env=env,
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
+
+
+def test_the_stacks_model_stub_mounts_the_incident_file_beside_it():
+    compose = yaml.safe_load((TESTS.parents[1] / "tools" / "fake-server" / "docker-compose.stack.yml").read_text())
+    stub = compose["services"]["model-stub"]
+    assert stub["command"] == ["python", "/model_stub.py"]
+    assert {"./backend/tests/model_stub.py:/model_stub.py:ro", "./backend/tests/incident.py:/incident.py:ro"} <= set(
+        stub["volumes"])
