@@ -147,6 +147,51 @@ def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool 
     return None
 
 
+@dataclass
+class FaultRow:
+    """One agent's row of the staged fault's record (test_stack.py), filled as its run goes."""
+
+    agent: str
+    solved: bool = False
+    proposals: int = 0
+    approvals: int = 0
+    executions: int = 0
+    model_calls: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    seconds: int | None = None
+
+
+# The rows of a stack run, on pytest's config; printed at the end of the run and written for CI's job summary.
+FAULT_RECORD = pytest.StashKey[list[FaultRow]]()
+RECORD_FILE = Path(__file__).resolve().parents[1] / "staged-fault-record.md"
+RECORD_HEADING = "Staged fault by agent, against the model stub"
+RECORD_COLUMNS = ("Agent", "Solved", "Proposals", "Approvals", "Executions", "Model calls", "Tokens in",
+                  "Tokens out", "Seconds")
+
+
+def fault_record(rows: list[FaultRow]) -> str:
+    """The record as Markdown: its heading, then a table of one row per agent. A run that failed says "no"."""
+    lines = [f"### {RECORD_HEADING}", "", "| " + " | ".join(RECORD_COLUMNS) + " |",
+             "|" + "---|" * len(RECORD_COLUMNS)]
+    for row in rows:
+        cells = (row.agent, "yes" if row.solved else "no", row.proposals, row.approvals, row.executions,
+                 row.model_calls, row.tokens_in, row.tokens_out, "-" if row.seconds is None else row.seconds)
+        lines.append("| " + " | ".join(str(cell) for cell in cells) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus: int, config: pytest.Config) -> None:
+    rows = config.stash.get(FAULT_RECORD, [])
+    if not rows:
+        return
+    text = fault_record(rows)
+    terminalreporter.write_sep("=", RECORD_HEADING)
+    for line in text.splitlines()[2:]:
+        terminalreporter.write_line(line)
+    RECORD_FILE.write_text(text)
+
+
 @cache
 def _owner_engine():
     # Imported here: DATABASE_OWNER_URL is set in pytest_configure.
