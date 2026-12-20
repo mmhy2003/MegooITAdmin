@@ -120,6 +120,15 @@ def test_ci_never_runs_the_release_only_checks(ci):
             assert "release-check" not in line
 
 
+def test_the_stack_job_shows_the_staged_fault_record_in_its_summary(ci):
+    steps = ci["jobs"]["stack"]["steps"]
+    [summary] = [step for step in steps if "GITHUB_STEP_SUMMARY" in step.get("run", "")]
+    assert summary["if"] == "always()"
+    assert "staged-fault-record.md" in summary["run"]
+    [pytest_step] = [i for i, step in enumerate(steps) if "pytest -m stack" in step.get("run", "")]
+    assert steps.index(summary) > pytest_step
+
+
 RELEASE_NEEDS = {"plan": set(), "tests": {"plan"}, "app": {"plan"}, "images": {"plan", "tests", "app"}, "publish": {"plan", "images"}}
 RELEASING = "needs.plan.outputs.release == 'true'"
 FORBIDDEN = ["git tag", "git push", "gh release delete", "gh release edit", "--force", "--clobber"]

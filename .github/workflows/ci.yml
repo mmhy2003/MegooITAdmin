@@ -163,3 +163,7 @@ jobs:
       - name: Install megoocolab-runner
         run: curl -fsSL https://raw.githubusercontent.com/mmhy2003/MegooColab/main/runner/install.sh | MEGOO_RUNNER_VERSION="$MEGOO_RUNNER_VERSION" sh -s -- --system
       - run: megoocolab-runner services run stack -- uv run pytest -m stack
+      # The staged fault's record of each agent (backend/tests/conftest.py), also when a test failed.
+      - name: Staged fault by agent
+        if: always()
+        run: if [ -f staged-fault-record.md ]; then cat staged-fault-record.md >> "$GITHUB_STEP_SUMMARY"; fi
