@@ -76,9 +76,10 @@ Run these before any merge:
   container's log holds a canary after a code sign-in and a terminal. The `model_egress` network, which has a route
   out, holds only the gateway and the agent worker: the stack set's `decision-stub` (`backend/tests/decision_stub.py`)
   stands in for the decision model there, and a container on `sandbox` reaches neither it nor the internet. Its
-  `model-stub` (`backend/tests/model_stub.py`, port 8091) stands in for an agent profile's model: the done-when check
-  starts an agent session whose model lists the servers and proposes `uptime` on the fake server, approves it, and
-  waits for the transcript's output and reply. The worker holds `GATEWAY_SESSION_KEY`, `GATEWAY_URL` and its own
+  `model-stub` (`backend/tests/model_stub.py`, port 8091) stands in for an agent profile's model, playing the staged
+  incident when a person sends alert evidence and the tour otherwise: the done-when check starts an agent session
+  whose model lists the servers and proposes `uptime` on the fake server, approves it, and waits for the
+  transcript's output and reply. The worker holds `GATEWAY_SESSION_KEY`, `GATEWAY_URL` and its own
   role (`POSTGRES_AGENT_PASSWORD`), and its other settings (`AGENT_MAX_TURNS`, `AGENT_MODEL_TIMEOUT_SECONDS`,
   `AGENT_SESSION_IDLE_HOURS`, `AGENT_HEARTBEAT_FILE`) keep their defaults.
   The stack set also adds `docker-compose.sandboxes.yml` (the launcher and the model relay) and
@@ -105,6 +106,20 @@ Run these before any merge:
   `megoocolab-runner services run stack -- uv run pytest -m stack -k each_acp_agent`.
   `tests/test_agent_images.py` keeps `acp_agents.py`, the `agents/*` folders and their pins, the launcher's list and
   the Compose files equal; `tests/test_workflows.py` keeps the release's images equal to them.
+  Phase 5's exit, `test_each_agent_fixes_a_staged_fault_through_the_same_gate`, stages MITA-53's fault on
+  `fault-lab` (the fake server again, its commands run as `megoo-run`, sampled each second) five times: for the
+  LiteLLM agent and for each of the four ACP agents. The served model stub plays the incident policy
+  (`backend/tests/incident.py`, mounted beside it) when a person's message carries alert evidence, and the tour
+  otherwise; the dev and e2e stacks get the same stub. An Operator sends the alert, the group's Admin approves each
+  proposal, an Auditor follows the chain, and every run must show 3 proposals, 4 approvals and 4 executions. The run
+  ends with the record "Staged fault by agent, against the model stub": one row per agent (solved, proposals,
+  approvals, executions, model calls, tokens in and out, seconds), printed at the end of pytest's output, written to
+  `backend/staged-fault-record.md` (ignored by git) and shown in the CI `stack` job's summary. Its tokens are the
+  stub's 11 and 7 per answer: a count of model calls, not a cost. Run it alone, from `backend/`, with
+  `megoocolab-runner services run stack -- uv run pytest -m stack -k staged_fault`.
+  Each run keeps `fault-lab` busy with 75 idle processes started before the runaway and 75 after it, so the process
+  list's runaway row sits in the middle of a long answer: Codex cut such an answer in the middle until its start
+  script set `tool_output_token_limit` (65536, about the gateway's largest answer).
   The backend tests set `VAULT_RESEAL=false` and point the callers' vault door client at the vault door app
   in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
@@ -133,11 +148,11 @@ Run these before any merge:
   `tests/security/test_server_paths.py` pins every caller of `open_connection()` and `guac.open_connection()` as
   gated, a person's, a platform read or a fixed check, and the modules that may import the executor door's client.
   Phase 7 declares playbook runs and jobs there, as gated, and gives them cases. The staged-fault suite
-  (`tests/security/staged_fault.py`, `test_staged_fault.py`) proves Phase 4's exit in-process against the real fake
-  server: a runaway process (`tools/fake-server/runaway-writer`) fills its disk, the in-process collector fires a disk
-  alert, and an Operator sends it to the assistant. A policy model finds the file and the process from the tools'
-  answers, and the group's Admin approves its three proposals: four approvals, four executions and four sign-ins of
-  `megoo-run`. The alert resolves, and an Auditor follows the chain from the alert to the last execution.
+  (`tests/incident.py`, `tests/security/staged_fault.py`, `test_staged_fault.py`) proves Phase 4's exit in-process
+  against the real fake server: a runaway process (`tools/fake-server/runaway-writer`) fills its disk, the
+  in-process collector fires a disk alert, and an Operator sends it to the assistant. A policy model finds the file
+  and the process from the tools' answers, and the group's Admin approves its three proposals: four approvals, four
+  executions and four sign-ins of `megoo-run`. The alert resolves, and an Auditor follows the chain from the alert to the last execution.
   The canary suite (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of every vault-held kind (the platform's SSH
   key, a desktop password, a webhook URL, a Telegram bot token, the email
   password, a model key, an agent profile's provider key, a recording key, authenticator secrets) and an agent

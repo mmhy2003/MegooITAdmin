@@ -2396,6 +2396,23 @@ class _FaultServer:
         return _compose_with_fake_server("exec", "-T", *as_user, "fake-server", *args)
 
 
+# Idle processes of ops on fault-lab during each run, started before the runaway and again after it, as on a busy
+# server: list_processes answers about 160 rows in PID order (all near 0 % memory), the runaway's in the middle, which
+# an agent that cuts a long tool answer in the middle loses (Codex did, until its tool_output_token_limit).
+IDLE_PROCESSES = 75
+
+
+@contextmanager
+def _busy(server: _FaultServer, count: int) -> Iterator[None]:
+    """`count` idle processes of ops on the fake server; leaving ends every one of them."""
+    started = server.exec("sh", "-c", f"for i in $(seq {count}); do sleep 3600 & done", user="ops")
+    assert started.returncode == 0, started.stderr
+    try:
+        yield
+    finally:
+        server.exec("pkill", "-x", "-f", "sleep 3600")
+
+
 @dataclass(frozen=True)
 class _FaultLab:
     server_id: str
@@ -2609,7 +2626,7 @@ def test_each_agent_fixes_a_staged_fault_through_the_same_gate(owner, fault_lab,
         moved = "an alert fired before the fault was staged: the host's disk moved"
         assert _alert_states(owner, lab.server_id, rule_id) == [], moved
         staged_after = _db_now()
-        with staged(server) as fault:
+        with _busy(server, IDLE_PROCESSES), staged(server) as fault, _busy(server, IDLE_PROCESSES):
             _wait(lambda: _alert_states(owner, lab.server_id, rule_id) == ["firing"], 90, "a firing alert of /")
             [alert] = _root_alerts(owner, lab.server_id, rule_id)
             started = time.monotonic()

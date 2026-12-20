@@ -145,7 +145,7 @@ jobs:
 
   stack:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50 # it builds the four agent images and runs a session in each
+    timeout-minutes: 50 # it builds the four agent images, runs a session in each and the staged fault with five agents
     defaults:
       run:
         working-directory: backend
