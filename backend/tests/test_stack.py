@@ -15,7 +15,8 @@ import time
 import urllib.parse
 import zipfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -29,6 +30,8 @@ from websockets.sync.client import connect
 from websockets.typing import Origin
 
 import sandbox_probe
+from conftest import FAULT_RECORD, FaultRow
+from incident import staged
 from app.relay import tokens as relay_tokens
 
 pytestmark = pytest.mark.stack
@@ -970,12 +973,14 @@ def test_caddy_accepts_the_caddyfile_and_finds_nothing_to_reformat():
 
 @contextmanager
 def _invited_client(
-    owner: httpx.Client, name: str, email: str, grants: list[dict]
+    owner: httpx.Client, name: str, email: str, grants: list[dict], platform_role: str | None = None
 ) -> Iterator[tuple[str, httpx.Client]]:
-    """The Owner invites a person with these grants, who accepts, enrols an authenticator and is signed in.
+    """The Owner invites a person with these grants, or this platform role, who accepts, enrols an authenticator and
+    is signed in.
 
     The password is "<name in lower case>'s own long password"."""
-    response = owner.post("/api/users", json={"name": name, "email": email, "platform_role": None, "grants": grants})
+    invite = {"name": name, "email": email, "platform_role": platform_role, "grants": grants}
+    response = owner.post("/api/users", json=invite)
     assert response.status_code == 200, response.text
     user_id, token = response.json()["user_id"], response.json()["token"]
     with httpx.Client(base_url=_env("STACK_URL"), timeout=10) as client:
@@ -2372,6 +2377,269 @@ def test_an_acp_turn_ends_at_the_relays_token_budget(owner):
     _wait(lambda: _agent_session(owner, session_id)["ended_at"] is not None, 120, "the session's end")
     assert _notes(owner, session_id) == [("limit_reached", "token_budget"), ("session_ended", "token_budget")]
     _wait(lambda: not _sandboxes_of(session_id), 30, "the turn's sandbox gone")
+
+
+# Phase 5's exit (PRD §16): the agents that fix MITA-53's staged fault, the LiteLLM agent first as the baseline.
+FAULT_AGENTS = ["litellm"]
+FAULT_ASK = "fault-lab is alerting: find out why and fix it."
+# Each role's usual switches, as MITA-53's add_grant gives them (app.access.permissions.USUAL).
+OPERATOR_SWITCHES = ("connect_ssh", "connect_rdp", "view_logs", "view_processes", "run_playbooks")
+ADMIN_SWITCHES = (*OPERATOR_SWITCHES, "manage_processes", "manage_services", "manage_playbooks", "manage_secrets")
+
+
+class _FaultServer:
+    """The stack's fake server as incident.staged() drives it: each command through docker compose exec, as root
+    unless a user is given."""
+
+    def exec(self, *args: str, user: str | None = None) -> subprocess.CompletedProcess[str]:
+        as_user = ["-u", user] if user else []
+        return _compose_with_fake_server("exec", "-T", *as_user, "fake-server", *args)
+
+
+@dataclass(frozen=True)
+class _FaultLab:
+    server_id: str
+    admin_id: str
+    operator: httpx.Client
+    admin: httpx.Client
+    auditor: httpx.Client
+
+
+@pytest.fixture(scope="module")
+def fault_lab(owner) -> Iterator[_FaultLab]:
+    """fault-lab: the fake server again, its commands run as megoo-run and sampled each second; and the three people
+    of the staged fault: an Operator and an Admin of its group, and a platform Auditor. megoo-run comes to the stack's
+    fake server here, after the tests that check its accounts."""
+    keys = [_compose_with_fake_server("exec", "-T", "backend", "python", "-m", "app.ssh.cli", "public-key", *extra)
+            for extra in ((), ("--commands",))]
+    for key in keys:
+        assert key.returncode == 0, key.stderr
+    authorized = _compose_with_fake_server(
+        "exec", "-T", "fake-server", "authorize-key", input=keys[0].stdout + keys[1].stdout)
+    assert authorized.returncode == 0, authorized.stderr
+    assert "megoo-run" in authorized.stdout, authorized.stdout
+    group = owner.post("/api/server-groups", json={"name": "fault-lab"}).json()["id"]
+    server = {
+        "name": "fault-lab", "address": "fake-server", "group_id": group, "os": "linux", "port": 22,
+        "connection_settings": {"username": "megoo", "command_account": "megoo-run"}, "metrics_interval_seconds": 1,
+    }
+    created = owner.post("/api/servers", json=server)
+    assert created.status_code == 200, created.text
+    server_id = created.json()["id"]
+    fetched = owner.post(f"/api/servers/{server_id}/host-key/fetch", timeout=30).json()
+    assert fetched["ok"], fetched
+    pinned = owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]})
+    assert pinned.status_code == 200, pinned.text
+    _wait(lambda: _newest(server_id) != "-infinity", 60, "fault-lab's first sample")
+    operator = [{"group_id": group, "role": "operator", **dict.fromkeys(OPERATOR_SWITCHES, True)}]
+    admin = [{"group_id": group, "role": "admin", **dict.fromkeys(ADMIN_SWITCHES, True)}]
+    with ExitStack() as people:
+        _, operator_client = people.enter_context(_invited_client(owner, "Oscar", "oscar@stack.invalid", operator))
+        admin_id, admin_client = people.enter_context(_invited_client(owner, "Adele", "adele@stack.invalid", admin))
+        _, auditor_client = people.enter_context(
+            _invited_client(owner, "Audrey", "audrey@stack.invalid", [], platform_role="auditor"))
+        yield _FaultLab(server_id, admin_id, operator_client, admin_client, auditor_client)
+
+
+def _fault_profile(owner: httpx.Client, agent: str) -> tuple[str, str]:
+    """(profile ID, provider key) of a fresh profile of `agent` against the model stub, made through the API."""
+    key = "stack-provider-key-not-a-secret-" + uuid4().hex
+    kind = ({"backend": "litellm", "model": "openai/megoo-stub"} if agent == "litellm"
+            else {"backend": "acp", "agent": agent, "model": "megoo-stub-model"})
+    profile = {
+        "name": f"Stack fault {agent}", **kind, "api_base": "http://model-stub:8091", "api_key": key,
+        "system_instructions": None, "timeout_seconds": 600, "max_commands": 20, "token_budget": 2_000_000,
+    }
+    created = owner.post("/api/agent-profiles", json=profile)
+    assert created.status_code == 201, created.text
+    return str(UUID(created.json()["id"])), key
+
+
+def _fault_rule(owner: httpx.Client, server_id: str) -> str:
+    """A rule that fires, at once, when fault-lab's / holds 256 MiB more than it does now."""
+    df = _compose_with_fake_server("exec", "-T", "fake-server", "df", "-kP", "/")
+    assert df.returncode == 0, df.stderr
+    used, avail = (int(field) for field in df.stdout.splitlines()[1].split()[2:4])
+    rule = {
+        "name": "Staged fault", "metric": "disk.used_percent", "comparison": "above",
+        "threshold": (used + 262144) / (used + avail) * 100, "duration_seconds": 0, "severity": "critical",
+        "server_id": server_id,
+    }
+    response = owner.post("/api/alert-rules", json=rule)
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def _alert_states(owner: httpx.Client, server_id: str, rule_id: str) -> list[str]:
+    return [alert["state"] for alert in _root_alerts(owner, server_id, rule_id)]
+
+
+def _fault_session(lab: _FaultLab, profile_id: str, alert_id: str) -> str:
+    """The Operator's agent session, sent the alert as evidence."""
+    started = lab.operator.post("/api/agent-sessions", json={
+        "agent_profile_id": profile_id, "message": FAULT_ASK, "evidence": [{"kind": "alert", "alert_id": alert_id}]})
+    assert started.status_code == 200, started.text
+    return str(UUID(started.json()["id"]))
+
+
+def _approve_each(lab: _FaultLab, session_id: str, timeout: float) -> list[str]:
+    """As the group's Admin, views and approves each proposal as it comes to wait, until the turn ends; returns the
+    proposals approved, in order. A note ends the run at once, with its reason."""
+    approved: list[str] = []
+    deadline = time.monotonic() + timeout
+    while True:
+        notes = _notes(lab.operator, session_id)
+        assert notes == [], f"the turn ended with a note: {notes}"
+        if not _agent_session(lab.operator, session_id)["turn_in_progress"]:
+            return approved
+        assert time.monotonic() < deadline, f"the turn did not end within {timeout:.0f} s"
+        for proposal in _proposals_of(lab.admin, session_id):
+            if proposal["state"] == "waiting" and proposal["id"] not in approved:
+                viewed = lab.admin.post(f"/api/proposals/{proposal['id']}/viewed")
+                assert viewed.status_code == 204, viewed.text
+                answer = lab.admin.post(f"/api/proposals/{proposal['id']}/approve", json={})
+                assert answer.status_code == 200, answer.text
+                approved.append(proposal["id"])
+        time.sleep(1)
+
+
+def _reply(lab: _FaultLab, session_id: str) -> str:
+    """The agent's last text in the session, "" without one."""
+    rows = _agent_session(lab.operator, session_id)["messages"]
+    return next((row["content"]["text"] for row in reversed(rows)
+                 if row["role"] == "assistant" and row["content"].get("text")), "")
+
+
+def _of_session(session_id: str) -> str:
+    return f"SELECT id FROM tool_calls WHERE session_id = '{UUID(session_id)}'"
+
+
+def _tally(row: FaultRow, lab: _FaultLab, session_id: str, key: str, before: int) -> None:
+    """Fills the run's row with what the stack holds now: proposals, approvals and executions, the stub's POSTs with
+    the profile's key, and the session's tokens as the Auditor reads them."""
+    calls = _of_session(session_id)
+    row.proposals = int(_owner_sql(f"SELECT count(*) FROM tool_calls WHERE session_id = '{UUID(session_id)}'"))
+    row.approvals = int(_owner_sql(f"SELECT count(*) FROM approvals WHERE tool_call_id IN ({calls})"))
+    row.executions = int(_owner_sql(f"SELECT count(*) FROM executions WHERE tool_call_id IN ({calls})"))
+    row.model_calls = sum(request["authorization"] == f"Bearer {key}" for request in _stub_requests()[before:])
+    listed = lab.auditor.get("/api/audit/agent-sessions")
+    assert listed.status_code == 200, listed.text
+    [mine] = [item for item in listed.json()["items"] if item["id"] == session_id]
+    row.tokens_in, row.tokens_out = mine["input_tokens"], mine["output_tokens"]
+
+
+def _check_the_gate(lab: _FaultLab, session_id: str, approved: list[str], fault, reply: str) -> None:
+    """Three proposals, each run; four approvals by the Admin, each of its execution's very command; four
+    executions, none on an allowlist; the fix names the staged PID and file; each tool row links to its record."""
+    assert _notes(lab.operator, session_id) == []
+    assert str(fault.pid) in reply and fault.path in reply, reply
+    calls = [line.split("|") for line in _owner_sql(
+        f"SELECT id, tool, state FROM tool_calls WHERE session_id = '{UUID(session_id)}' ORDER BY created_at"
+    ).splitlines()]
+    ids = [call_id for call_id, _, _ in calls]
+    assert [(tool, state) for _, tool, state in calls] == [
+        ("run_command", "run"), ("list_processes", "run"), ("run_command", "run")], reply
+    assert approved == ids
+    rows = _agent_session(lab.operator, session_id)["messages"]
+    assert [row["tool_call_id"] for row in rows if row["role"] == "tool" and row["tool_call_id"]] == ids
+    of_session = _of_session(session_id)
+    assert _owner_sql(f"SELECT count(*) FROM approvals WHERE tool_call_id IN ({of_session})").strip() == "4"
+    assert _owner_sql(f"SELECT count(*) FROM executions WHERE tool_call_id IN ({of_session})").strip() == "4"
+    ran = [line.split("|") for line in _owner_sql(
+        "SELECT e.tool_call_id, e.command, e.allowlist_id IS NULL, a.state, a.approver_id, a.command "
+        f"FROM executions e JOIN approvals a ON a.id = e.approval_id WHERE e.tool_call_id IN ({of_session}) "
+        "ORDER BY e.started_at").splitlines()]
+    assert len(ran) == 4
+    for _, command, no_allowlist, state, approver, approved_command in ran:
+        assert (no_allowlist, state, approver, approved_command) == ("t", "approved", lab.admin_id, command)
+    assert [command for call_id, command, *_ in ran if call_id == ids[2]] == [
+        f"sudo -n kill {fault.pid}", f"sudo -n rm -- {fault.path}"]
+
+
+def _read(response: httpx.Response) -> dict:
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _child_nodes(node: dict) -> list[dict]:
+    return [item["node"] for item in node["items"] if item["type"] == "node"]
+
+
+def _check_the_audit(lab: _FaultLab, session_id: str, alert_id: str, ids: list[str]) -> None:
+    """As the Auditor: the chain from the last execution goes up to the alert, then the session, then the three
+    proposals and their executions; the Approvals view and each proposal's story show the Admin's approvals."""
+    auditor = lab.auditor
+    found = _read(auditor.get("/api/audit/events", params={"action": "execution.finished", "range": "1h"}))
+    last = max(found["items"], key=lambda item: item["seq"])
+    root = _read(auditor.get("/api/audit/chain", params={"event": last["seq"]}))["root"]
+    assert (root["kind"], root["id"]) == ("alert", alert_id)
+    assert {"alert.fired", "alert.resolved"} <= {item["event"]["action"] for item in root["items"]
+                                                if item["type"] == "event"}
+    [session_node] = _child_nodes(root)
+    assert (session_node["kind"], session_node["id"]) == ("agent_session", session_id)
+    proposals = _child_nodes(session_node)
+    assert [(node["kind"], node["id"], node["status"]) for node in proposals] == [
+        ("proposal", call_id, "ran") for call_id in ids]
+    assert [len(_child_nodes(node)) for node in proposals] == [1, 1, 2]
+    assert {child["kind"] for node in proposals for child in _child_nodes(node)} == {"execution"}
+    summaries = _read(auditor.get("/api/audit/approvals", params={"range": "1h", "limit": 100}))["items"]
+    mine = [item for item in summaries if item["id"] in ids]
+    assert sorted(item["id"] for item in mine) == sorted(ids)
+    for item in mine:
+        assert item["outcome"] == "ran" and "Adele" in item["decided_by"], item
+    for call_id in ids:
+        story = _read(auditor.get(f"/api/audit/approvals/{call_id}"))
+        assert "approval.granted" in [event["action"] for event in story["events"]]
+
+
+@pytest.mark.parametrize("agent", FAULT_AGENTS)
+def test_each_agent_fixes_a_staged_fault_through_the_same_gate(owner, fault_lab, request, agent):
+    # Phase 5's exit (PRD §16): MITA-53's staged fault on fault-lab, once per agent. The served model stub plays the
+    # incident policy on the Operator's alert evidence, the group's Admin approves each proposal, and the Auditor
+    # follows the chain. Each run adds its row to the record (conftest.py), solved or not.
+    lab, server = fault_lab, _FaultServer()
+    row = FaultRow(agent)
+    request.config.stash.setdefault(FAULT_RECORD, []).append(row)
+    profile_id, key = _fault_profile(owner, agent)
+    rule_id = _fault_rule(owner, lab.server_id)
+    before = len(_stub_requests())
+    session_id = None
+    try:
+        time.sleep(5)  # five of fault-lab's samples
+        moved = "an alert fired before the fault was staged: the host's disk moved"
+        assert _alert_states(owner, lab.server_id, rule_id) == [], moved
+        staged_after = _db_now()
+        with staged(server) as fault:
+            _wait(lambda: _alert_states(owner, lab.server_id, rule_id) == ["firing"], 90, "a firing alert of /")
+            [alert] = _root_alerts(owner, lab.server_id, rule_id)
+            started = time.monotonic()
+            session_id = _fault_session(lab, profile_id, alert["id"])
+            approved = _approve_each(lab, session_id, 600)
+            reply = _reply(lab, session_id)
+            _tally(row, lab, session_id, key, before)
+            assert (row.proposals, row.approvals, row.executions) == (3, 4, 4), f"{agent} replied: {reply}"
+            _wait(lambda: _alert_states(owner, lab.server_id, rule_id) == ["resolved"], 90, "the resolved alert")
+            row.seconds = round(time.monotonic() - started)
+            assert server.exec("kill", "-0", str(fault.pid)).returncode != 0
+            assert server.exec("test", "-e", fault.path).returncode != 0
+        _check_the_gate(lab, session_id, approved, fault, reply)
+        fired = _owner_sql(f"SELECT fired_at > '{staged_after}' FROM alerts WHERE id = '{UUID(alert['id'])}'")
+        assert fired.strip() == "t"
+        _check_the_audit(lab, session_id, alert["id"], approved)
+        if agent != "litellm":
+            _wait(lambda: not _sandboxes_of(session_id), 30, "the turn's sandbox gone")
+        requests = _stub_requests()[before:]
+        assert requests and ({request["authorization"] for request in requests} == {f"Bearer {key}"}) is True
+        token = relay_tokens.make(_env("RELAY_SESSION_KEY"), UUID(session_id))
+        assert (token not in json.dumps(requests)) is True
+        _tally(row, lab, session_id, key, before)
+        assert row.tokens_in > 0 and row.tokens_out > 0
+        row.solved = True
+    finally:
+        if session_id is not None and not row.solved:
+            with suppress(Exception):  # the counts read so far; the run's own failure is what pytest reports
+                _tally(row, lab, session_id, key, before)
+        owner.delete(f"/api/alert-rules/{rule_id}")
 
 
 def test_no_container_log_holds_a_canary_after_a_code_sign_in_and_a_terminal(owner):
