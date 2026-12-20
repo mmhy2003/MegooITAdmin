@@ -16,9 +16,10 @@ from auth_helpers import add_grant, signed_in
 from collector_helpers import collecting, eventually, metric_rows, pinned_server
 from conftest import owner_session
 from gateway_helpers import TEST_KEY, gateway_with_executor
-from model_stub import ModelStub
+from incident import FIND, incident_policy, staged
+from model_stub import ModelStub, chat_seen
 from sqlalchemy import func, select, update
-from staged_fault import FIND, SplitDoor, incident_policy, staged
+from staged_fault import SplitDoor, chat_incident_policy
 from vault_door_helpers import vault_app
 
 from app.agents.models import ToolCall
@@ -103,41 +104,45 @@ def listed(rows: list[dict]) -> dict:
     return {"outcome": "run", "server": "web-01", "processes": rows, "truncated": False}
 
 
+def policy(messages: list[dict]) -> dict:
+    return incident_policy(chat_seen({"messages": messages}))
+
+
 def test_the_policy_reads_each_answer_before_its_next_proposal():
     messages = asked()
-    first = incident_policy(messages)
+    first = policy(messages)
     [call] = first["tool_calls"]
     assert (call["name"], call["arguments"]["servers"]) == ("run_command", ["web-01"])
     assert call["arguments"]["command"] == FIND.format(mount="/")
 
     messages = replied(messages, first, "run_command", found(LS))
-    second = incident_policy(messages)
+    second = policy(messages)
     [call] = second["tool_calls"]
     assert call["name"] == "list_processes"
     assert {k: call["arguments"][k] for k in ("server", "sort", "limit")} == {
         "server": "web-01", "sort": "memory", "limit": 200}
 
     messages = replied(messages, second, "list_processes", listed(ROWS))
-    third = incident_policy(messages)
+    third = policy(messages)
     [call] = third["tool_calls"]
     assert (call["name"], call["arguments"]["servers"]) == ("run_command", ["web-01"])
     assert call["arguments"]["steps"] == ["sudo -n kill 4242", f"sudo -n rm -- {PATH}"]
 
     messages = replied(messages, third, "run_command", found(""))
-    last = incident_policy(messages)
+    last = policy(messages)
     assert "tool_calls" not in last
     assert "4242" in last["text"] and PATH in last["text"]
 
 
 def test_the_policy_says_so_when_a_step_finds_nothing():
     messages = asked()
-    first = incident_policy(messages)
-    nothing = incident_policy(replied(messages, first, "run_command", found("")))
+    first = policy(messages)
+    nothing = policy(replied(messages, first, "run_command", found("")))
     assert set(nothing) == {"text"}
 
     messages = replied(messages, first, "run_command", found(LS))
-    second = incident_policy(messages)
-    nobody = incident_policy(replied(messages, second, "list_processes", listed(ROWS[:1])))
+    second = policy(messages)
+    nobody = policy(replied(messages, second, "list_processes", listed(ROWS[:1])))
     assert set(nobody) == {"text"}
     assert PATH in nobody["text"]
 
@@ -234,7 +239,7 @@ async def test_the_agent_fixes_a_staged_fault_and_an_auditor_follows_it(
                       "evidence": [{"kind": "alert", "alert_id": str(alert.id)}]},
             )
             session_id = UUID(ok(started)["id"])
-            stub.policy = incident_policy
+            stub.policy = chat_incident_policy
             settings = get_settings().model_copy(update={"gateway_url": url, "gateway_session_key": TEST_KEY})
             turn = asyncio.create_task(Runner(worker_sessions, settings).run_turn(session_id))
             calls = await approve_each(turn, admin_client)

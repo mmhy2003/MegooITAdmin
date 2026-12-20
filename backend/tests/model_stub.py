@@ -2,8 +2,9 @@
 the three API families the relay counts, by the path's ending (its query and a trailing "/" stripped):
 `…/chat/completions` with an OpenAI chat completion, `…/messages` with an Anthropic message, `…/responses` with an
 OpenAI response, and `…/messages/count_tokens` with {"input_tokens": 11}; any other path is 404. Standard library
-only, so the stack runs this file as a script in a plain Python image: `python model_stub.py` serves the tour on
-0.0.0.0:8091, and `GET /received` tells what it has received.
+only, so the stack runs this file as a script in a plain Python image, with `incident.py` beside it:
+`python model_stub.py` serves `served` on 0.0.0.0:8091 (the incident policy of `incident.py` when a person's text
+carries alert evidence, the tour otherwise), and `GET /received` tells what it has received.
 
 A reply is {"text": str} and/or {"tool_calls": [{"name", "arguments"}]}, with an optional
 "usage": {"prompt_tokens", "completion_tokens"} (11 and 7 by default; Anthropic and Responses answers give them as
@@ -28,6 +29,8 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass, field
+
+from incident import alert_of, incident_policy
 
 USAGE = {"prompt_tokens": 11, "completion_tokens": 7}
 COUNTED = {"input_tokens": 11}
@@ -69,6 +72,11 @@ def tour(seen):
     if tools[-1].endswith("run_command") and twice and ran < 2 and listed is not None:
         return _uptime(seen, _first_server(listed))
     return {"text": "uptime ran."}
+
+
+def served(seen):
+    """The script's policy: the staged incident's when a person's text holds alert evidence, the tour otherwise."""
+    return incident_policy(seen) if alert_of(seen) is not None else tour(seen)
 
 
 def _offered(seen, name):
@@ -492,7 +500,7 @@ class ModelStub:
             reply = NO_TOOLS
         elif self.script:
             reply = self.script.pop(0)
-        elif self.policy is tour or family != CHAT:
+        elif self.policy in (tour, served) or family != CHAT:
             reply = self.policy(SEEN[family](body))
         else:
             reply = self.policy(body.get("messages") or [])
@@ -525,7 +533,9 @@ class StreamedAnswer:
 
 
 async def main():
-    await ModelStub("0.0.0.0", 8091).start()
+    stub = ModelStub("0.0.0.0", 8091)
+    stub.policy = served
+    await stub.start()
     await asyncio.Event().wait()
 
 
