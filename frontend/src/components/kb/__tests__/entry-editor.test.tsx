@@ -1,0 +1,317 @@
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { useRouter } from "next/navigation";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { EntryEditor } from "@/components/kb/entry-editor";
+import type { Me } from "@/components/profile/profile-page";
+import { switchesFor, type ServerGroup } from "@/lib/access";
+import { ApiError, apiFetch } from "@/lib/api";
+import type { KbEntryDetail, KbSaved } from "@/lib/kb/api";
+import type { Server } from "@/lib/servers";
+
+vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
+vi.mock("@/lib/auth/navigate");
+
+const STAGING = { id: "g-staging", name: "staging", can_manage: true } as ServerGroup;
+const PROD = { id: "g-prod", name: "prod", can_manage: false } as ServerGroup;
+const WEB = { id: "s-web", name: "web-01", group_id: STAGING.id } as Server;
+const DB = { id: "s-db", name: "db-01", group_id: PROD.id } as Server;
+
+function me(platformRole: "owner" | null): Me {
+  return {
+    user: { id: "u1", name: "Mona", email: "mona@example.com", platform_role: platformRole },
+    password_changed_at: "2026-11-01T00:00:00Z",
+    totp_confirmed_at: "2026-11-01T00:00:00Z",
+    recovery_codes_left: 10,
+    grants: [{ group_id: STAGING.id, group_name: STAGING.name, ...switchesFor("admin"), role: "admin" }],
+  };
+}
+
+const ENTRY: KbEntryDetail = {
+  id: "e1",
+  group_id: STAGING.id,
+  group_name: STAGING.name,
+  type: "resolution",
+  title: "Nginx restarts after a reload",
+  tags: ["nginx"],
+  servers: [{ id: WEB.id, name: WEB.name }],
+  state: "verified",
+  stale: false,
+  last_verified: null,
+  current_version: 1,
+  author_type: "human",
+  author_name: "Ada",
+  redacted: 0,
+  masked: 0,
+  created_at: "2026-11-01T00:00:00Z",
+  updated_at: "2026-11-01T00:00:00Z",
+  can_manage: true,
+  body: "Reload **nginx** with care.",
+};
+
+let push: ReturnType<typeof vi.fn>;
+
+function mockApi({ who = me(null), save }: { who?: Me; save?: (body: unknown) => unknown } = {}) {
+  vi.mocked(apiFetch).mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
+    if (path === "/auth/me") return who;
+    if (path === "/server-groups") return [STAGING, PROD];
+    if (path === "/servers") return [WEB, DB];
+    if (path === "/kb/entries/e1" && options?.method === undefined) return ENTRY;
+    if (save && (path === "/kb/entries" || path === "/kb/entries/e1")) return save(options?.body);
+    throw new Error(`unexpected ${path}`);
+  });
+}
+
+function saved(over: Partial<KbSaved> = {}): KbSaved {
+  return { ...ENTRY, current_version: 2, markers: [], ...over };
+}
+
+function saves(): { path: string; method?: string; body?: unknown }[] {
+  return vi
+    .mocked(apiFetch)
+    .mock.calls.filter(([, options]) => options?.method === "POST" || options?.method === "PUT")
+    .map(([path, options]) => ({ path, method: options?.method, body: options?.body }));
+}
+
+function text(): HTMLTextAreaElement {
+  return screen.getByRole("textbox", { name: "Text" }) as HTMLTextAreaElement;
+}
+
+async function options(user: ReturnType<typeof userEvent.setup>, select: string): Promise<string[]> {
+  await user.click(await screen.findByRole("combobox", { name: select }));
+  const names = (await screen.findAllByRole("option")).map((o) => o.textContent ?? "");
+  await user.keyboard("{Escape}");
+  return names;
+}
+
+beforeEach(() => {
+  vi.mocked(apiFetch).mockReset();
+  push = vi.fn();
+  vi.mocked(useRouter).mockReturnValue({ push, replace: vi.fn(), refresh: vi.fn() } as unknown as ReturnType<
+    typeof useRouter
+  >);
+});
+
+describe("EntryEditor", () => {
+  it("shows Type and Group when creating, without Interaction summary, and only the groups the person manages", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    render(<EntryEditor />);
+
+    expect(await options(user, "Type")).toEqual(["Server profile", "Resolution", "Runbook"]);
+    expect(await options(user, "Group")).toEqual(["staging"]);
+  });
+
+  it("offers an Owner the Platform group, which links no server", async () => {
+    mockApi({ who: me("owner") });
+    const user = userEvent.setup();
+    render(<EntryEditor />);
+
+    expect(await screen.findByRole("combobox", { name: "Linked servers" })).toBeInTheDocument();
+    expect(await options(user, "Group")).toEqual(["staging", "Platform"]);
+    await user.click(screen.getByRole("combobox", { name: "Group" }));
+    await user.click(await screen.findByRole("option", { name: "Platform" }));
+    expect(screen.queryByRole("combobox", { name: "Linked servers" })).toBeNull();
+  });
+
+  it("hides Type and Group when editing, and loads the entry", async () => {
+    mockApi();
+    render(<EntryEditor entryId="e1" />);
+
+    expect(await screen.findByDisplayValue(ENTRY.title)).toBeInTheDocument();
+    expect(text()).toHaveValue(ENTRY.body);
+    expect(screen.queryByRole("combobox", { name: "Type" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Group" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Remove server web-01" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/knowledge-base/e1");
+  });
+
+  it("wraps the selection in a server output block whose fence is longer than any backtick run", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    render(<EntryEditor />);
+
+    const box = await screen.findByRole("textbox", { name: "Text" });
+    fireEvent.change(box, { target: { value: "Before\nrun ````x```` here\nAfter" } });
+    text().setSelectionRange(7, 25);
+    await user.click(screen.getByRole("button", { name: "Insert server output" }));
+    await user.type(screen.getByRole("textbox", { name: "Label" }), "web-01: nginx -t");
+    await user.click(screen.getByRole("button", { name: "Insert" }));
+
+    expect(text()).toHaveValue("Before\n`````evidence web-01: nginx -t\nrun ````x```` here\n`````\nAfter");
+    expect(screen.queryByRole("textbox", { name: "Label" })).toBeNull();
+  });
+
+  it("draws the preview", async () => {
+    mockApi();
+    render(<EntryEditor entryId="e1" />);
+
+    const preview = await screen.findByRole("region", { name: "Preview" });
+    expect(within(preview).getByText("nginx", { selector: "strong" })).toBeInTheDocument();
+  });
+
+  it("creates an entry and says its version and the markers written", async () => {
+    mockApi({ save: () => saved({ id: "e9", current_version: 1, markers: ["DB_PASSWORD", "API_TOKEN"] }) });
+    const user = userEvent.setup();
+    render(<EntryEditor />);
+
+    await user.type(await screen.findByRole("textbox", { name: "Title" }), "Disk fills up");
+    await user.type(screen.getByRole("combobox", { name: "Linked servers" }), "web-01{Enter}");
+    await user.type(screen.getByRole("textbox", { name: "Tags" }), "disk{Enter}");
+    fireEvent.change(text(), { target: { value: "Clean /var/log." } });
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Saved as version 1")).toBeInTheDocument();
+    expect(screen.getByText("Replaced with markers: DB_PASSWORD, API_TOKEN")).toBeInTheDocument();
+    expect(saves()).toEqual([
+      {
+        path: "/kb/entries",
+        method: "POST",
+        body: {
+          group_id: STAGING.id,
+          type: "resolution",
+          title: "Disk fills up",
+          body: "Clean /var/log.",
+          tags: ["disk"],
+          server_ids: [WEB.id],
+        },
+      },
+    ]);
+    expect(push).toHaveBeenCalledWith("/knowledge-base/e9");
+  });
+
+  it("refuses a server that is not in the group", async () => {
+    mockApi();
+    const user = userEvent.setup();
+    render(<EntryEditor />);
+
+    await user.type(await screen.findByRole("combobox", { name: "Linked servers" }), "db-01{Enter}");
+    expect(screen.getByText("No server named db-01 in this group.")).toBeInTheDocument();
+  });
+
+  it("changes an entry from its current version and says the new version", async () => {
+    mockApi({ save: () => saved() });
+    const user = userEvent.setup();
+    render(<EntryEditor entryId="e1" />);
+
+    await screen.findByDisplayValue(ENTRY.title);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Saved as version 2")).toBeInTheDocument();
+    expect(screen.queryByText(/Replaced with markers/)).toBeNull();
+    expect(saves()).toEqual([
+      {
+        path: "/kb/entries/e1",
+        method: "PUT",
+        body: { title: ENTRY.title, body: ENTRY.body, tags: ["nginx"], server_ids: [WEB.id], base_version: 1 },
+      },
+    ]);
+    expect(push).toHaveBeenCalledWith("/knowledge-base/e1");
+  });
+
+  it("shows a refused save's places, and Mask them writes the marker over each", async () => {
+    const redacted = "token ghp_aaaaaaaaaaaaaaaaaaaa and pass=hunter22 [REDACTED:DB]";
+    mockApi({
+      save: () => {
+        throw new ApiError(422, "invalid", {
+          detail: {
+            reason: "secret_like",
+            title: "Key ghp_bbbbbbbbbbbbbbbbbbbb",
+            body: redacted,
+            findings: [
+              { field: "title", kind: "token", start: 4, end: 28 },
+              { field: "body", kind: "token", start: 6, end: 30 },
+              { field: "body", kind: "assignment", start: 35, end: 48 },
+            ],
+          },
+        });
+      },
+    });
+    const user = userEvent.setup();
+    render(<EntryEditor entryId="e1" />);
+
+    await screen.findByDisplayValue(ENTRY.title);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(
+      await screen.findByText("Not saved: 3 places look like secrets. Rewrite them, or mask them."),
+    ).toBeInTheDocument();
+    expect(text()).toHaveValue(redacted);
+    const places = within(screen.getByRole("list", { name: "Secret-like places" })).getAllByRole("listitem");
+    expect(places.map((li) => li.textContent)).toEqual([
+      "Title: Token, ghp_•••••••• (24 characters)",
+      "Text: Token, ghp_•••••••• (24 characters)",
+      "Text: Password or key assignment, pas•••••••• (13 characters)",
+    ]);
+
+    await user.click(screen.getByRole("button", { name: "Mask them" }));
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Key [SECRET-LIKE]");
+    expect(text()).toHaveValue("token [SECRET-LIKE] and [SECRET-LIKE] [REDACTED:DB]");
+    expect(screen.queryByRole("list", { name: "Secret-like places" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mask them" })).toBeNull();
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("keeps the person's text on a version conflict and links the current version", async () => {
+    mockApi({
+      save: () => {
+        throw new ApiError(409, "version_conflict", { detail: "version_conflict" });
+      },
+    });
+    const user = userEvent.setup();
+    render(<EntryEditor entryId="e1" />);
+
+    await screen.findByDisplayValue(ENTRY.title);
+    fireEvent.change(text(), { target: { value: "My new text." } });
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText(/This entry changed while you edited it\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open the current version" })).toHaveAttribute(
+      "href",
+      "/knowledge-base/e1",
+    );
+    expect(text()).toHaveValue("My new text.");
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("links the existing profile when the server already has one", async () => {
+    mockApi({
+      save: () => {
+        throw new ApiError(409, "invalid", { detail: { reason: "profile_exists", entry_id: "e-old" } });
+      },
+    });
+    const user = userEvent.setup();
+    render(<EntryEditor />);
+
+    await user.type(await screen.findByRole("textbox", { name: "Title" }), "web-01");
+    await user.click(screen.getByRole("combobox", { name: "Type" }));
+    await user.click(await screen.findByRole("option", { name: "Server profile" }));
+    await user.type(screen.getByRole("combobox", { name: "Linked servers" }), "web-01{Enter}");
+    expect(screen.getByRole("combobox", { name: "Linked servers" })).toBeDisabled();
+    fireEvent.change(text(), { target: { value: "A web server." } });
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText(/This server already has a profile\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open it" })).toHaveAttribute("href", "/knowledge-base/e-old");
+  });
+
+  it.each([
+    ["secret_in_tags", 422, "A tag looks like a secret."],
+    ["evidence_unclosed", 422, "A server output block is never closed."],
+    ["redaction_unavailable", 503, "The vault could not check this text. Nothing was saved; try again."],
+    ["profile_needs_one_server", 422, "profile_needs_one_server"],
+  ])("says why a save was refused: %s", async (detail, status, message) => {
+    mockApi({
+      save: () => {
+        throw new ApiError(status, detail, { detail });
+      },
+    });
+    const user = userEvent.setup();
+    render(<EntryEditor entryId="e1" />);
+
+    await screen.findByDisplayValue(ENTRY.title);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+});
