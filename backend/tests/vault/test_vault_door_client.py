@@ -161,10 +161,70 @@ async def test_no_token_is_vault_unavailable_without_a_request(token):
 
 
 @pytest.mark.parametrize(
-    ("scope", "body"),
-    [("group", lambda scope_id: {"server_group_id": str(scope_id)}), ("vault", lambda scope_id: {"vault": True})],
+    ("status", "detail", "error"),
+    [
+        (404, "not_found", OpeningNotFound),
+        (409, "not_resealed", NotResealed),
+        (409, "undecryptable", OpeningUndecryptable),
+        (409, "something_else", VaultUnavailable),
+        (422, "invalid", VaultUnavailable),
+        (500, "internal", VaultUnavailable),
+        (503, "database_unavailable", VaultUnavailable),
+    ],
 )
-async def test_redact_group_and_vault_send_their_scope_and_answer_the_redacted_texts(scope, body):
+async def test_404_and_409_map_to_their_errors(status, detail, error):
+    def answer(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json={"detail": detail})
+
+    answering = VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(answer))
+
+    with pytest.raises(error):
+        await answering.desktop_password(uuid.uuid4())
+
+
+@pytest.mark.parametrize(
+    ("kind", "answer"),
+    [
+        ("ssh-key", {"private_key": "x"}),
+        ("desktop-password", {}),
+        ("channel-secret", {"secret": 1}),
+        ("recording-key", {"key": "not base64!"}),
+        ("totp-check", {}),
+        ("totp-check", {"step": "12"}),
+        ("model-key", {}),
+        ("model-key", {"key": 1}),
+        ("agent-key", {}),
+        ("agent-key", {"key": 1}),
+    ],
+)
+async def test_an_answer_that_does_not_fit_is_vault_unavailable(kind, answer):
+    def answering(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=answer)
+
+    wrong = VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(answering))
+    calls = {
+        "ssh-key": wrong.ssh_key,
+        "desktop-password": lambda: wrong.desktop_password(uuid.uuid4()),
+        "channel-secret": lambda: wrong.channel_secret(uuid.uuid4()),
+        "recording-key": lambda: wrong.recording_key(uuid.uuid4()),
+        "totp-check": lambda: wrong.totp_check(uuid.uuid4(), "123456", pending=False, last_step=None),
+        "model-key": wrong.model_key,
+        "agent-key": lambda: wrong.agent_key(uuid.uuid4()),
+    }
+
+    with pytest.raises(VaultUnavailable):
+        await calls[kind]()
+
+
+@pytest.mark.parametrize(
+    ("scope", "body"),
+    [
+        ("server", lambda scope_id: {"server_id": str(scope_id)}),
+        ("group", lambda scope_id: {"server_group_id": str(scope_id)}),
+        ("vault", lambda scope_id: {"vault": True}),
+    ],
+)
+async def test_redact_sends_the_scope_and_texts_and_answers_the_redacted_texts(scope, body):
     asked = []
 
     def answer(request: httpx.Request) -> httpx.Response:
@@ -172,13 +232,16 @@ async def test_redact_group_and_vault_send_their_scope_and_answer_the_redacted_t
         return httpx.Response(200, json={"texts": ["[REDACTED:DB_PASS]", "clear"], "markers": [1, 0]})
 
     backend = VaultDoor("http://vault-door:8101", "t" * 40, transport=httpx.MockTransport(answer))
-    group_id = uuid.uuid4()
+    scope_id = uuid.uuid4()
     texts = ["hunter2/hunter2", "clear"]
+    calls = {
+        "server": lambda: backend.redact(scope_id, texts),
+        "group": lambda: backend.redact_group(scope_id, texts),
+        "vault": lambda: backend.redact_vault(texts),
+    }
 
-    redacted = await (backend.redact_group(group_id, texts) if scope == "group" else backend.redact_vault(texts))
-
-    assert redacted == (["[REDACTED:DB_PASS]", "clear"], [1, 0])
-    assert asked == [("/internal/redactions", {**body(group_id), "texts": texts})]
+    assert await calls[scope]() == (["[REDACTED:DB_PASS]", "clear"], [1, 0])
+    assert asked == [("/internal/redactions", {**body(scope_id), "texts": texts})]
 
 
 # The three redactions, each asked for texts: the server's, the group's and the whole vault's.
