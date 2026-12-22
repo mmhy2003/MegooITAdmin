@@ -1,5 +1,6 @@
 """The route dependencies that say who may call a route: require_owner, require_owner_or_auditor, require_grant,
-require_any_grant, require_group_visible, require_group_admin and require_secret_manager.
+require_any_grant, require_group_visible, require_group_admin, require_secret_manager, require_kb_manager and
+require_kb_reader.
 
 Each refusal is recorded as access.denied in a transaction of its own, then raised, so the request's rollback
 keeps the event. Each guard carries an `access_requirement` attribute, read by tests/security/routes.py."""
@@ -191,3 +192,49 @@ def require_secret_manager(*, scope: Callable[..., Awaitable[SecretScope]]):
 
     secret_guard.access_requirement = required
     return secret_guard
+
+
+@dataclass(frozen=True)
+class KbScope:
+    """The group a knowledge base request acts in (None: a platform entry), and whether it names an existing entry."""
+
+    group_id: UUID | None
+    existing: bool
+
+
+def require_kb_manager(*, scope: Callable[..., Awaitable[KbScope]]):
+    """A dependency: a group's entry needs the group seen (else 404) and managed (else 403); a platform entry needs an
+    Owner: anyone else gets 404 for an existing one, which they read but may not write, and 403 to create one."""
+    required = "kb_manager"
+
+    async def kb_manager_guard(
+        request: Request, user: CurrentUser, access: CurrentAccess, target: Annotated[KbScope, Depends(scope)]
+    ) -> Access:
+        if target.group_id is None:
+            if not access.is_owner:
+                status, detail = (404, NOT_FOUND) if target.existing else (403, FORBIDDEN)
+                await deny(request, user, required=required, status=status, detail=detail)
+            return access
+        if not access.sees(target.group_id):
+            await deny(request, user, required=required, status=404, detail=NOT_FOUND, group_id=target.group_id)
+        if not access.manages(target.group_id):
+            await deny(request, user, required=required, status=403, detail=FORBIDDEN, group_id=target.group_id)
+        return access
+
+    kb_manager_guard.access_requirement = required
+    return kb_manager_guard
+
+
+def require_kb_reader(*, scope: Callable[..., Awaitable[KbScope]]):
+    """A dependency: a group's entry needs the group seen, else 404; everyone signed in reads a platform entry."""
+    required = "kb_reader"
+
+    async def kb_reader_guard(
+        request: Request, user: CurrentUser, access: CurrentAccess, target: Annotated[KbScope, Depends(scope)]
+    ) -> Access:
+        if target.group_id is not None and not access.sees(target.group_id):
+            await deny(request, user, required=required, status=404, detail=NOT_FOUND, group_id=target.group_id)
+        return access
+
+    kb_reader_guard.access_requirement = required
+    return kb_reader_guard

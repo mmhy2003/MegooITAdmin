@@ -1,0 +1,263 @@
+"""/api/kb: a group's Owner and Admins write its entries, Owners alone write platform entries, and everyone who sees
+the group reads them. Each refusal answers its detail, and no 422 echoes what was sent."""
+
+from contextlib import asynccontextmanager
+from uuid import uuid4
+
+import pytest
+from auth_helpers import add_grant, events, make_group, make_server, make_user
+from executor_helpers import stored_secret
+from kb_helpers import agent_author, draft, person_author, save_as
+from secrets_helpers import person
+from vault_door_helpers import refusing_door
+
+from app.access.actions import ACCESS_DENIED
+from app.kb import service
+from app.kb.actions import KB_ENTRY_CHANGED, KB_ENTRY_CREATED, KB_ENTRY_DELETED, KB_ENTRY_RESTORED, KB_ENTRY_VERIFIED
+from app.kb.schemas import SavedOut
+from app.vault.door import use_door
+
+GROUP_KEY = "group-wide-value"
+ROLES = ["owner", "admin", "other_admin", "operator", "auditor"]
+CANARY = "kb-canary-6f1d0c"
+
+
+@pytest.fixture
+async def world(api, clock):
+    """A group with two servers and a secret, another group, and an entry of the group: version 1 by an Admin,
+    version 2 by an agent session."""
+    group = await make_group("kb routes")
+    web = await make_server(group.id, "web-1")
+    db1 = await make_server(group.id, "db-1")
+    other = await make_group("kb other")
+    far = await make_server(other.id, "far-1")
+    await stored_secret("GROUP_KEY", GROUP_KEY.encode(), group_id=group.id)
+    author, _ = await make_user(email="author@example.com", name="Author", platform_role=None)
+    await add_grant(author.id, group.id, "admin")
+    created = await save_as(
+        await person_author(author), service.create, group.id, "resolution", draft(server_ids=[web.id])
+    )
+    await save_as(await agent_author(author), service.change, created.entry.id, draft(body="Port 80 was free."), 1)
+    return {"group": group.id, "web": web.id, "db": db1.id, "other": other.id, "far": far.id, "entry": created.entry.id}
+
+
+@asynccontextmanager
+async def as_role(api, clock, world, role: str):
+    """A signed-in browser of a new person who holds `role`."""
+    platform_role = role if role in ("owner", "auditor") else None
+    async with person(api, clock, f"{role.replace('_', '-')}@example.com", platform_role) as (user, client):
+        if role in ("admin", "operator"):
+            await add_grant(user.id, world["group"], role)
+        elif role == "other_admin":
+            await add_grant(user.id, world["other"], "admin")
+        yield user, client
+
+
+def new_entry(group_id, **fields) -> dict:
+    return {
+        "group_id": None if group_id is None else str(group_id),
+        "type": "resolution",
+        "title": "Nginx will not start",
+        "body": "Port 80 was taken.",
+        "tags": ["nginx"],
+        "server_ids": [],
+    } | fields
+
+
+def changed(base_version: int, **fields) -> dict:
+    return {"title": "Nginx will not start", "body": "Port 80 was taken again.", "base_version": base_version} | fields
+
+
+@pytest.mark.parametrize("role", ROLES)
+async def test_every_write_route_as_each_role(api, clock, world, role):
+    entry = f"/api/kb/entries/{world['entry']}"
+    async with as_role(api, clock, world, role) as (_, client):
+        answers = [
+            await client.post("/api/kb/entries", json=new_entry(world["group"], server_ids=[str(world["web"])])),
+            await client.put(entry, json=changed(2)),
+            await client.post(f"{entry}/restore", json={"version": 1, "base_version": 3}),
+            await client.post(f"{entry}/verify", json={"version": 4}),
+            await client.delete(entry),
+        ]
+
+    statuses = [answer.status_code for answer in answers]
+    if role in ("owner", "admin"):
+        assert statuses == [201, 200, 200, 200, 204], [answer.text for answer in answers]
+        for action in (KB_ENTRY_CREATED, KB_ENTRY_CHANGED, KB_ENTRY_RESTORED, KB_ENTRY_VERIFIED, KB_ENTRY_DELETED):
+            # The fixture created the entry and the agent changed it.
+            assert len(await events(action)) == (2 if action in (KB_ENTRY_CREATED, KB_ENTRY_CHANGED) else 1), action
+        assert await events(ACCESS_DENIED) == []
+        return
+
+    status, detail = (404, "not_found") if role == "other_admin" else (403, "forbidden")
+    assert statuses == [status] * 5
+    assert all(answer.json() == {"detail": detail} for answer in answers)
+    denied = await events(ACCESS_DENIED)
+    assert len(denied) == 5
+    assert {event.result_detail["required"] for event in denied} == {"kb_manager"}
+    assert [event.result_detail["route"] for event in denied] == [
+        "POST /api/kb/entries",
+        "PUT /api/kb/entries/{entry_id}",
+        "POST /api/kb/entries/{entry_id}/restore",
+        "POST /api/kb/entries/{entry_id}/verify",
+        "DELETE /api/kb/entries/{entry_id}",
+    ]
+    # Only the fixture's writes.
+    assert (len(await events(KB_ENTRY_CREATED)), len(await events(KB_ENTRY_CHANGED))) == (1, 1)
+
+
+async def test_a_platform_entry_is_written_only_by_an_owner(api, clock, world):
+    async with as_role(api, clock, world, "owner") as (_, owner):
+        created = await owner.post("/api/kb/entries", json=new_entry(None, title="How we name servers"))
+    assert created.status_code == 201, created.text
+    entry = f"/api/kb/entries/{created.json()['id']}"
+
+    async with as_role(api, clock, world, "admin") as (_, admin):
+        refused = await admin.post("/api/kb/entries", json=new_entry(None))
+        change = await admin.put(entry, json=changed(1))
+        read = await admin.get(entry)
+
+    assert (refused.status_code, refused.json()) == (403, {"detail": "forbidden"})
+    assert (change.status_code, change.json()) == (404, {"detail": "not_found"})
+    assert (read.status_code, read.json()["title"], read.json()["can_manage"]) == (200, "How we name servers", False)
+
+
+@pytest.mark.parametrize("role", ROLES)
+async def test_reads_as_each_role(api, clock, world, role):
+    entry = f"/api/kb/entries/{world['entry']}"
+    async with as_role(api, clock, world, role) as (_, client):
+        answers = [
+            await client.get(entry),
+            await client.get(f"{entry}/versions"),
+            await client.get(f"{entry}/versions/1"),
+        ]
+
+    if role == "other_admin":
+        assert [(a.status_code, a.json()) for a in answers] == [(404, {"detail": "not_found"})] * 3
+        assert len(await events(ACCESS_DENIED)) == 3
+        return
+    assert [answer.status_code for answer in answers] == [200, 200, 200]
+    read, versions, first = (answer.json() for answer in answers)
+    assert (read["body"], read["state"], read["current_version"]) == ("Port 80 was free.", "unreviewed", 2)
+    assert read["can_manage"] is (role in ("owner", "admin"))
+    assert [version["number"] for version in versions] == [2, 1]
+    assert (first["number"], first["body"], first["author_type"]) == (1, "Port 80 was taken.", "human")
+
+
+async def test_a_missing_entry_or_version_answers_404(api, clock, world):
+    async with as_role(api, clock, world, "owner") as (_, owner):
+        missing = await owner.get(f"/api/kb/entries/{uuid4()}")
+        version = await owner.get(f"/api/kb/entries/{world['entry']}/versions/9")
+        change = await owner.put(f"/api/kb/entries/{uuid4()}", json=changed(1))
+    for answer in (missing, version, change):
+        assert (answer.status_code, answer.json()) == (404, {"detail": "not_found"})
+
+
+async def test_the_list_and_the_queue_filter_themselves(api, clock, world):
+    async with as_role(api, clock, world, "admin") as (_, admin):
+        listed = await admin.get("/api/kb/entries", params={"state": "unreviewed", "q": "nginx"})
+        queue = await admin.get("/api/kb/review")
+    async with as_role(api, clock, world, "other_admin") as (_, other):
+        hidden = await other.get("/api/kb/entries")
+        empty = await other.get("/api/kb/review")
+
+    assert [item["id"] for item in listed.json()["items"]] == [str(world["entry"])]
+    assert [item["id"] for item in queue.json()["unreviewed"]] == [str(world["entry"])]
+    assert (hidden.json(), empty.json()) == ({"items": [], "has_more": False}, {"unreviewed": [], "stale": []})
+
+
+@pytest.mark.parametrize(
+    "params", [{"q": "x" * 201}, {"state": "pending"}, {"type": "article"}, {"page": 0}, {"group": "nope"}]
+)
+async def test_the_lists_query_is_checked(api, clock, world, params):
+    async with as_role(api, clock, world, "owner") as (_, owner):
+        answer = await owner.get("/api/kb/entries", params=params)
+    assert answer.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "fields", [{"body": CANARY + "x" * 65536}, {"title": CANARY + "x" * (201 - len(CANARY))}, {"tags": [CANARY + "!"]}]
+)
+async def test_no_422_echoes_what_was_sent(api, clock, world, fields):
+    async with as_role(api, clock, world, "owner") as (_, owner):
+        created = await owner.post("/api/kb/entries", json=new_entry(world["group"], **fields))
+        change = await owner.put(f"/api/kb/entries/{world['entry']}", json=changed(2, **fields))
+
+    for answer in (created, change):
+        assert answer.status_code == 422
+        assert CANARY not in answer.text
+
+
+async def test_the_refusals_answer_their_details(api, clock, world):
+    group, web = world["group"], str(world["web"])
+    entry = f"/api/kb/entries/{world['entry']}"
+    async with as_role(api, clock, world, "owner") as (_, owner):
+        profile = await owner.post("/api/kb/entries", json=new_entry(group, type="server_profile", server_ids=[web]))
+        cases = {
+            "secret_in_tags": await owner.post("/api/kb/entries", json=new_entry(group, tags=["db", GROUP_KEY])),
+            "evidence_unclosed": await owner.post(
+                "/api/kb/entries", json=new_entry(group, body="Seen:\n```evidence web-1\nbind()")
+            ),
+            "type_not_writable": await owner.post("/api/kb/entries", json=new_entry(group, type="interaction_summary")),
+            "unknown_server": await owner.post(
+                "/api/kb/entries", json=new_entry(group, server_ids=[str(world["far"])])
+            ),
+            "platform_entry_has_servers": await owner.post("/api/kb/entries", json=new_entry(None, server_ids=[web])),
+            "profile_needs_one_server": await owner.post(
+                "/api/kb/entries", json=new_entry(group, type="server_profile", server_ids=[])
+            ),
+            "version_conflict": await owner.put(entry, json=changed(1)),
+        }
+        exists = await owner.post("/api/kb/entries", json=new_entry(group, type="server_profile", server_ids=[web]))
+        verify_old = await owner.post(f"{entry}/verify", json={"version": 1})
+        restore_current = await owner.post(f"{entry}/restore", json={"version": 2, "base_version": 2})
+        secret_like = await owner.post(
+            "/api/kb/entries", json=new_entry(group, body=f"The key {GROUP_KEY}\npassword=hunter2hunter2")
+        )
+        use_door(refusing_door())
+        try:
+            unavailable = await owner.post("/api/kb/entries", json=new_entry(group))
+        finally:
+            use_door(None)
+
+    for reason, answer in cases.items():
+        assert (answer.status_code, answer.json()) == (409 if reason == "version_conflict" else 422, {"detail": reason})
+    assert profile.status_code == 201, profile.text
+    assert (exists.status_code, exists.json()) == (
+        409,
+        {"detail": {"reason": "profile_exists", "entry_id": profile.json()["id"]}},
+    )
+    for answer in (verify_old, restore_current):
+        assert (answer.status_code, answer.json()) == (409, {"detail": "version_conflict"})
+    assert (secret_like.status_code, secret_like.json()) == (
+        422,
+        {
+            "detail": {
+                "reason": "secret_like",
+                "title": "Nginx will not start",
+                "body": "The key [REDACTED:GROUP_KEY]\npassword=hunter2hunter2",
+                "findings": [{"field": "body", "kind": "assignment", "start": 38, "end": 52}],
+            }
+        },
+    )
+    assert (unavailable.status_code, unavailable.json()) == (503, {"detail": "redaction_unavailable"})
+    assert len(await events(KB_ENTRY_CREATED)) == 2  # the fixture's entry and the profile
+
+
+async def test_a_save_answers_the_markers_written(api, clock, world):
+    async with as_role(api, clock, world, "admin") as (_, admin):
+        created = await admin.post(
+            "/api/kb/entries", json=new_entry(world["group"], body=f"The key {GROUP_KEY} was fine.")
+        )
+        change = await admin.put(f"/api/kb/entries/{world['entry']}", json=changed(2, body="Nothing secret."))
+
+    assert created.status_code == 201, created.text
+    saved = created.json()
+    assert set(saved) == set(SavedOut.model_fields)
+    assert (saved["markers"], saved["body"], saved["redacted"]) == (
+        ["GROUP_KEY"],
+        "The key [REDACTED:GROUP_KEY] was fine.",
+        1,
+    )
+    assert (saved["state"], saved["author_name"], saved["can_manage"]) == ("verified", "admin", True)
+    assert (change.status_code, change.json()["markers"], change.json()["current_version"]) == (200, [], 3)

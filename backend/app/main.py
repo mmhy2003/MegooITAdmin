@@ -29,6 +29,7 @@ from app.desktop.socket import router as desktop_socket_router
 from app.desktop.watch import router as desktop_watch_router
 from app.inventory.router import router as inventory_router
 from app.inventory.server_router import router as server_router
+from app.kb.router import router as kb_router
 from app.logs.listing_router import router as log_listing_router
 from app.logs.router import router as logs_allowlist_router
 from app.logs.socket import router as logs_socket_router
@@ -142,6 +143,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(alert_rules_router)
     api.include_router(alerts_router)
     api.include_router(secrets_router)
+    api.include_router(kb_router)
     api.include_router(server_alerts_router)
     api.include_router(notification_email_router)
     api.include_router(notification_channels_router)
