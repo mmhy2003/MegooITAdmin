@@ -52,6 +52,7 @@ CATEGORIES: tuple[Category, ...] = (
     ),
     Category("approvals", "Approvals", ("approval", "allowlist")),
     Category("executions", "Executions", ("execution", "executor")),
+    Category("knowledge", "Knowledge base", ("kb_entry",)),
     Category("secrets", "Secrets and vault", ("secret", "vault")),
 )
 OTHER = Category("other", "Other", ())
