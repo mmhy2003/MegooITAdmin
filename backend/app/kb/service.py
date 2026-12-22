@@ -12,7 +12,8 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete as delete_rows
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,7 +23,7 @@ from app.agents.models import AgentSession
 from app.audit import Actor, Event, Person, Source, Target, changes, record
 from app.auth import clock
 from app.auth.models import User
-from app.inventory.models import Server
+from app.inventory.models import Server, ServerGroup
 from app.kb import actions, evidence, redaction
 from app.kb.models import KbEntry, KbEntryServer, KbVersion
 from app.kb.schemas import MAX_SERVERS
@@ -69,7 +70,7 @@ async def create(db: AsyncSession, author: Author, group_id: UUID | None, type: 
     entry = KbEntry(id=uuid4(), server_group_id=group_id, type=type, current_version=0)
     draft = replace(draft, server_ids=await _links(db, entry, draft.server_ids))
     saved, version = await _save(db, author, entry, draft)
-    await record(db, _event(actions.KB_ENTRY_CREATED, author, entry, {}, _fields(entry, version)))
+    await record(db, _event(actions.KB_ENTRY_CREATED, author, entry, changes({}, _fields(entry, version))))
     return saved
 
 
@@ -81,8 +82,67 @@ async def change(db: AsyncSession, author: Author, entry_id: UUID, draft: Draft,
     draft = replace(draft, server_ids=await _links(db, entry, draft.server_ids))
     before = _fields(entry, await db.get(KbVersion, (entry.id, entry.current_version)))
     saved, version = await _save(db, author, entry, draft)
-    await record(db, _event(actions.KB_ENTRY_CHANGED, author, entry, before, _fields(entry, version)))
+    await record(db, _event(actions.KB_ENTRY_CHANGED, author, entry, changes(before, _fields(entry, version))))
     return saved
+
+
+async def verify(db: AsyncSession, person: PersonAuthor, entry_id: UUID, version: int) -> KbEntry:
+    """The person states that the entry's version `version`, which must still be the current one, is correct. Verify
+    again moves the last-verified date and who verified; nothing else changes."""
+    entry = await _locked(db, entry_id)
+    if version != entry.current_version:
+        raise HTTPException(409, "version_conflict")
+    current = await db.get(KbVersion, (entry.id, version))
+    now = clock.now()
+    before = entry.last_verified_at
+    # Only the verified_* columns: the API role may update no other column of a version.
+    current.verified_at, current.verified_by_id, current.verified_by_name = now, person.user.id, person.user.name
+    entry.state = "verified"
+    entry.last_verified_at, entry.last_verified_version = now, version
+    await db.flush()
+    dates = {"before": None if before is None else before.isoformat(), "after": now.isoformat()}
+    await record(db, _event(actions.KB_ENTRY_VERIFIED, person, entry, {"version": version, "last_verified_at": dates}))
+    return entry
+
+
+async def restore(db: AsyncSession, person: PersonAuthor, entry_id: UUID, version: int, base_version: int) -> Saved:
+    """A new version with the title, body and tags of the entry's version `version`, saved as the person's own with the
+    entry's current links. The servers stored in the old version are not used."""
+    entry = await _locked(db, entry_id)
+    if version == entry.current_version or base_version != entry.current_version:
+        raise HTTPException(409, "version_conflict")
+    old = await db.get(KbVersion, (entry.id, version))
+    if old is None:
+        raise HTTPException(404, NOT_FOUND)
+    links = list(await db.scalars(select(KbEntryServer.server_id).where(KbEntryServer.entry_id == entry.id)))
+    draft = Draft(title=old.title, body=old.body, tags=list(old.tags), server_ids=links)
+    before = _fields(entry, await db.get(KbVersion, (entry.id, entry.current_version)))
+    saved, restored = await _save(db, person, entry, draft, restored_from=version)
+    await record(db, _event(actions.KB_ENTRY_RESTORED, person, entry, changes(before, _fields(entry, restored))))
+    return saved
+
+
+async def delete(db: AsyncSession, person: PersonAuthor, entry_id: UUID) -> None:
+    """Deletes the entry; its versions and links go with it."""
+    entry = await _locked(db, entry_id)
+    servers = await db.scalars(
+        select(Server.name)
+        .join(KbEntryServer, KbEntryServer.server_id == Server.id)
+        .where(KbEntryServer.entry_id == entry.id)
+        .order_by(func.lower(Server.name))
+    )
+    group = None if entry.server_group_id is None else await db.get(ServerGroup, entry.server_group_id)
+    versions = await db.scalar(select(func.count()).select_from(KbVersion).where(KbVersion.entry_id == entry.id))
+    before = {
+        "title": entry.title,
+        "type": entry.type,
+        "group": None if group is None else group.name,
+        "servers": list(servers),
+        "versions": versions,
+    }
+    await db.delete(entry)
+    await db.flush()
+    await record(db, _event(actions.KB_ENTRY_DELETED, person, entry, changes(before, {})))
 
 
 async def _locked(db: AsyncSession, entry_id: UUID) -> KbEntry:
@@ -181,7 +241,7 @@ async def _save(
         db.add(entry)
     await _flush_profile(db, entry)
     db.add(version)
-    await db.execute(delete(KbEntryServer).where(KbEntryServer.entry_id == entry.id))
+    await db.execute(delete_rows(KbEntryServer).where(KbEntryServer.entry_id == entry.id))
     db.add_all(KbEntryServer(entry_id=entry.id, server_id=server_id) for server_id in draft.server_ids)
     await db.flush()
     return Saved(entry=entry, markers=cleaned.markers), version
@@ -216,10 +276,9 @@ def _fields(entry: KbEntry, version: KbVersion) -> dict[str, Any]:
     }
 
 
-def _event(action: str, author: Author, entry: KbEntry, before: dict[str, Any], after: dict[str, Any]) -> Event:
+def _event(action: str, author: Author, entry: KbEntry, change: dict[str, Any] | None) -> Event:
     context = {} if entry.server_group_id is None else {"server_group_id": str(entry.server_group_id)}
     target = Target(type="kb_entry", id=str(entry.id), name=entry.title)
-    change = changes(before, after)
     if isinstance(author, PersonAuthor):
         actor = Actor.human(author.user.id, author.user.name)
         return Event(action=action, actor=actor, target=target, context=context, source=author.source, change=change)
