@@ -1464,5 +1464,30 @@ def test_0038_goes_down_and_up_and_the_workers_grant_follows():
     assert _profile_agent_column() == ([("agent",)], [("agent",)])
 
 
+def _kb_tables() -> list:
+    return _fetch(
+        "SELECT to_regclass('kb_entries') IS NOT NULL, to_regclass('kb_versions') IS NOT NULL,"
+        " to_regclass('kb_entry_servers') IS NOT NULL"
+    )
+
+
+def test_0039_goes_down_and_up_and_takes_the_knowledge_base_with_it():
+    assert _kb_tables() == [(True, True, True)]
+    assert _fetch(
+        "SELECT udt_name FROM information_schema.columns WHERE table_name = 'kb_entries' AND column_name = 'embedding'"
+    ) == [("vector",)]
+    opening = "INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'group-redaction', 'backend')"
+    _execute(opening)
+    command.downgrade(_config(), "0038")
+    try:
+        assert _kb_tables() == [(False, False, False)]
+        assert _fetch("SELECT count(*) FROM vault_openings WHERE kind = 'group-redaction'") == [(0,)]
+        with pytest.raises(IntegrityError, match="vault_openings_kind_check"):
+            _execute(opening)
+    finally:
+        upgrade_to_head()
+    assert _kb_tables() == [(True, True, True)]
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

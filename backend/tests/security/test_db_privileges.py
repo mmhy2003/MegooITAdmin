@@ -99,6 +99,12 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "notification_settings": frozenset({"SELECT", "UPDATE"}),
     # The relay writes an agent session's usage count; the API reads the totals from the transcript.
     "agent_session_usage": frozenset(),
+    # The Owner and a group's Admins create, change and delete knowledge base entries; versions and links go with them.
+    "kb_entries": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
+    # An entry's linked servers are replaced by deleting and inserting rows, never changed in place.
+    "kb_entry_servers": frozenset({"SELECT", "INSERT", "DELETE"}),
+    # A version's content is never changed: only its verification is set in place.
+    "kb_versions": frozenset({"SELECT", "INSERT"}),
 }
 # An approval's decision is set in place, never what it asks to run.
 DECISION_COLUMNS = (
@@ -144,6 +150,8 @@ API_COLUMN_GRANTS = (
     | {("approvals", column, "UPDATE") for column in DECISION_COLUMNS}
     # An allowlist entry is removed in place, nothing else of it.
     | {("command_allowlist", column, "UPDATE") for column in ("removed_at", "removed_by_id")}
+    # An Admin verifies a version in place, and changes nothing else of it.
+    | {("kb_versions", column, "UPDATE") for column in ("verified_at", "verified_by_id", "verified_by_name")}
 )
 COLLECTOR_ROLE = "megooitadmin_collector"
 # The collector writes samples, its state table, the check results and the containers it finds, and flags a changed host key with its audit event.
@@ -216,6 +224,8 @@ EXECUTOR_COLUMN_GRANTS = (
     | {("users", "name", "SELECT")}
     # It opens an agent profile's provider key for the worker.
     | {("agent_profiles", column, "SELECT") for column in ("id", "api_key")}
+    # A group redaction answers 404 for a group that does not exist.
+    | {("server_groups", "id", "SELECT")}
 )
 # The agent worker reads its profile, renames and ends its conversation, and writes the transcript with its audit
 # events. It reads an ACP session's usage count for the budget, and writes no tool call and no approval.
@@ -439,7 +449,7 @@ async def test_the_executor_roles_table_grants_are_the_declared_ones():
     )
 
 
-@pytest.mark.parametrize("kind", ["redaction", "audit-export-signature"])
+@pytest.mark.parametrize("kind", ["redaction", "audit-export-signature", "group-redaction", "vault-redaction"])
 async def test_the_executor_records_a_redaction_or_an_export_signature_and_the_api_cannot(kind: str):
     insert = text(f"INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), '{kind}', 'backend')")
     async with owner_session() as session:
@@ -451,6 +461,15 @@ async def test_the_executor_records_a_redaction_or_an_export_signature_and_the_a
         await session.execute(text(f"SET LOCAL ROLE {API_ROLE}"))
         with pytest.raises(DBAPIError) as exc:
             await session.execute(insert)
+        await session.rollback()
+    assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+async def test_the_api_role_cannot_change_a_versions_content():
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {API_ROLE}"))
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(text("UPDATE kb_versions SET body = 'x'"))
         await session.rollback()
     assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
 

@@ -10,6 +10,7 @@ import app.checks.models  # noqa: F401
 import app.decision.models  # noqa: F401
 import app.desktop.models  # noqa: F401
 import app.inventory.models  # noqa: F401
+import app.kb.models  # noqa: F401
 import app.logs.models  # noqa: F401
 import app.metrics.models  # noqa: F401
 import app.notify.models  # noqa: F401
