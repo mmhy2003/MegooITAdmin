@@ -181,6 +181,24 @@ async def test_restore_of_the_current_version_or_with_a_stale_base_is_refused(wo
     assert await events(KB_ENTRY_RESTORED) == []
 
 
+async def test_restore_of_a_profile_whose_server_was_deleted_is_refused(world):
+    person = await person_author(world["admin"])
+    created = (
+        await save_as(person, service.create, world["group"], "server_profile", draft(server_ids=[world["web"]]))
+    ).entry
+    await save_as(person, service.change, created.id, draft(body="Second.", server_ids=[world["web"]]), 1)
+    async with owner_session() as db:
+        await db.execute(text("DELETE FROM servers WHERE id = :id"), {"id": world["web"]})
+        await db.commit()
+
+    error = await refused(write_as(person, service.restore, created.id, 1, 2))
+
+    assert (error.status_code, error.detail) == (422, "profile_needs_one_server")
+    assert (await entry(created.id)).current_version == 2
+    assert await version(created.id, 3) is None
+    assert await events(KB_ENTRY_RESTORED) == []
+
+
 async def test_restore_of_a_missing_version_is_not_found(world):
     person = await person_author(world["admin"])
     created = (await save_as(person, service.create, world["group"], "resolution", draft())).entry

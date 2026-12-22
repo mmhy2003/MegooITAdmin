@@ -115,6 +115,8 @@ async def restore(db: AsyncSession, person: PersonAuthor, entry_id: UUID, versio
     if old is None:
         raise HTTPException(404, NOT_FOUND)
     links = list(await db.scalars(select(KbEntryServer.server_id).where(KbEntryServer.entry_id == entry.id)))
+    # A profile whose server was deleted or moved has no link left, and is refused like any save of it.
+    links = await _links(db, entry, links)
     draft = Draft(title=old.title, body=old.body, tags=list(old.tags), server_ids=links)
     before = _fields(entry, await db.get(KbVersion, (entry.id, entry.current_version)))
     saved, restored = await _save(db, person, entry, draft, restored_from=version)
