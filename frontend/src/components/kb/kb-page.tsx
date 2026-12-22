@@ -3,9 +3,10 @@
 import { Plus } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { EntryFilters } from "@/components/kb/entry-filters";
 import { EntryTable } from "@/components/kb/entry-table";
+import { ReviewQueue } from "@/components/kb/review-queue";
 import type { Me } from "@/components/profile/profile-page";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -15,14 +16,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { ServerGroup } from "@/lib/access";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
-import { getReview, type KbEntry, listEntries } from "@/lib/kb/api";
+import { getReview, type KbEntry, type KbReview, listEntries } from "@/lib/kb/api";
 import { filtersOf, type KbFilters, type KbView, queryOf, viewOf } from "@/lib/kb/filters";
 import type { Server } from "@/lib/servers";
 import { cn } from "@/lib/utils";
 
 const TAB = "-mb-px border-b-2 px-3 py-2 text-sm font-medium";
 
-type Context = { me: Me; groups: ServerGroup[]; servers: Server[]; queued: number | null };
+type Context = { me: Me; groups: ServerGroup[]; servers: Server[] };
 type Entries = { items: KbEntry[]; page: number; hasMore: boolean };
 
 function errorOf(e: unknown): string {
@@ -50,9 +51,26 @@ export function KbPage() {
   const key = queryOf("entries", filters);
   const [context, setContext] = useState<Context | null>(null);
   const [entries, setEntries] = useState<Entries | null>(null);
+  // The review queue, read for a person who may verify; its length is the tab's count.
+  const [review, setReview] = useState<KbReview | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Each read of the entries takes a number; an answer is applied only while its read is still the latest.
   const reads = useRef(0);
+
+  const reloadReview = useCallback(
+    () =>
+      getReview().then(
+        (read) => {
+          setReview(read);
+          return read;
+        },
+        (e: unknown) => {
+          setError(errorOf(e));
+          return null;
+        },
+      ),
+    [],
+  );
 
   useEffect(() => {
     Promise.all([
@@ -61,16 +79,12 @@ export function KbPage() {
       apiFetch<Server[]>("/servers"),
     ]).then(
       ([me, groups, servers]) => {
-        setContext({ me, groups, servers, queued: null });
-        if (!managesSome(me)) return;
-        getReview().then(
-          (review) => setContext((c) => c && { ...c, queued: review.unreviewed.length + review.stale.length }),
-          (e: unknown) => setError(errorOf(e)),
-        );
+        setContext({ me, groups, servers });
+        if (managesSome(me)) void reloadReview();
       },
       (e: unknown) => setError(errorOf(e)),
     );
-  }, []);
+  }, [reloadReview]);
 
   useEffect(() => {
     const read = ++reads.current;
@@ -105,6 +119,7 @@ export function KbPage() {
   const view = viewOf(params.get("view"), canManage);
   const tabs: { view: KbView; label: string }[] = [{ view: "entries", label: "Entries" }];
   if (canManage) tabs.push({ view: "review", label: "Review queue" });
+  const queued = review === null ? null : review.unreviewed.length + review.stale.length;
 
   return (
     <div className="space-y-6">
@@ -144,17 +159,16 @@ export function KbPage() {
                     onClick={() => router.push(addressOf(tab.view, filters))}
                   >
                     {tab.label}
-                    {tab.view === "review" && context.queued !== null && (
+                    {tab.view === "review" && queued !== null && (
                       <Badge variant="secondary" className="ml-2">
-                        {context.queued}
+                        {queued}
                       </Badge>
                     )}
                   </button>
                 ))}
               </div>
               {view === "review" ? (
-                // The review queue comes with its own step.
-                <div />
+                <ReviewQueue review={review} onReload={reloadReview} />
               ) : (
                 <>
                   <EntryFilters
