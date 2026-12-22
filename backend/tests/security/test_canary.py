@@ -35,6 +35,7 @@ from agents_helpers import ASK, ASKED, LIST_SERVERS, make_session, pending, prof
 from alerts_helpers import make_alert, make_rule
 from auth_helpers import (
     PASSWORD,
+    add_grant,
     code_for,
     events,
     make_group,
@@ -44,7 +45,18 @@ from auth_helpers import (
     sign_in,
     signed_in,
 )
-from canary import PLACES, Canary, Seen, assert_nowhere, audit_events, fresh, log_records, ssh_canaries, tables
+from canary import (
+    PLACES,
+    Canary,
+    Seen,
+    api_answers,
+    assert_nowhere,
+    audit_events,
+    fresh,
+    log_records,
+    ssh_canaries,
+    tables,
+)
 from collector_helpers import FAST, eventually, metric_rows, parts, pinned_server, streaming
 from conftest import owner_session
 from decision_stub import DecisionStub
@@ -62,6 +74,7 @@ from gateway_helpers import (
     running,
 )
 from httpx import AsyncClient
+from kb_helpers import agent_author, draft, save_as
 from logs_helpers import log_file
 from model_stub import ModelStub
 from relay_helpers import KEY as RELAY_KEY
@@ -100,6 +113,7 @@ from app.decision.client import TEST_TIMEOUT_SECONDS
 from app.gateway import tokens as gateway_tokens
 from app.gateway.classifier import classify
 from app.gateway.decision import DecisionModels, LiteLlmModel
+from app.kb import service as kb_service
 from app.logs.sources import SOURCES, source_key
 from app.logs.worker.links import Links
 from app.logs.worker.source import Limits, RunningSource
@@ -620,6 +634,49 @@ async def test_no_secret_like_reason_leaks_through_an_export(api, clock, seen):
     assert canary.value not in files["manifest.json"]
     assert canary.value not in files["events.csv"]
     await assert_nowhere([canary], seen, [tables, audit_events, log_records])
+
+
+async def test_no_canary_leaks_through_the_knowledge_base(api, clock, seen):
+    canary = fresh("kb")
+    value = canary.value.decode()
+    group = await make_group("kb canary")
+    await stored_secret("KB_CANARY", canary.value, group_id=group.id)
+    body = f"We rotated {value} today.\n\n```evidence web-1\nkey={value}\n```\n"
+
+    async with signed_in(api, clock, "admin@example.com") as (admin, client):
+        seen.watch(client)
+        await add_grant(admin.id, group.id, "admin")
+        created = await client.post(
+            "/api/kb/entries",
+            json={
+                "group_id": str(group.id), "type": "resolution", "title": f"Rotate {value}", "body": body,
+                "tags": ["rotation"], "server_ids": [],
+            },
+        )
+        assert created.status_code == 201, created.text
+        entry = created.json()["id"]
+        changed = await client.put(
+            f"/api/kb/entries/{entry}", json={"title": f"Rotate {value} again", "body": body, "base_version": 1}
+        )
+        assert changed.status_code == 200, changed.text
+        refused = await client.post(
+            "/api/kb/entries",
+            json={
+                "group_id": str(group.id), "type": "runbook", "title": "Tokens",
+                "body": f"{value} and ghp_{os.urandom(18).hex()}", "tags": [], "server_ids": [],
+            },
+        )
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"]["reason"] == "secret_like"
+        assert "[REDACTED:KB_CANARY]" in refused.json()["detail"]["body"]
+
+    await save_as(await agent_author(admin), kb_service.change, uuid.UUID(entry), draft(body=f"Agent saw {value}."), 2)
+
+    async with owner_session() as session:
+        bodies = list(await session.scalars(text("SELECT body FROM kb_versions ORDER BY number")))
+    assert bodies[0] == "We rotated [REDACTED:KB_CANARY] today.\n\n```evidence web-1\nkey=[REDACTED:KB_CANARY]\n```\n"
+    assert bodies[-1] == "Agent saw [REDACTED:KB_CANARY]."
+    await assert_nowhere([canary], seen, [tables, audit_events, log_records, api_answers])
 
 SEALED_COLUMNS = (
     ("server_desktop_accounts", "password"),

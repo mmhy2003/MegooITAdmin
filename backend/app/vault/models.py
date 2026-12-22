@@ -150,6 +150,9 @@ OPENING_KINDS = (
     "agent-key",
     "redaction",
     "audit-export-signature",
+    # A knowledge base write, redacted against a group's secrets or the whole vault's (MITA-58).
+    "group-redaction",
+    "vault-redaction",
 )
 OPENING_CALLERS = ("backend", "collector", "logs", "gateway", "agent", "relay")
 

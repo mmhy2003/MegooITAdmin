@@ -135,6 +135,7 @@ function Body({
     ["Recording at this moment", links.recording],
     ["Approval", links.approval],
     ["Server", links.server],
+    ["Open entry", links.entry],
   ];
   const linked = pages.filter((page): page is [string, string] => page[1] !== null);
   const { session, person } = links;

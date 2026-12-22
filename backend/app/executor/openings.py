@@ -6,7 +6,7 @@ import logging
 from uuid import UUID
 
 from fastapi import Request
-from sqlalchemy import insert, select
+from sqlalchemy import Select, insert, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -17,7 +17,7 @@ from app.auth.models import User
 from app.decision.models import DecisionModelSettings
 from app.desktop.models import DesktopAccount
 from app.executor import audit
-from app.inventory.models import Server
+from app.inventory.models import Server, ServerGroup
 from app.notify.models import NotificationChannel, NotificationEmail
 from app.remote.models import RemoteSession
 from app.vault import crypto, export_key
@@ -34,11 +34,16 @@ KINDS = frozenset(
 )
 # A redaction opens the values of every secret allowed on a server, not one blob: it is not one of KINDS.
 REDACTION = "redaction"
+# The same with the secrets of a server group and those allowed on its servers, or with every secret of the vault.
+GROUP_REDACTION = "group-redaction"
+VAULT_REDACTION = "vault-redaction"
 # A signature opens the audit export signing key to sign a manifest; the key never leaves.
 SIGNATURE = "audit-export-signature"
 ALLOWED: dict[str, frozenset[str]] = {
     # totp-check and command-account-check open no value: they are checks only the backend may ask for.
-    "backend": frozenset(KINDS | {"totp-check", "command-account-check", REDACTION, SIGNATURE}),
+    "backend": frozenset(
+        KINDS | {"totp-check", "command-account-check", REDACTION, GROUP_REDACTION, VAULT_REDACTION, SIGNATURE}
+    ),
     "collector": frozenset({"ssh-key"}),
     "logs": frozenset({"ssh-key"}),
     "gateway": frozenset({"model-key"}),
@@ -140,23 +145,58 @@ class Openings:
 
     async def redact(self, caller: str, server_id: UUID, texts: list[str]) -> tuple[list[str], list[int]]:
         """Each text with every form of the secrets allowed on the server replaced by its marker, and the number of
-        markers written in each. The opening is committed before any value is opened; a server without allowed
-        secrets opens nothing and records nothing."""
+        markers written in each."""
+        query = (
+            select(Secret.id, Secret.name)
+            .join(SecretGrant, SecretGrant.secret_id == Secret.id)
+            .where(SecretGrant.server_id == server_id)
+            .order_by(Secret.name)
+        )
+        found = select(Server.id).where(Server.id == server_id)
+        return await self._redact(caller, REDACTION, server_id, query, texts, found=found)
+
+    async def redact_group(self, caller: str, group_id: UUID, texts: list[str]) -> tuple[list[str], list[int]]:
+        """The same with the group's own secrets and every secret allowed on one of its servers."""
+        on_its_servers = (
+            select(SecretGrant.secret_id)
+            .join(Server, Server.id == SecretGrant.server_id)
+            .where(Server.server_group_id == group_id)
+        )
+        query = (
+            select(Secret.id, Secret.name)
+            .where(or_(Secret.server_group_id == group_id, Secret.id.in_(on_its_servers)))
+            .order_by(Secret.name)
+        )
+        found = select(ServerGroup.id).where(ServerGroup.id == group_id)
+        return await self._redact(caller, GROUP_REDACTION, group_id, query, texts, found=found)
+
+    async def redact_vault(self, caller: str, texts: list[str]) -> tuple[list[str], list[int]]:
+        """The same with every secret of the vault."""
+        query = select(Secret.id, Secret.name).order_by(Secret.name)
+        return await self._redact(caller, VAULT_REDACTION, None, query, texts)
+
+    async def _redact(
+        self,
+        caller: str,
+        kind: str,
+        target_id: UUID | None,
+        query: Select[tuple[UUID, str]],
+        texts: list[str],
+        *,
+        found: Select[tuple[UUID]] | None = None,
+    ) -> tuple[list[str], list[int]]:
+        """Each text with every form of the query's secrets replaced by its marker, and the number of markers written
+        in each: 404 not_found when the found query, if any, finds no row. The opening is committed before any value
+        is opened; no secrets opens nothing and records nothing."""
         try:
             async with self._sessions() as session:
-                if await session.scalar(select(Server.id).where(Server.id == server_id)) is None:
-                    raise self._failed(caller, REDACTION, 404, "not_found")
-                query = (
-                    select(Secret.id, Secret.name)
-                    .join(SecretGrant, SecretGrant.secret_id == Secret.id)
-                    .where(SecretGrant.server_id == server_id)
-                    .order_by(Secret.name)
-                )
+                if found is not None and await session.scalar(found) is None:
+                    raise self._failed(caller, kind, 404, "not_found")
                 secrets = list(await session.execute(query))
                 if secrets:
-                    await record_opening(session, caller, REDACTION, server_id)
+                    await record_opening(session, caller, kind, target_id)
         except (SQLAlchemyError, OSError):
-            logger.exception("vault door: %s %s %s", caller, REDACTION, "database_unavailable")
+            logger.exception("vault door: %s %s %s", caller, kind, "database_unavailable")
             raise OpeningFailed(503, "database_unavailable") from None
         if not secrets:
             return list(texts), [0] * len(texts)
@@ -165,13 +205,13 @@ class Openings:
                 backend = DatabaseSecretBackend(session, self._master_key)
                 redactor = Redactor({name: await backend.get(secret_id) for secret_id, name in secrets})
         except (SQLAlchemyError, OSError):
-            logger.exception("vault door: %s %s %s", caller, REDACTION, "database_unavailable")
+            logger.exception("vault door: %s %s %s", caller, kind, "database_unavailable")
             raise OpeningFailed(503, "database_unavailable") from None
         except VaultError:
             # ValueTooShort and SecretNotFound are VaultErrors too: neither says anything of a value.
-            raise self._failed(caller, REDACTION, 409, "undecryptable") from None
+            raise self._failed(caller, kind, 409, "undecryptable") from None
         redacted = [redactor.redact_counted(text) for text in texts]
-        logger.info("vault door: %s %s %s", caller, REDACTION, "redacted")
+        logger.info("vault door: %s %s %s", caller, kind, "redacted")
         return [text for text, _ in redacted], [markers for _, markers in redacted]
 
     async def sign_export(self, caller: str, data: bytes) -> tuple[UUID, bytes]:

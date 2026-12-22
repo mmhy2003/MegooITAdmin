@@ -285,7 +285,15 @@ def test_the_allow_list():
         "agent-key",
     }
     assert openings.ALLOWED == {
-        "backend": openings.KINDS | {"totp-check", "command-account-check", "redaction", "audit-export-signature"},
+        "backend": openings.KINDS
+        | {
+            "totp-check",
+            "command-account-check",
+            "redaction",
+            "group-redaction",
+            "vault-redaction",
+            "audit-export-signature",
+        },
         "collector": {"ssh-key"},
         "logs": {"ssh-key"},
         "gateway": {"model-key"},
@@ -844,6 +852,118 @@ async def test_a_redaction_of_a_secret_that_does_not_open_gives_409_undecryptabl
 )
 async def test_a_redaction_that_does_not_fit_gives_422(door, redaction_server, texts):
     response = await door.post(REDACTIONS, json=_redaction(redaction_server, texts), headers=bearer())
+
+    assert response.status_code == 422, response.text
+    assert await opening_rows() == []
+
+
+GROUP_KEY = b"group-wide-value"
+PLATFORM_KEY = b"platform-wide-value"
+ELSEWHERE_KEY = b"elsewhere-only-value"
+
+
+@pytest.fixture
+async def redaction_group(executor) -> uuid.UUID:
+    """A group with its own secret GROUP_KEY, allowed on no server, and a server allowed the platform secret
+    PLATFORM_KEY; another group's secret ELSEWHERE_KEY is allowed only on that group's server."""
+    group = await make_group("group redactions")
+    server = await make_server(group.id, "group-redact-1")
+    elsewhere = await make_group("elsewhere")
+    elsewhere_server = await make_server(elsewhere.id, "elsewhere-1")
+    await stored_secret("GROUP_KEY", GROUP_KEY, group_id=group.id)
+    await stored_secret("PLATFORM_KEY", PLATFORM_KEY, server_id=server.id)
+    await stored_secret("ELSEWHERE_KEY", ELSEWHERE_KEY, server_id=elsewhere_server.id, group_id=elsewhere.id)
+    return group.id
+
+
+SCOPE_TEXTS = [f"g={GROUP_KEY.decode()}", f"p={PLATFORM_KEY.decode()}", f"e={ELSEWHERE_KEY.decode()}"]
+
+
+async def test_a_group_redaction_uses_the_groups_secrets_and_those_allowed_on_its_servers(
+    door, redaction_group, caplog
+):
+    body = {"server_group_id": str(redaction_group), "texts": SCOPE_TEXTS}
+
+    with caplog.at_level(logging.DEBUG):
+        response = await door.post(REDACTIONS, json=body, headers=bearer())
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "texts": ["g=[REDACTED:GROUP_KEY]", "p=[REDACTED:PLATFORM_KEY]", f"e={ELSEWHERE_KEY.decode()}"],
+        "markers": [1, 1, 0],
+    }
+    assert [tuple(row) for row in await opening_rows()] == [("group-redaction", redaction_group, "backend")]
+    assert "vault door: backend group-redaction redacted" in caplog.text
+    logged = caplog.text + "".join(str(record.args) for record in caplog.records)
+    for value in (GROUP_KEY, PLATFORM_KEY, ELSEWHERE_KEY):
+        assert_no_form(value, logged, "a value is in a log record")
+
+
+async def test_a_vault_redaction_uses_every_secret(door, redaction_group, caplog):
+    with caplog.at_level(logging.DEBUG):
+        response = await door.post(REDACTIONS, json={"vault": True, "texts": SCOPE_TEXTS}, headers=bearer())
+
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "texts": ["g=[REDACTED:GROUP_KEY]", "p=[REDACTED:PLATFORM_KEY]", "e=[REDACTED:ELSEWHERE_KEY]"],
+        "markers": [1, 1, 1],
+    }
+    assert [tuple(row) for row in await opening_rows()] == [("vault-redaction", None, "backend")]
+    assert "vault door: backend vault-redaction redacted" in caplog.text
+
+
+async def test_a_group_redaction_for_an_unknown_group_gives_404(door, redaction_group):
+    body = {"server_group_id": str(uuid.uuid4()), "texts": ["text"]}
+
+    response = await door.post(REDACTIONS, json=body, headers=bearer())
+
+    assert (response.status_code, response.json()) == (404, {"detail": "not_found"})
+    assert await opening_rows() == []
+
+
+async def test_a_group_or_vault_redaction_without_secrets_records_nothing(door, executor):
+    group = await make_group("no secrets")
+    await make_server(group.id, "bare-1")
+    async with owner_session() as session:
+        await session.execute(text("DELETE FROM secrets"))
+        await session.commit()
+    texts = [f"pw={DB_PASS.decode()}", "nothing here"]
+
+    for scope in ({"server_group_id": str(group.id)}, {"vault": True}):
+        response = await door.post(REDACTIONS, json={**scope, "texts": texts}, headers=bearer())
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {"texts": texts, "markers": [0, 0]}
+    assert await opening_rows() == []
+
+
+@pytest.mark.parametrize("caller", ["collector", "logs", "gateway", "agent", "relay"])
+@pytest.mark.parametrize("kind", ["group-redaction", "vault-redaction"])
+async def test_only_the_backend_may_ask_a_group_or_vault_redaction(door, redaction_group, caller, kind):
+    token = {**TOKENS, "gateway": GATEWAY_TOKEN, "agent": AGENT_TOKEN, "relay": RELAY_TOKEN}[caller]
+    scope = {"server_group_id": str(redaction_group)} if kind == "group-redaction" else {"vault": True}
+
+    response = await door.post(
+        REDACTIONS, json={**scope, "texts": [GROUP_KEY.decode()]}, headers=bearer(token)
+    )
+
+    assert (response.status_code, response.json()) == (403, {"detail": "not_allowed"})
+    assert_no_form(GROUP_KEY, response.text, "the refused answer holds the value")
+    [denied] = await denied_rows()
+    assert denied.result_detail == {"caller": caller, "kind": kind}
+    assert await opening_rows() == []
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [{}, {"server_id": "server", "vault": True}, {"server_group_id": "group", "server_id": "server"}],
+    ids=["no-scope", "server-and-vault", "group-and-server"],
+)
+async def test_a_redaction_with_two_scopes_or_none_gives_422(door, redaction_server, scope):
+    ids = {"server": str(redaction_server), "group": str(uuid.uuid4())}
+    body = {key: ids.get(value, value) if isinstance(value, str) else value for key, value in scope.items()}
+
+    response = await door.post(REDACTIONS, json={**body, "texts": ["text"]}, headers=bearer())
 
     assert response.status_code == 422, response.text
     assert await opening_rows() == []

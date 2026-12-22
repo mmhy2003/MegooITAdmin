@@ -162,8 +162,19 @@ class VaultDoor:
     async def redact(self, server_id: UUID, texts: list[str]) -> tuple[list[str], list[int]]:
         """Each text with the secrets allowed on the server replaced by their markers, and the number of markers
         written in each. The executor redacts them: only it opens the values."""
-        kind = "redaction"
-        answer = await self._ask(kind, {"server_id": str(server_id), "texts": texts}, path="/internal/redactions")
+        return await self._redacted("redaction", {"server_id": str(server_id)}, texts)
+
+    async def redact_group(self, group_id: UUID, texts: list[str]) -> tuple[list[str], list[int]]:
+        """The same with the group's own secrets and those allowed on any of its servers."""
+        return await self._redacted("group-redaction", {"server_group_id": str(group_id)}, texts)
+
+    async def redact_vault(self, texts: list[str]) -> tuple[list[str], list[int]]:
+        """The same with every secret of the vault."""
+        return await self._redacted("vault-redaction", {"vault": True}, texts)
+
+    async def _redacted(self, kind: str, scope: dict[str, Any], texts: list[str]) -> tuple[list[str], list[int]]:
+        """The door's redaction of texts in a scope, or VaultUnavailable when its answer does not fit them."""
+        answer = await self._ask(kind, {**scope, "texts": texts}, path="/internal/redactions")
         redacted, markers = answer.get("texts"), answer.get("markers")
         if not (
             isinstance(redacted, list)

@@ -1,9 +1,9 @@
 """The executor's vault door: openings for the backend, the collector, the logs worker, the gateway and the agent
 worker, each behind its own token, the backend's try of a server's command account with the commands key, which never
-leaves, the backend's redaction of texts with the secrets allowed on a server, the backend's signature of an audit
-export manifest with the signing key, which never leaves either, and a health route. A second app of the executor's
-process, on the vault network. It serves no documentation, every answer carries Cache-Control: no-store, and its logs
-name the caller, the kind and the outcome, never a value."""
+leaves, the backend's redaction of texts with the secrets allowed on a server, of a server group or of the whole vault,
+the backend's signature of an audit export manifest with the signing key, which never leaves either, and a health
+route. A second app of the executor's process, on the vault network. It serves no documentation, every answer carries
+Cache-Control: no-store, and its logs name the caller, the kind and the outcome, never a value."""
 
 import base64
 import binascii
@@ -13,7 +13,7 @@ from uuid import UUID
 
 import asyncssh
 from fastapi import Depends, FastAPI, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.executor import audit
-from app.executor.openings import SIGNATURE, OpeningFailed, Openings
+from app.executor.openings import GROUP_REDACTION, REDACTION, SIGNATURE, VAULT_REDACTION, OpeningFailed, Openings
 from app.executor.vault_auth import caller_of, check_vault_tokens
 from app.inventory.connection import ConnectionRefused, open_connection
 from app.inventory.models import Server
@@ -79,10 +79,20 @@ class CommandAccountCheckAsked(BaseModel):
 
 
 class RedactionAsked(BaseModel):
+    """Texts to redact with the secrets of exactly one scope: a server, a server group or the whole vault."""
+
     model_config = ConfigDict(extra="forbid")
 
-    server_id: UUID
+    server_id: UUID | None = None
+    server_group_id: UUID | None = None
+    vault: bool = False
     texts: list[Annotated[str, Field(max_length=65536)]] = Field(min_length=1, max_length=5)
+
+    @model_validator(mode="after")
+    def one_scope(self) -> "RedactionAsked":
+        if [self.server_id is not None, self.server_group_id is not None, self.vault].count(True) != 1:
+            raise ValueError("exactly one of server_id, server_group_id and vault")
+        return self
 
 
 class SignatureAsked(BaseModel):
@@ -270,8 +280,15 @@ def create_vault_app(
     async def redactions(body: RedactionAsked, request: Request, caller: str = Depends(caller_of)) -> Redacted:
         openings: Openings = request.app.state.openings
         try:
-            await openings.require(request, caller, "redaction")
-            texts, markers = await openings.redact(caller, body.server_id, body.texts)
+            if body.server_id is not None:
+                await openings.require(request, caller, REDACTION)
+                texts, markers = await openings.redact(caller, body.server_id, body.texts)
+            elif body.server_group_id is not None:
+                await openings.require(request, caller, GROUP_REDACTION)
+                texts, markers = await openings.redact_group(caller, body.server_group_id, body.texts)
+            else:
+                await openings.require(request, caller, VAULT_REDACTION)
+                texts, markers = await openings.redact_vault(caller, body.texts)
         except OpeningFailed as failed:
             raise HTTPException(failed.status, failed.detail) from None
         return Redacted(texts=texts, markers=markers)

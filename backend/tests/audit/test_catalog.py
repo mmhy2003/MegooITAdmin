@@ -27,6 +27,7 @@ ACTION_MODULES = sorted(
         ("tool_call.run", "agents"),
         ("execution.refused", "blocked"),
         ("execution.finished", "executions"),
+        ("kb_entry.created", "knowledge"),
         ("audit.searched", "audit"),
         ("foo.bar", "other"),
     ],

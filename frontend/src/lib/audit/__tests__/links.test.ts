@@ -93,6 +93,18 @@ describe("linksOf", () => {
     }
   });
 
+  it("links a knowledge base entry's event to the entry's page", () => {
+    const verified = event({
+      actor: { type: "human", id: PERSON, name: "Pat", details: {} },
+      on_behalf_of: null,
+      action: "kb.entry_verified",
+      target: { type: "kb_entry", id: "kb-1", name: "Disk cleanup" },
+      context: {},
+    });
+    expect(linksOf(verified, OWNER).entry).toBe("/knowledge-base/kb-1");
+    expect(linksOf(event(), OWNER).entry).toBeNull();
+  });
+
   it("offers the change when the event has one", () => {
     expect(linksOf(event({ change: { before: "a", after: "b" } }), OWNER).change).toBe(true);
   });
@@ -127,6 +139,7 @@ describe("linksOf", () => {
       recording: null,
       approval: null,
       server: null,
+      entry: null,
       output: false,
       change: false,
       chain: false,

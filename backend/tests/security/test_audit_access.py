@@ -55,6 +55,7 @@ class World:
     proposals: dict[str, frozenset[str]] = field(default_factory=dict)  # tool call -> who sees its approval.requested
     executions: set[int] = field(default_factory=set)  # seqs of execution events with an execution row
     own: dict[str, int] = field(default_factory=dict)  # role -> seq of the person's own event in group B
+    kb: dict[str, int] = field(default_factory=dict)  # group name -> seq of a kb_entry.created event in it
 
     async def put(self, roles: frozenset[str], **fields) -> AuditEvent:
         row = await put_event(**fields)
@@ -125,6 +126,10 @@ async def world(api) -> World:
     for group, roles in ((a, IN_A), (b, PLATFORM)):
         target = Target(type="server_group", id=str(group.id), name=group.name)
         await w.put(roles, actor=zed.actor, action="server_group.updated", target=target)
+        entry = Target(type="kb_entry", id=str(uuid4()), name=f"Nginx on {group.name}")
+        context = {"server_group_id": str(group.id)}
+        created = await w.put(roles, actor=zed.actor, action="kb_entry.created", target=entry, context=context)
+        w.kb[group.name] = created.seq
     await w.put(PLATFORM, actor=zed.actor, action="auth.signed_in")
     await w.put(PLATFORM, actor=Actor.system("collector"), action="server.unreachable")
     await w.put(PLATFORM, actor=Actor.agent(uuid4(), "profile-none", "model-none"), on_behalf_of=zed.person)
@@ -276,6 +281,24 @@ async def test_no_audit_read_answers_an_event_outside_the_readers_scope(api, clo
     alert_seen = any(e.action == "alert.fired" for e in rows)
     assert alert_seen or ALERT_TITLE not in str(bodies), "the hidden alert's name names a node"
     assert_options_in_scope(world, role, options.json(), rows)
+
+
+async def test_an_admin_reads_the_entry_events_of_their_group_only(api, clock, world):
+    hidden, shown = world.kb["group-b"], world.kb["group-a"]
+    async with reader(api, clock, world, ADMIN_A) as client:
+        for suffix in ("", "/output"):
+            got = answer(await client.get(f"/api/audit/events/{hidden}{suffix}"))
+            assert got == NOT_FOUND, (suffix, got)
+        assert answer(await client.get("/api/audit/chain", params={"event": hidden})) == NOT_FOUND
+        listed = seqs_in(await pages(client, "/api/audit/events", WIDE))
+        opened = await client.get(f"/api/audit/events/{shown}")
+        chain = await client.get("/api/audit/chain", params={"event": shown})
+
+    assert hidden not in listed
+    assert shown in listed
+    assert opened.status_code == 200, opened.text
+    assert opened.json()["action"] == "kb_entry.created"
+    assert chain.status_code == 200, chain.text
 
 
 def assert_options_in_scope(world: World, role: str, body: dict, rows: list[AuditEvent]) -> None:
