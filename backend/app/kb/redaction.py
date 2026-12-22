@@ -11,6 +11,7 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from app.kb.schemas import MAX_BODY, MAX_TITLE
 from app.vault import secret_scan
 from app.vault.crypto import VaultError
 from app.vault.door import door
@@ -73,6 +74,9 @@ async def clean(group_id: UUID | None, title: str, body: str, tags: list[str], *
         new_title, in_title = secret_scan.mask(new_title)
         new_body, in_body = secret_scan.mask(new_body)
         masked = in_title + in_body
+    # A marker can be longer than the value it replaces: the stored text must still be one the next edit can send.
+    if len(new_title) > MAX_TITLE or len(new_body) > MAX_BODY:
+        raise HTTPException(422, "too_long")
 
     written = Counter(MARKER.findall(texts[0] + "\n" + texts[1])) - Counter(MARKER.findall(title + "\n" + body))
     return Cleaned(new_title, new_body, list(tags), counts[0] + counts[1], masked, sorted(written))

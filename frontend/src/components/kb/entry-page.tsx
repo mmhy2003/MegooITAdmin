@@ -115,6 +115,8 @@ export function EntryPage({ entryId }: { entryId: string }) {
   const router = useRouter();
   const params = useSearchParams();
   const [tab, setTab] = useState<Tab>(params.get("tab") === "history" ? "history" : "read");
+  // What the editor's save wrote, kept while the tabs change the address.
+  const [saved] = useState(() => ({ version: params.get("saved"), markers: params.getAll("marker") }));
   const [entry, setEntry] = useState<KbEntryDetail | null>(null);
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -178,6 +180,12 @@ export function EntryPage({ entryId }: { entryId: string }) {
 
   return (
     <div className="space-y-6">
+      {saved.version !== null && (
+        <Alert>
+          <p>{`Saved as version ${saved.version}`}</p>
+          {saved.markers.length > 0 && <p>{`Replaced with markers: ${saved.markers.join(", ")}`}</p>}
+        </Alert>
+      )}
       {error && <Alert variant="destructive">{error}</Alert>}
       {entry === null ? (
         !error && <Skeleton className="h-64 w-full" />

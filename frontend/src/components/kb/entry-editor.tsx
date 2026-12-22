@@ -25,7 +25,6 @@ import {
   getEntry,
   isSecretLike,
   type KbEntryDetail,
-  type KbSaved,
   type SecretLikeRefusal,
 } from "@/lib/kb/api";
 import { wrapEvidence } from "@/lib/kb/evidence";
@@ -50,6 +49,7 @@ const BOX_CLASSES = cn(
 const MESSAGES: Record<string, string> = {
   secret_in_tags: "A tag looks like a secret.",
   evidence_unclosed: "A server output block is never closed.",
+  too_long: "With the markers written in, the title or the text is too long. Shorten it, then save again.",
   redaction_unavailable: "The vault could not check this text. Nothing was saved; try again.",
 };
 
@@ -113,7 +113,6 @@ export function EntryEditor({ entryId }: { entryId?: string }) {
   const [label, setLabel] = useState("");
   const [places, setPlaces] = useState<Place[]>([]);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
-  const [saved, setSaved] = useState<KbSaved | null>(null);
   const [saving, setSaving] = useState(false);
   const textRef = useRef<HTMLTextAreaElement>(null);
   // The selection when Insert server output was pressed: the label's input takes the focus.
@@ -208,7 +207,6 @@ export function EntryEditor({ entryId }: { entryId?: string }) {
   async function save() {
     setSaving(true);
     setRefusal(null);
-    setSaved(null);
     const draft = {
       title,
       body,
@@ -219,8 +217,10 @@ export function EntryEditor({ entryId }: { entryId?: string }) {
       const answer = context?.entry
         ? await changeEntry(context.entry.id, { ...draft, base_version: context.entry.current_version })
         : await createEntry({ group_id: group === PLATFORM ? null : group, type, ...draft });
-      setSaved(answer);
-      router.push(`/knowledge-base/${answer.id}`);
+      // The entry's page says what the save wrote: this editor is gone once it opens.
+      const notice = new URLSearchParams({ saved: String(answer.current_version) });
+      for (const name of answer.markers) notice.append("marker", name);
+      router.push(`/knowledge-base/${answer.id}?${notice}`);
     } catch (e) {
       if (isSecretLike(e)) {
         const detail = e.body.detail;
@@ -239,12 +239,6 @@ export function EntryEditor({ entryId }: { entryId?: string }) {
     <Card>
       <CardContent className="space-y-6">
         <h2 className="text-xl font-semibold tracking-tight">{creating ? "New entry" : "Edit entry"}</h2>
-        {saved && (
-          <Alert>
-            <p>{`Saved as version ${saved.current_version}`}</p>
-            {saved.markers.length > 0 && <p>{`Replaced with markers: ${saved.markers.join(", ")}`}</p>}
-          </Alert>
-        )}
         {refusal && (
           <Alert variant="destructive">
             {refusal.kind === "message" && refusal.text}

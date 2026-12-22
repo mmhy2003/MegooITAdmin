@@ -15,6 +15,7 @@ EntryState = Literal["verified", "unreviewed"]  # = models.ENTRY_STATES
 AuthorType = Literal["human", "agent"]  # = models.AUTHOR_TYPES
 MAX_TAGS = 10
 MAX_SERVERS = 50
+MAX_TITLE = 200
 MAX_BODY = 65536  # the vault door's limit for one text
 
 
@@ -29,7 +30,7 @@ def clean_kb_tags(values: list[str]) -> list[str]:
     return tags
 
 
-Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_TITLE)]
 Body = Annotated[str, StringConstraints(min_length=1, max_length=MAX_BODY)]
 KbTags = Annotated[list[str], AfterValidator(clean_kb_tags)]
 ServerIds = Annotated[list[UUID], Field(max_length=MAX_SERVERS)]

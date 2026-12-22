@@ -136,3 +136,19 @@ async def test_markers_already_in_the_text_are_not_counted_as_written(group):
 
     assert cleaned.body == "Old [REDACTED:OLD] stays"
     assert (cleaned.redacted, cleaned.markers) == (0, [])
+
+
+@pytest.mark.parametrize(
+    ("title", "body"),
+    [
+        ("x" * (200 - len(GROUP_KEY)) + GROUP_KEY, "Body"),
+        ("Title", "x" * (65536 - len(GROUP_KEY)) + GROUP_KEY),
+    ],
+    ids=["title", "body"],
+)
+async def test_a_write_its_markers_take_over_the_limit_is_refused(group, title, body):
+    # [REDACTED:GROUP_KEY] is longer than the value it replaces: the text was within the limit as typed, not as stored.
+    with pytest.raises(HTTPException) as raised:
+        await clean(group, title, body, [], mask=False)
+
+    assert (raised.value.status_code, raised.value.detail) == (422, "too_long")

@@ -93,6 +93,29 @@ describe("EntryPage", () => {
     expect(screen.getByRole("tab", { name: "Read" })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("says the version a save wrote and the markers it wrote, as the editor asked", async () => {
+    mockApi();
+    query("saved=3&marker=DB_PASSWORD&marker=API_TOKEN");
+    render(<EntryPage entryId="e1" />);
+
+    expect(await screen.findByText("Saved as version 3")).toBeInTheDocument();
+    expect(screen.getByText("Replaced with markers: DB_PASSWORD, API_TOKEN")).toBeInTheDocument();
+  });
+
+  it("says nothing of a save when it was not opened by one", async () => {
+    mockApi();
+    query("saved=3");
+    const { unmount } = render(<EntryPage entryId="e1" />);
+    expect(await screen.findByText("Saved as version 3")).toBeInTheDocument();
+    expect(screen.queryByText(/Replaced with markers/)).toBeNull();
+    unmount();
+
+    query("");
+    render(<EntryPage entryId="e1" />);
+    await screen.findByRole("heading", { name: ENTRY.title });
+    expect(screen.queryByText(/Saved as version/)).toBeNull();
+  });
+
   it("shows the side panel's values", async () => {
     mockApi();
     render(<EntryPage entryId="e1" />);

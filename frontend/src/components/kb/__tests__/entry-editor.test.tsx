@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRouter } from "next/navigation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -150,7 +150,7 @@ describe("EntryEditor", () => {
     expect(within(preview).getByText("nginx", { selector: "strong" })).toBeInTheDocument();
   });
 
-  it("creates an entry and says its version and the markers written", async () => {
+  it("creates an entry and opens it with its version and the markers written", async () => {
     mockApi({ save: () => saved({ id: "e9", current_version: 1, markers: ["DB_PASSWORD", "API_TOKEN"] }) });
     const user = userEvent.setup();
     render(<EntryEditor />);
@@ -161,8 +161,9 @@ describe("EntryEditor", () => {
     fireEvent.change(text(), { target: { value: "Clean /var/log." } });
     await user.click(screen.getByRole("button", { name: "Save" }));
 
-    expect(await screen.findByText("Saved as version 1")).toBeInTheDocument();
-    expect(screen.getByText("Replaced with markers: DB_PASSWORD, API_TOKEN")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(push).toHaveBeenCalledWith("/knowledge-base/e9?saved=1&marker=DB_PASSWORD&marker=API_TOKEN"),
+    );
     expect(saves()).toEqual([
       {
         path: "/kb/entries",
@@ -177,7 +178,6 @@ describe("EntryEditor", () => {
         },
       },
     ]);
-    expect(push).toHaveBeenCalledWith("/knowledge-base/e9");
   });
 
   it("refuses a server that is not in the group", async () => {
@@ -189,7 +189,7 @@ describe("EntryEditor", () => {
     expect(screen.getByText("No server named db-01 in this group.")).toBeInTheDocument();
   });
 
-  it("changes an entry from its current version and says the new version", async () => {
+  it("changes an entry from its current version and opens it with the new version", async () => {
     mockApi({ save: () => saved() });
     const user = userEvent.setup();
     render(<EntryEditor entryId="e1" />);
@@ -197,8 +197,7 @@ describe("EntryEditor", () => {
     await screen.findByDisplayValue(ENTRY.title);
     await user.click(screen.getByRole("button", { name: "Save" }));
 
-    expect(await screen.findByText("Saved as version 2")).toBeInTheDocument();
-    expect(screen.queryByText(/Replaced with markers/)).toBeNull();
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/knowledge-base/e1?saved=2"));
     expect(saves()).toEqual([
       {
         path: "/kb/entries/e1",
@@ -206,7 +205,6 @@ describe("EntryEditor", () => {
         body: { title: ENTRY.title, body: ENTRY.body, tags: ["nginx"], server_ids: [WEB.id], base_version: 1 },
       },
     ]);
-    expect(push).toHaveBeenCalledWith("/knowledge-base/e1");
   });
 
   it("shows a refused save's places, and Mask them writes the marker over each", async () => {
@@ -298,6 +296,7 @@ describe("EntryEditor", () => {
   it.each([
     ["secret_in_tags", 422, "A tag looks like a secret."],
     ["evidence_unclosed", 422, "A server output block is never closed."],
+    ["too_long", 422, "With the markers written in, the title or the text is too long. Shorten it, then save again."],
     ["redaction_unavailable", 503, "The vault could not check this text. Nothing was saved; try again."],
     ["profile_needs_one_server", 422, "profile_needs_one_server"],
   ])("says why a save was refused: %s", async (detail, status, message) => {
