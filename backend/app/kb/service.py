@@ -7,28 +7,40 @@ Authors are not rights-checked here: the routes' guards do that for persons, and
 of a refused save."""
 
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select, true, tuple_
 from sqlalchemy import delete as delete_rows
-from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.deps import NOT_FOUND
-from app.access.permissions import Access
+from app.access.permissions import Access, GroupRole
 from app.agents.models import AgentSession
 from app.audit import Actor, Event, Person, Source, Target, changes, record
+from app.audit.search import escape
 from app.auth import clock
 from app.auth.models import User
 from app.inventory.models import Server, ServerGroup
 from app.kb import actions, evidence, redaction
 from app.kb.models import KbEntry, KbEntryServer, KbVersion
-from app.kb.schemas import MAX_SERVERS
+from app.kb.schemas import (
+    MAX_SERVERS,
+    EntryDetailOut,
+    EntryOut,
+    EntryPageOut,
+    ReviewOut,
+    ServerRef,
+    VerificationOut,
+    VersionDetailOut,
+    VersionOut,
+)
 
 STALE_AFTER = timedelta(days=180)
+PAGE = 100
 WRITABLE_TYPES = ("server_profile", "resolution", "runbook")
 PROFILE_KEY = "kb_entries_profile_server_id_key"
 
@@ -261,6 +273,242 @@ async def _flush_profile(db: AsyncSession, entry: KbEntry) -> None:
         await db.rollback()
         existing = await db.scalar(select(KbEntry.id).where(KbEntry.profile_server_id == server_id))
         raise _profile_exists(existing) from None
+
+
+def can_read(access: Access, group_id: UUID | None) -> bool:
+    """Everyone signed in reads a platform entry; a group's entry is read by those who see the group."""
+    return group_id is None or access.sees(group_id)
+
+
+def can_manage(access: Access, group_id: UUID | None) -> bool:
+    """An Owner manages a platform entry; a group's entry is managed by an Owner and the group's Admins."""
+    return access.is_owner if group_id is None else access.manages(group_id)
+
+
+def is_stale(entry: KbEntry, now: datetime) -> bool:
+    """A verified entry whose last verification is more than STALE_AFTER old. The same rule as _stale()."""
+    return entry.state == "verified" and entry.last_verified_at < now - STALE_AFTER
+
+
+def _stale(now: datetime) -> ColumnElement[bool]:
+    return and_(KbEntry.state == "verified", KbEntry.last_verified_at < now - STALE_AFTER)
+
+
+@dataclass(frozen=True)
+class EntryFilters:
+    q: str | None = None  # in the title or a tag, without regard to case
+    type: str | None = None
+    state: str | None = None  # verified (stale ones too), unreviewed or stale
+    group: UUID | None = None
+    server: UUID | None = None
+    tag: str | None = None
+
+
+def _readable(access: Access) -> ColumnElement[bool]:
+    """The entries the person reads: every one when they see every group, else platform entries and their groups'."""
+    visible = access.visible_group_ids()
+    if visible is None:
+        return true()
+    return or_(KbEntry.server_group_id.is_(None), KbEntry.server_group_id.in_(visible))
+
+
+def _filtered(filters: EntryFilters, now: datetime) -> list[ColumnElement[bool]]:
+    conditions: list[ColumnElement[bool]] = []
+    if filters.q and filters.q.strip():
+        pattern = f"%{escape(filters.q.strip())}%"
+        tag = func.unnest(KbEntry.tags).column_valued("tag")
+        conditions.append(
+            or_(KbEntry.title.ilike(pattern, escape="\\"), exists(select(tag).where(tag.ilike(pattern, escape="\\"))))
+        )
+    if filters.type is not None:
+        conditions.append(KbEntry.type == filters.type)
+    if filters.state == "stale":
+        conditions.append(_stale(now))
+    elif filters.state is not None:
+        conditions.append(KbEntry.state == filters.state)
+    if filters.group is not None:
+        conditions.append(KbEntry.server_group_id == filters.group)
+    if filters.server is not None:
+        linked = select(KbEntryServer.entry_id).where(KbEntryServer.server_id == filters.server)
+        conditions.append(KbEntry.id.in_(linked))
+    if filters.tag is not None:
+        conditions.append(KbEntry.tags.contains([filters.tag.strip().lower()]))
+    return conditions
+
+
+async def list_entries(db: AsyncSession, access: Access, filters: EntryFilters, page: int) -> EntryPageOut:
+    """One page of the entries the person reads that match the filters, newest updated first."""
+    now = clock.now()
+    query = (
+        select(KbEntry)
+        .where(_readable(access), *_filtered(filters, now))
+        .order_by(KbEntry.updated_at.desc(), KbEntry.id)
+        .limit(PAGE + 1)
+        .offset((page - 1) * PAGE)
+    )
+    entries = list(await db.scalars(query))
+    return EntryPageOut(items=await _outs(db, access, entries[:PAGE], now), has_more=len(entries) > PAGE)
+
+
+async def review_queue(db: AsyncSession, access: Access) -> ReviewOut:
+    """The unreviewed entries (newest first) and the stale ones (oldest verification first) of the groups the person
+    manages, and platform entries for an Owner. Interaction summaries never wait here."""
+    if access.is_owner:
+        managed: ColumnElement[bool] = true()
+    else:
+        groups = [group_id for group_id, grant in access.groups.items() if grant.role == GroupRole.ADMIN]
+        if not groups:
+            return ReviewOut(unreviewed=[], stale=[])
+        managed = KbEntry.server_group_id.in_(groups)
+    now = clock.now()
+    queued = select(KbEntry).where(managed, KbEntry.type != "interaction_summary")
+    unreviewed = await db.scalars(
+        queued.where(KbEntry.state == "unreviewed").order_by(KbEntry.updated_at.desc(), KbEntry.id)
+    )
+    stale = await db.scalars(queued.where(_stale(now)).order_by(KbEntry.last_verified_at, KbEntry.id))
+    return ReviewOut(
+        unreviewed=await _outs(db, access, list(unreviewed), now),
+        stale=await _outs(db, access, list(stale), now),
+    )
+
+
+async def read_entry(db: AsyncSession, access: Access, entry_id: UUID) -> EntryDetailOut:
+    """The entry with its current body. One the person may not read answers 404, as a missing one."""
+    entry = await _readable_entry(db, access, entry_id)
+    [out] = await _outs(db, access, [entry], clock.now())
+    current = await db.get(KbVersion, (entry.id, entry.current_version))
+    return EntryDetailOut(**out.model_dump(), body=current.body)
+
+
+async def list_versions(db: AsyncSession, access: Access, entry_id: UUID) -> list[VersionOut]:
+    """The entry's versions, newest first."""
+    entry = await _readable_entry(db, access, entry_id)
+    versions = list(
+        await db.scalars(select(KbVersion).where(KbVersion.entry_id == entry.id).order_by(KbVersion.number.desc()))
+    )
+    existing = await _existing_servers(db, versions)
+    return [VersionOut(**_version_fields(version, existing)) for version in versions]
+
+
+async def read_version(db: AsyncSession, access: Access, entry_id: UUID, number: int) -> VersionDetailOut:
+    """One version of the entry, with its body."""
+    entry = await _readable_entry(db, access, entry_id)
+    version = await db.get(KbVersion, (entry.id, number))
+    if version is None:
+        raise HTTPException(404, NOT_FOUND)
+    existing = await _existing_servers(db, [version])
+    return VersionDetailOut(**_version_fields(version, existing), body=version.body)
+
+
+async def _readable_entry(db: AsyncSession, access: Access, entry_id: UUID) -> KbEntry:
+    entry = await db.get(KbEntry, entry_id)
+    if entry is None or not can_read(access, entry.server_group_id):
+        raise HTTPException(404, NOT_FOUND)
+    return entry
+
+
+async def _existing_servers(db: AsyncSession, versions: list[KbVersion]) -> set[str]:
+    """The IDs, as stored in the versions, of their servers that still exist."""
+    ids = {server["id"] for version in versions for server in version.servers}
+    if not ids:
+        return set()
+    return {str(server_id) for server_id in await db.scalars(select(Server.id).where(Server.id.in_(ids)))}
+
+
+def _version_fields(version: KbVersion, existing: set[str]) -> dict[str, Any]:
+    """A version's answer without its body. A server deleted since keeps its name and has no ID to link to."""
+    servers = [ServerRef(id=s["id"] if s["id"] in existing else None, name=s["name"]) for s in version.servers]
+    return {
+        "number": version.number,
+        "title": version.title,
+        "tags": list(version.tags),
+        "servers": servers,
+        "author_type": version.author_type,
+        "author_name": version.author_name,
+        "created_at": version.created_at,
+        "redacted": version.redacted,
+        "masked": version.masked,
+        "restored_from": version.restored_from,
+        "verified_at": version.verified_at,
+        "verified_by_name": version.verified_by_name,
+    }
+
+
+async def _outs(db: AsyncSession, access: Access, entries: list[KbEntry], now: datetime) -> list[EntryOut]:
+    """The entries' answers, in their order, with what each needs read in three queries for them all."""
+    if not entries:
+        return []
+    ids = [entry.id for entry in entries]
+    group_ids = {entry.server_group_id for entry in entries} - {None}
+    groups = dict(
+        (await db.execute(select(ServerGroup.id, ServerGroup.name).where(ServerGroup.id.in_(group_ids)))).all()
+    )
+    wanted = {(entry.id, entry.current_version) for entry in entries} | {
+        (entry.id, entry.last_verified_version) for entry in entries if entry.last_verified_version is not None
+    }
+    query = select(KbVersion).where(tuple_(KbVersion.entry_id, KbVersion.number).in_(wanted))
+    versions = {(version.entry_id, version.number): version for version in await db.scalars(query)}
+    servers: dict[UUID, list[ServerRef]] = {entry_id: [] for entry_id in ids}
+    linked = await db.execute(
+        select(KbEntryServer.entry_id, Server.id, Server.name)
+        .join(Server, Server.id == KbEntryServer.server_id)
+        .where(KbEntryServer.entry_id.in_(ids))
+        .order_by(func.lower(Server.name), Server.id)
+    )
+    for entry_id, server_id, name in linked:
+        servers[entry_id].append(ServerRef(id=server_id, name=name))
+    return [
+        _out(
+            entry,
+            groups.get(entry.server_group_id),
+            servers[entry.id],
+            versions[(entry.id, entry.current_version)],
+            versions.get((entry.id, entry.last_verified_version)),
+            access,
+            now,
+        )
+        for entry in entries
+    ]
+
+
+def _out(
+    entry: KbEntry,
+    group_name: str | None,
+    servers: list[ServerRef],
+    author_version: KbVersion,
+    verified_version: KbVersion | None,
+    access: Access,
+    now: datetime,
+) -> EntryOut:
+    """An entry's answer: its author and counts are its current version's, its last verification names who verified
+    the version `last_verified_version`."""
+    last_verified = None
+    if entry.last_verified_at is not None:
+        last_verified = VerificationOut(
+            at=entry.last_verified_at,
+            by_name=None if verified_version is None else verified_version.verified_by_name,
+            version=entry.last_verified_version,
+        )
+    return EntryOut(
+        id=entry.id,
+        group_id=entry.server_group_id,
+        group_name=group_name,
+        type=entry.type,
+        title=entry.title,
+        tags=list(entry.tags),
+        servers=servers,
+        state=entry.state,
+        stale=is_stale(entry, now),
+        last_verified=last_verified,
+        current_version=entry.current_version,
+        author_type=author_version.author_type,
+        author_name=author_version.author_name,
+        redacted=author_version.redacted,
+        masked=author_version.masked,
+        created_at=entry.created_at,
+        updated_at=entry.updated_at,
+        can_manage=can_manage(access, entry.server_group_id),
+    )
 
 
 def _fields(entry: KbEntry, version: KbVersion) -> dict[str, Any]:
