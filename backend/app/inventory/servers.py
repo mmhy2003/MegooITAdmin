@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import HTTPException, Request
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.permissions import Access, Permission
@@ -29,6 +29,7 @@ from app.inventory.server_schemas import (
     ServerOut,
     ServerPatch,
 )
+from app.kb.models import KbEntry, KbEntryServer
 from app.ssh import hostkeys
 from app.vault.server_grants import release_server
 
@@ -289,10 +290,13 @@ async def update_server(
         }
         server.host_key = server.host_key_pinned_at = server.host_key_changed_at = None
         server.host_key_offered = server.host_key_offered_at = None
-    # A move takes the server out of its old group's secrets; the trigger of migration 0020 is the backstop.
+    # A move takes the server out of its old group's secrets; the trigger of migration 0020 is the backstop. It also
+    # leaves the old group's entries: a profile of it stays there without a server. server.moved records it all.
     secret_events = []
     if target is not group:
         secret_events = await release_server(db, request, user, server, group_secrets_only=True)
+        await db.execute(delete(KbEntryServer).where(KbEntryServer.server_id == server.id))
+        await db.execute(update(KbEntry).where(KbEntry.profile_server_id == server.id).values(profile_server_id=None))
     for field, value in after.items():
         setattr(server, field, value)
     server.server_group_id = target.id

@@ -16,6 +16,7 @@ from app.core.db import flush_refusing, flush_unique
 from app.inventory import actions
 from app.inventory.models import Server, ServerGroup
 from app.inventory.schemas import ServerGroupIn, ServerGroupOut, ServerGroupPatch
+from app.kb.models import KbEntry
 from app.logs.allowlist import STARTER_PATTERNS, patterns_of, starter_rows
 from app.remote.policy import policy_of
 from app.users import actions as user_actions
@@ -145,7 +146,7 @@ async def update_group(
 
 async def delete_group(db: AsyncSession, request: Request, owner: User, group_id: UUID) -> None:
     """Deletes the group and the roles in it: one grant_removed per person, by name, then the deletion.
-    A group that holds a server or a secret: 409."""
+    A group that holds a server, a secret or a knowledge base entry: 409."""
     group = await db.scalar(select(ServerGroup).where(ServerGroup.id == group_id).with_for_update())
     if group is None:
         raise HTTPException(404, "not_found")
@@ -153,6 +154,8 @@ async def delete_group(db: AsyncSession, request: Request, owner: User, group_id
         raise HTTPException(409, "group_has_servers")
     if await db.scalar(select(func.count()).select_from(Secret).where(Secret.server_group_id == group.id)):
         raise HTTPException(409, "group_has_secrets")
+    if await db.scalar(select(func.count()).select_from(KbEntry).where(KbEntry.server_group_id == group.id)):
+        raise HTTPException(409, "group_has_kb_entries")
     query = (
         select(RoleGrant, User)
         .join(User, User.id == RoleGrant.user_id)
@@ -178,12 +181,13 @@ async def delete_group(db: AsyncSession, request: Request, owner: User, group_id
     for grant, _ in grants:
         await db.delete(grant)
     await db.delete(group)
-    # A server registered or a secret created in the group meanwhile: only the foreign keys see it.
+    # A server registered, or a secret or an entry created, in the group meanwhile: only the foreign keys see it.
     await flush_refusing(
         db,
         {
             "servers_server_group_id_fkey": (409, "group_has_servers"),
             "secrets_server_group_id_fkey": (409, "group_has_secrets"),
+            "kb_entries_server_group_id_fkey": (409, "group_has_kb_entries"),
         },
     )
     for event in [*events, deleted]:

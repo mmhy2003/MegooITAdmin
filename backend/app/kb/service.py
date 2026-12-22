@@ -127,7 +127,7 @@ async def restore(db: AsyncSession, person: PersonAuthor, entry_id: UUID, versio
     if old is None:
         raise HTTPException(404, NOT_FOUND)
     links = list(await db.scalars(select(KbEntryServer.server_id).where(KbEntryServer.entry_id == entry.id)))
-    # A profile whose server was deleted or moved has no link left, and is refused like any save of it.
+    # A profile whose server was deleted or moved has no link left, and is restored without one, like any save of it.
     links = await _links(db, entry, links)
     draft = Draft(title=old.title, body=old.body, tags=list(old.tags), server_ids=links)
     before = _fields(entry, await db.get(KbVersion, (entry.id, entry.current_version)))
@@ -168,8 +168,9 @@ async def _locked(db: AsyncSession, entry_id: UUID) -> KbEntry:
 
 
 async def _links(db: AsyncSession, entry: KbEntry, ids: list[UUID]) -> list[UUID]:
-    """The servers to link, once each in the order sent, checked against the entry's group and type. A server profile
-    links one server, which no other entry may have as its profile."""
+    """The servers to link, once each in the order sent, checked against the entry's group and type. A new server
+    profile links one server, which no other entry may have as its profile; a change of a profile links one or none,
+    as a profile whose server was moved or deleted is a normal entry of its group."""
     wanted = list(dict.fromkeys(ids))
     if len(wanted) > MAX_SERVERS:
         raise HTTPException(422, "too_many_servers")
@@ -180,9 +181,10 @@ async def _links(db: AsyncSession, entry: KbEntry, ids: list[UUID]) -> list[UUID
         if await db.scalar(query) != len(wanted):
             raise HTTPException(422, "unknown_server")
     if entry.type == "server_profile":
-        if len(wanted) != 1:
+        if len(wanted) > 1 or (not wanted and entry.current_version == 0):
             raise HTTPException(422, "profile_needs_one_server")
-        await _profile_free(db, entry, wanted[0])
+        if wanted:
+            await _profile_free(db, entry, wanted[0])
     return wanted
 
 
@@ -249,7 +251,7 @@ async def _save(
     entry.embedding = None
     entry.updated_at = now
     if entry.type == "server_profile":
-        entry.profile_server_id = draft.server_ids[0]
+        entry.profile_server_id = draft.server_ids[0] if draft.server_ids else None
     if number == 1:
         entry.created_at = now
         db.add(entry)
