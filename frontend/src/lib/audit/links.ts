@@ -10,6 +10,8 @@ export type EventLinks = {
   recording: string | null;
   approval: string | null;
   server: string | null;
+  /** The knowledge base entry the event is about. */
+  entry: string | null;
   output: boolean;
   change: boolean;
   chain: boolean;
@@ -46,6 +48,7 @@ export function linksOf(e: AuditEvent, reader: Reader): EventLinks {
     recording: ids.remoteSession !== null && platform ? `/audit/sessions/${ids.remoteSession}?at=${at}` : null,
     approval: ids.toolCall !== null ? `/approvals?proposal=${ids.toolCall}` : null,
     server: server !== null ? `/servers/${server}` : null,
+    entry: e.target?.type === "kb_entry" && e.target.id ? `/knowledge-base/${e.target.id}` : null,
     output: ids.execution !== null,
     change: e.change !== null,
     chain: Object.values(ids).some((id) => id !== null),

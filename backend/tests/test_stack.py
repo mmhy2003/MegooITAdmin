@@ -8,6 +8,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -1051,6 +1052,61 @@ def test_the_logs_page_answers_and_a_shared_view_reaches_another_reader(owner):
         response = client.get("/api/log-views")
         assert response.status_code == 200, response.text
         assert [(v["name"], v["is_mine"], v["can_edit"]) for v in response.json()] == [("Stack view", False, False)]
+
+
+def test_the_knowledge_base_redacts_and_queues_through_caddy(owner):
+    # The task's done-when on the real stack: an Admin's entry is redacted through the vault door and verified; an
+    # agent's entry waits in the review queue until the Admin verifies it.
+    response = owner.post("/api/server-groups", json={"name": "kb-stack"})
+    assert response.status_code == 200, response.text
+    group_id = response.json()["id"]
+    server = {"name": "stack-kb-01", "address": "10.0.0.1", "group_id": group_id, "os": "linux", "port": 22}
+    response = owner.post("/api/servers", json=server)
+    assert response.status_code == 200, response.text
+    server_id = response.json()["id"]
+    value = "kb-stack-" + secrets.token_hex(8)
+    secret = {"name": "KB_STACK_KEY", "group_id": group_id, "type": "api_token", "value": value,
+              "server_ids": [server_id]}
+    response = owner.post("/api/secrets", json=secret)
+    assert response.status_code == 201, response.text
+
+    grants = [{"group_id": group_id, "role": "admin"}]
+    with _invited_client(owner, "Kira", "kira@stack.invalid", grants) as (_, client):
+        entry = {"group_id": group_id, "type": "runbook", "title": "Rotate the API token",
+                 "body": f"Call the API with {value} as the token.", "server_ids": [server_id]}
+        response = client.post("/api/kb/entries", json=entry)
+        assert response.status_code == 201, response.text
+        response = client.get(f"/api/kb/entries/{response.json()['id']}")
+        assert response.status_code == 200, response.text
+        written = response.json()
+        assert "[REDACTED:KB_STACK_KEY]" in written["body"] and value not in written["body"]
+        assert written["state"] == "verified"
+
+        session_id, entry_id = uuid4(), uuid4()
+        UUID(group_id)  # only a UUID goes into the SQL
+        _owner_sql(
+            "INSERT INTO agent_sessions (id, user_id, profile_name, backend, started_at) "
+            f"SELECT '{session_id}', id, 'Stack KB agent', 'litellm', now() FROM users WHERE email = '{OWNER_EMAIL}'"
+        )
+        _owner_sql(
+            "INSERT INTO kb_entries (id, server_group_id, type, title, current_version, state) "
+            f"VALUES ('{entry_id}', '{group_id}', 'resolution', 'Freed disk space', 1, 'unreviewed')"
+        )
+        _owner_sql(
+            "INSERT INTO kb_versions (entry_id, number, title, body, tags, servers, author_type, agent_session_id, "
+            f"author_name) VALUES ('{entry_id}', 1, 'Freed disk space', 'Removed old logs.', '{{}}', '[]', 'agent', "
+            f"'{session_id}', 'Stack KB agent')"
+        )
+        response = client.get("/api/kb/review")
+        assert response.status_code == 200, response.text
+        assert [e["id"] for e in response.json()["unreviewed"]] == [str(entry_id)]
+        response = client.post(f"/api/kb/entries/{entry_id}/verify", json={"version": 1})
+        assert response.status_code == 200, response.text
+        response = client.get("/api/kb/review")
+        assert response.status_code == 200, response.text
+        assert str(entry_id) not in [e["id"] for e in response.json()["unreviewed"] + response.json()["stale"]]
+
+        assert client.get("/knowledge-base").status_code == 200
 
 
 def _owner_sql(sql: str) -> str:

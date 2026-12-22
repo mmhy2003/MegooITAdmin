@@ -119,6 +119,25 @@ describe("EventPanel", () => {
     expect(within(dialog).queryByRole("link", { name: "Recording at this moment" })).not.toBeInTheDocument();
   });
 
+  it("links an entry's event to the entry's page", async () => {
+    api.readEvent.mockResolvedValue({
+      ...EVENT,
+      action: "kb.entry_verified",
+      category: "knowledge",
+      target: { type: "kb_entry", id: "kb-1", name: "Disk cleanup" },
+      context: {},
+    });
+    renderPanel(OWNER);
+    const open = await within(panel()).findByRole("link", { name: "Open entry" });
+    expect(open).toHaveAttribute("href", "/knowledge-base/kb-1");
+  });
+
+  it("offers no entry link for other events", async () => {
+    renderPanel(OWNER);
+    await within(panel()).findByText("execution.finished");
+    expect(within(panel()).queryByRole("link", { name: "Open entry" })).not.toBeInTheDocument();
+  });
+
   it("gives the session's person the transcript", async () => {
     renderPanel(ADA);
     expect(await within(panel()).findByRole("link", { name: "Transcript" })).toBeInTheDocument();
