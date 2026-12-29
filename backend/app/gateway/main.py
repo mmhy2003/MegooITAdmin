@@ -31,6 +31,7 @@ from app.gateway import audit, dispatch, tokens
 from app.gateway.classifier import DecisionModel
 from app.gateway.decision import DecisionModels
 from app.gateway.dispatch import CallContext, ToolSpec
+from app.gateway.embedding import EmbeddingModels
 from app.gateway.executor_door import ExecutorDoor
 from app.gateway.identity import INVALID_TOKEN, Refused, identify
 from app.gateway.tools import TOOLS
@@ -153,6 +154,7 @@ def call_tool(sessions: async_sessionmaker[AsyncSession], tools: Mapping[str, To
             model=state.model or await state.decision_models.model_now(),
             caller_gone=request.state.caller_gone,
             door=state.door,
+            embedding=state.embedding_models,
         )
         answer = await dispatch.call(
             sessions,
@@ -207,6 +209,7 @@ def create_app(
     app.state.sessions = sessions
     app.state.model = model
     app.state.decision_models = DecisionModels(sessions)
+    app.state.embedding_models = EmbeddingModels(sessions)
     app.state.door = door or ExecutorDoor(settings.executor_url, settings.executor_token)
 
     @app.get("/health")

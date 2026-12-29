@@ -7,8 +7,8 @@
 8. the answer, only after the commit.
 
 This is the only writer of tool_calls. A call whose record cannot be written gets no data: a tool call never answers
-without its record. The log holds the agent session, the tool, the outcome and the duration, never a token, an
-argument's value or an answer."""
+without its record. A tool can say what of its arguments the row and the event keep. The log holds the agent session,
+the tool, the outcome and the duration, never a token, an argument's value or an answer."""
 
 import asyncio
 import dataclasses
@@ -34,6 +34,7 @@ from app.gateway.identity import NOT_VISIBLE, Identity
 from app.inventory.models import Server
 
 if TYPE_CHECKING:
+    from app.gateway.embedding import EmbeddingModels
     from app.gateway.proposals import Plan
 
 logger = logging.getLogger("app.gateway")
@@ -47,9 +48,11 @@ RECORD_ERRORS = (AuditChainBusy, SQLAlchemyError, OSError)
 @dataclass(frozen=True)
 class ToolResult:
     answer: dict[str, Any]  # JSON-ready: times are already strings
-    counts: dict[str, int]  # what the answer holds, for the event: {"servers": 3}
+    counts: dict[str, int | str]  # what the answer holds, for the event: {"servers": 3}
     truncated: bool = False
     server: Server | None = None  # the one server the call named, for the event's target and group
+    group_id: UUID | None = None  # the group the call was about, when it named no single server
+    recorded: dict[str, Any] = field(default_factory=dict)  # what the tool learned of its arguments, kept with them
 
 
 @dataclass(frozen=True)
@@ -63,30 +66,46 @@ class ToolSpec:
     refusal_of: Callable[[ValidationError], str | None] | None = None
     # A tool that proposes work on servers has a plan instead of `run`: its steps, which people approve.
     plan: Callable[[AsyncSession, Identity, Any, DecisionModel | None], Awaitable["Plan"]] | None = None
+    # A read tool that needs the call's context has this instead of `run`.
+    run_in: Callable[[AsyncSession, Identity, Any, datetime, "CallContext"], Awaitable[ToolResult]] | None = None
+    # What of the arguments as sent is kept in the row and the event; without it, all of them. It must take any
+    # arguments, also ones the schema refuses. For `run` and `run_in`: a proposal keeps its arguments whole.
+    recorded: Callable[[dict[str, Any]], dict[str, Any]] | None = None
 
 
 class ToolRefused(Exception):
-    """The tool cannot answer. `blocked` when the call named a server the session may not work on: the agent gets the
-    reason, as for a server that does not exist, and the record says it was blocked, with `detail` saying why."""
+    """The tool cannot answer. `blocked` when the call named a server, or an entry of the knowledge base, that the
+    session may not work on: the agent gets the reason, as for one that does not exist, and the record says it was
+    blocked, with `detail` saying why. `group_id` is the group the call was about, when it named no single server."""
 
     def __init__(
-        self, reason: str, *, blocked: bool = False, server: Server | None = None, detail: str = NOT_VISIBLE
+        self,
+        reason: str,
+        *,
+        blocked: bool = False,
+        server: Server | None = None,
+        detail: str = NOT_VISIBLE,
+        entry_id: UUID | None = None,
+        group_id: UUID | None = None,
     ):
         super().__init__(reason)
         self.reason = reason
         self.blocked = blocked
         self.server = server
         self.detail = detail
+        self.entry_id = entry_id
+        self.group_id = group_id
 
 
 @dataclass(frozen=True)
 class CallContext:
-    """What a call that proposes work needs beyond its record: the decision model now, the event the door sets when
-    the caller goes away, and the executor's door."""
+    """What a call may need beyond its record. One that proposes work: the decision model now, the event the door sets
+    when the caller goes away, and the executor's door. A read tool with `run_in`: the embedding model's settings."""
 
     model: DecisionModel | None
     caller_gone: asyncio.Event
     door: ExecutorDoor
+    embedding: "EmbeddingModels | None" = None
 
 
 @dataclass(frozen=True)
@@ -104,6 +123,8 @@ class _Outcome:
     event_detail: dict[str, Any]
     server: Server | None
     answer: Answer
+    group_id: UUID | None = None  # for the event's context, when there is no server
+    recorded: dict[str, Any] = field(default_factory=dict)  # kept in the row with the arguments
 
 
 def _tools() -> Mapping[str, ToolSpec]:
@@ -135,7 +156,7 @@ async def call(
                 raise RuntimeError(f"{spec.name} proposes work and needs the call's context")
             answer, outcome = await proposals.propose(sessions, identity, spec, sent, source, context)
         else:
-            answer, outcome = await _run(sessions, identity, spec, sent, source)
+            answer, outcome = await _run(sessions, identity, spec, sent, source, context)
     except RECORD_ERRORS as exc:
         logger.warning("tool call session=%s tool=%s: the record failed: %s", identity.session_id, name[:64], exc)
         answer, outcome = Answer(False, {"error": RECORD_FAILED}), RECORD_FAILED
@@ -177,12 +198,17 @@ async def _run(
     spec: ToolSpec,
     sent: dict[str, Any],
     source: Source,
+    context: CallContext | None,
 ) -> tuple[Answer, str]:
     now = datetime.now(UTC)
+    kept = sent if spec.recorded is None else spec.recorded(sent)
     async with sessions() as db:
         try:
-            outcome = await _outcome(db, identity, spec, sent, now)
-            row_id = await _write(db, identity, spec.name, sent, spec.risk_class, outcome, None, source, now=now)
+            outcome = await _outcome(db, identity, spec, sent, kept, now, context)
+            arguments = kept | outcome.recorded
+            row_id = await _write(
+                db, identity, spec.name, arguments, spec.risk_class, outcome, outcome.group_id, source, now=now
+            )
             await db.commit()
         except RECORD_ERRORS:
             await db.rollback()
@@ -297,16 +323,21 @@ def invalid_outcome(spec: ToolSpec, sent: dict[str, Any], error: ValidationError
 
 
 def refused_outcome(spec_name: str, refused: ToolRefused) -> _Outcome:
-    """A tool that cannot answer: failed with its reason, or blocked for a server the session may not work on."""
+    """A tool that cannot answer: failed with its reason, or blocked for a server or an entry the session may not work
+    on."""
     if refused.blocked:
-        server_id = str(refused.server.id) if refused.server is not None else None
+        if refused.entry_id is not None:
+            named = {"entry_id": str(refused.entry_id)}
+        else:
+            named = {"server_id": str(refused.server.id) if refused.server is not None else None}
         return _Outcome(
             state="blocked",
             detail=refused.detail,
             action=audit.TOOL_CALL_BLOCKED,
-            event_detail={"tool": spec_name, "reason": refused.detail, "server_id": server_id},
+            event_detail={"tool": spec_name, "reason": refused.detail, **named},
             server=refused.server,
             answer=Answer(False, {"error": refused.reason}),
+            group_id=refused.group_id,
         )
     return _Outcome(
         state="failed",
@@ -315,30 +346,46 @@ def refused_outcome(spec_name: str, refused: ToolRefused) -> _Outcome:
         event_detail={"tool": spec_name, "reason": refused.reason},
         server=refused.server,
         answer=Answer(False, {"error": refused.reason}),
+        group_id=refused.group_id,
     )
 
 
 async def _outcome(
-    db: AsyncSession, identity: Identity, spec: ToolSpec, sent: dict[str, Any], now: datetime
+    db: AsyncSession,
+    identity: Identity,
+    spec: ToolSpec,
+    sent: dict[str, Any],
+    kept: dict[str, Any],
+    now: datetime,
+    context: CallContext | None,
 ) -> _Outcome:
+    """Runs a read tool on the arguments as sent. `kept` is what is recorded of them."""
     try:
         args = spec.arguments.model_validate(sent)
     except ValidationError as error:
-        return invalid_outcome(spec, sent, error)
+        return invalid_outcome(spec, kept, error)
     try:
-        result = await spec.run(db, identity, args, now)
+        if spec.run_in is None:
+            result = await spec.run(db, identity, args, now)
+        elif context is None:
+            raise RuntimeError(f"{spec.name} needs the call's context")
+        else:
+            result = await spec.run_in(db, identity, args, now, context)
     except ToolRefused as refused:
         return refused_outcome(spec.name, refused)
+    checked = args.model_dump(mode="json", exclude_none=True) if spec.recorded is None else kept
     return _Outcome(
         state="run",
         detail=None,
         action=audit.TOOL_CALL_RUN,
         event_detail={
             "tool": spec.name,
-            "arguments": args.model_dump(mode="json", exclude_none=True),
+            "arguments": checked | result.recorded,
             **result.counts,
             "truncated": result.truncated,
         },
         server=result.server,
         answer=Answer(True, result.answer),
+        group_id=result.group_id,
+        recorded=result.recorded,
     )
