@@ -6,9 +6,9 @@ A search asks the embedding model for the query's numbers, with no transaction o
 leaves the search by words, and the answer says so. Secret-like text in the arguments is masked before they are
 recorded or sent to the model.
 
-A write goes to any group the session works in, never to the platform's entries, and waits for a person's review. Its
-texts have not been redacted when they arrive, so its record keeps their lengths alone; the entry's own event, in the
-same transaction, names the redacted title."""
+A write goes to any group the session works in and its person may write in, never to the platform's entries, and waits
+for a person's review. Its texts have not been redacted when they arrive, so its record keeps their lengths alone; the
+entry's own event, in the same transaction, names the redacted title."""
 
 import asyncio
 import logging
@@ -29,6 +29,7 @@ from app.embedding.client import EmbeddingFailed
 from app.gateway.dispatch import INVALID_ARGUMENTS, CallContext, ToolRefused, ToolResult, ToolSpec
 from app.gateway.identity import Identity, blocked_in, open_groups
 from app.gateway.tools.common import SERVERS_IN_SEVERAL_GROUPS
+from app.gateway.tools.logs import NOT_ALLOWED
 from app.gateway.tools.servers import Args, ServerRef, _uuid, resolve_server
 from app.inventory.models import Server, ServerGroup
 from app.kb import search, service
@@ -86,7 +87,7 @@ class KbWriteArgs(Args):
             fits = self.base_version is not None and self.type is None and self.group is None
         if not fits:
             raise ValueError("a new entry needs type, title and servers or group; a change entry_id and base_version")
-        if "\x00" in self.body or "\x00" in (self.title or ""):
+        if any("\x00" in text for text in (self.body, self.title or "", self.group or "", *(self.servers or []))):
             raise ValueError("a text cannot hold a NUL character")  # PostgreSQL's text has none
         return self
 
@@ -107,6 +108,12 @@ def _known(arguments: type[BaseModel]) -> Callable[[dict[str, Any]], dict[str, A
     return lambda sent: {name: _masked(sent[name]) for name in arguments.model_fields if name in sent}
 
 
+def _kept_ref(ref: str) -> str:
+    """A server's or group's name as sent, fit for the record: without NUL, which PostgreSQL cannot hold, and masked
+    after that, so that a NUL does not hide a token."""
+    return _masked(ref.replace("\x00", ""))[:MAX_REF]
+
+
 def recorded_write(sent: dict[str, Any]) -> dict[str, Any]:
     """What is kept of a write as it was sent: which entry, group, type and servers it names, and how long its texts
     are. Never a text: it has not been redacted. Takes any arguments, also ones the schema refuses."""
@@ -117,9 +124,9 @@ def recorded_write(sent: dict[str, Any]) -> dict[str, Any]:
     if sent.get("type") in service.WRITABLE_TYPES:
         kept["type"] = sent["type"]
     if isinstance(sent.get("group"), str):
-        kept["group"] = _masked(sent["group"])[:MAX_REF]
+        kept["group"] = _kept_ref(sent["group"])
     if isinstance(sent.get("servers"), list):
-        kept["servers"] = [_masked(ref)[:MAX_REF] for ref in sent["servers"][:MAX_SERVERS] if isinstance(ref, str)]
+        kept["servers"] = [_kept_ref(ref) for ref in sent["servers"][:MAX_SERVERS] if isinstance(ref, str)]
     base = sent.get("base_version")
     if type(base) is int and 1 <= base <= MAX_NUMBER:
         kept["base_version"] = base
@@ -166,6 +173,12 @@ async def _group(db: AsyncSession, identity: Identity, ref: str) -> UUID:
     if blocked is not None:
         raise ToolRefused(GROUP_NOT_FOUND, blocked=True, detail=blocked, group_id=found)
     return found
+
+
+def _may_write(identity: Identity, group_id: UUID) -> bool:
+    """Whether the person is an Owner or has a role in the group. An Auditor sees every group and writes in none; a
+    session opened before they became one goes on."""
+    return identity.access.is_owner or group_id in identity.access.groups
 
 
 async def _embedded(context: CallContext, text: str) -> tuple[search.QueryEmbedding | None, str]:
@@ -267,6 +280,8 @@ async def kb_write(db: AsyncSession, identity: Identity, args: KbWriteArgs, now:
         if len(groups) > 1:
             raise ToolRefused(SERVERS_IN_SEVERAL_GROUPS)
         [group_id] = groups
+    if not _may_write(identity, group_id):
+        raise ToolRefused(NOT_ALLOWED, blocked=True, detail=NOT_ALLOWED, entry_id=args.entry_id, group_id=group_id)
     links = [server.id for server in servers]
     if entry is not None and args.servers is None:
         links = list(await db.scalars(select(KbEntryServer.server_id).where(KbEntryServer.entry_id == entry.id)))

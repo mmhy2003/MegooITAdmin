@@ -180,6 +180,40 @@ async def test_what_the_session_may_not_work_in_answers_as_missing_and_is_record
     assert [event.context["server_group_id"] for event in blocked] == [str(server.server_group_id)] * 3
 
 
+async def test_an_operator_made_auditor_reads_and_no_longer_writes(kb_world):
+    """An Auditor sees every group and writes in none. Their open session goes on, so each write asks again."""
+    inventory = kb_world.inventory
+    servers = (inventory.staging, inventory.production)
+    entries = [await kb_world.write_entry(server.server_group_id) for server in servers]
+    platform = await kb_world.write_entry(None)
+    operator = {"id": inventory.operator}
+    await as_role("DELETE FROM role_grants WHERE user_id = :id", operator)
+    await as_role("UPDATE users SET platform_role = 'auditor' WHERE id = :id", operator)
+
+    for server, group, entry in zip(servers, ("staging", "production"), entries, strict=True):
+        for sent in (
+            {**NEW, "servers": [server.name]},
+            {**NEW, "group": group},
+            {"entry_id": str(entry.id), "base_version": 1, "body": "Mine now."},
+        ):
+            assert await refusal(kb_world, sent, inventory.operator_token) == "not_allowed"
+    change = {"entry_id": str(platform.id), "base_version": 1, "body": "Mine now."}
+    assert await refusal(kb_world, change, inventory.operator_token) == "platform_entry_read_only"
+
+    assert [(row.state, row.detail) for row in await tool_calls()] == [("blocked", "not_allowed")] * 6 + [
+        ("failed", "platform_entry_read_only")
+    ]
+    blocked = await events("tool_call.blocked")
+    assert [event.context["server_group_id"] for event in blocked] == [
+        str(server.server_group_id) for server in servers for _ in range(3)
+    ]
+    assert [event.result_detail.get("entry_id") for event in blocked] == [
+        None, None, str(entries[0].id), None, None, str(entries[1].id),
+    ]  # fmt: skip
+    is_error, answer = await kb_world.call(inventory.operator_token, "kb_read", {"entry_id": str(entries[1].id)})
+    assert not is_error, answer
+
+
 ENTRY = str(uuid4())
 CHANGE = {"entry_id": ENTRY, "base_version": 1, "body": "Stop apache."}
 
@@ -195,6 +229,8 @@ CHANGE = {"entry_id": ENTRY, "base_version": 1, "body": "Stop apache."}
         {**NEW, "body": "", "group": "staging"},
         {**NEW, "body": "Free\x00port", "group": "staging"},
         {**NEW, "title": "Nginx\x00down", "group": "staging"},
+        {**NEW, "group": "sta\x00ging"},
+        {**NEW, "servers": ["web\x00-1"]},
         {**NEW, "tags": ["no spaces"], "group": "staging"},
         {**NEW, "type": "interaction_summary", "group": "staging"},
         {**NEW, "group": "staging", "base_version": 1},
@@ -328,6 +364,8 @@ async def test_the_record_holds_no_text_of_a_write(kb_world):
         ({"base_version": 2**31}, {}),
         ({"base_version": 2**31 - 1}, {"base_version": 2**31 - 1}),
         ({"servers": ["web-1", 7, TOKEN]}, {"servers": ["web-1", "[SECRET-LIKE]"]}),
+        ({"group": "sta\x00ging", "servers": ["web\x00-1"]}, {"group": "staging", "servers": ["web-1"]}),
+        ({"group": TOKEN[:9] + "\x00" + TOKEN[9:]}, {"group": "[SECRET-LIKE]"}),
         ({"tags": ["ab", 7, "c"]}, {"tags_length": 3}),
         ({"group": "g" * 300, "servers": ["s"] * 60}, {"group": "g" * 255, "servers": ["s"] * 50}),
         ({"the text": "the text", "entry_id": ENTRY.upper()}, {"entry_id": ENTRY}),
