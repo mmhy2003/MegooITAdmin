@@ -1306,7 +1306,10 @@ def test_the_gateway_asks_the_decision_model_on_its_own_way_out(owner):
     assert requests[-1]["body"]["state"] == "df -h"
 
 
-@pytest.mark.parametrize("address", [("decision-stub", 8090), ("1.1.1.1", 443)], ids=["decision_stub", "internet"])
+@pytest.mark.parametrize(
+    "address", [("decision-stub", 8090), ("embedding-stub", 8092), ("1.1.1.1", 443)],
+    ids=["decision_stub", "embedding_stub", "internet"],
+)
 def test_a_container_on_sandbox_reaches_neither_the_decision_model_nor_the_internet(address):
     probe = f"import socket; socket.create_connection({address!r}, timeout=3)"
     result = subprocess.run(
@@ -2242,6 +2245,100 @@ def test_a_model_request_through_the_relay_reaches_the_stub_with_the_real_key(ow
     assert (gateway["status"], json.loads(gateway["body"])) == (409, {"error": "upstream_not_allowed"})
 
 
+READ_EMBEDDING_STUB = """
+import urllib.request
+print(urllib.request.urlopen("http://127.0.0.1:8092/received", timeout=5).read().decode())
+"""
+
+
+def test_an_agent_finds_entries_by_code_and_by_meaning_and_writes_one(owner):
+    # MITA-59's done-when on the real stack: the gateway's loop embeds two entries of an Admin with the stack's
+    # embedding stub (on model_egress), and an agent finds one by its error code and the other by meaning, reads it and
+    # writes a third, which waits for a person. After the agent done-when tests, which assert that every request the
+    # model stub got carried their own key.
+    response = owner.post("/api/server-groups", json={"name": "kb-search-stack"})
+    assert response.status_code == 200, response.text
+    group_id = response.json()["id"]
+    # "Freed disk space", which test_the_knowledge_base_redacts_and_queues_through_caddy leaves in kb-stack, is as close
+    # to a full storage as the entry below: that group is closed to agents.
+    for group in owner.get("/api/server-groups").json():
+        if group["name"] == "kb-stack":
+            closed = owner.put(f"/api/server-groups/{group['id']}/agent-profiles", json={"rule": "listed"})
+            assert closed.status_code == 200, closed.text
+    embedding_key = "stack-embedding-key-not-a-secret-" + uuid4().hex
+    settings = {"enabled": True, "model": "openai/embed-stub", "api_base": "http://embedding-stub:8092",
+                "api_key": embedding_key}
+    response = owner.put("/api/embedding-model", json=settings)
+    assert response.status_code == 200, response.text
+    tested = owner.post("/api/embedding-model/test", timeout=30)
+    assert (tested.status_code, tested.json()["ok"]) == (200, True), tested.text
+
+    entries = {
+        "Listener refuses connections": "Clients get ORA-12541. Start the listener again with lsnrctl.",
+        "Old logs": "No space left on the disk.",
+    }
+    grants = [{"group_id": group_id, "role": "admin"}]
+    with _invited_client(owner, "Nadia", "nadia@stack.invalid", grants) as (_, admin):
+        for title, body in entries.items():
+            entry = {"group_id": group_id, "type": "runbook", "title": title, "body": body, "server_ids": []}
+            response = admin.post("/api/kb/entries", json=entry)
+            assert response.status_code == 201, response.text
+
+        def ready() -> bool:
+            state = owner.get("/api/embedding-model").json()
+            return state["total"] >= len(entries) and state["ready"] == state["total"]
+
+        _wait(ready, 60, "every entry ready for search by meaning")
+
+        profile = {
+            "name": "Stack KB stub", "backend": "litellm", "model": "openai/megoo-stub",
+            "api_base": "http://model-stub:8091", "api_key": "stack-provider-key-not-a-secret-" + uuid4().hex,
+            "system_instructions": None, "timeout_seconds": 600, "max_commands": 20, "token_budget": 2_000_000,
+        }
+        created = owner.post("/api/agent-profiles", json=profile)
+        assert created.status_code == 201, created.text
+        message = "knowledge base: ORA-12541 | storage is full | kb-search-stack"
+        started = owner.post(
+            "/api/agent-sessions", json={"agent_profile_id": created.json()["id"], "message": message}
+        )
+        assert started.status_code == 200, started.text
+        session_id = started.json()["id"]
+
+        def replied() -> bool:
+            last = _agent_session(owner, session_id)["messages"][-1]
+            return last["role"] == "assistant" and last["content"].get("text") == "The knowledge base helped."
+
+        _wait(replied, 90, "the agent's reply after it wrote an entry")
+        rows = [row["content"] for row in _agent_session(owner, session_id)["messages"] if row["role"] == "tool"]
+        assert [row["tool"] for row in rows] == ["kb_search", "kb_search", "kb_read", "kb_write"]
+        by_code, by_meaning, read, written = [row["answer"] for row in rows]
+        assert (by_code["meaning_search"], by_meaning["meaning_search"]) == ("on", "on")
+        assert by_code["results"][0]["title"] == "Listener refuses connections"
+        assert "words" in by_code["results"][0]["matched_by"]
+        # The query shares no word with the entry it finds.
+        assert (by_meaning["results"][0]["title"], by_meaning["results"][0]["matched_by"]) == ("Old logs", ["meaning"])
+        assert (read["title"], read["body"]) == ("Old logs", entries["Old logs"])
+        assert _proposals_of(owner, session_id) == []
+
+        review = admin.get("/api/kb/review")
+        assert review.status_code == 200, review.text
+        assert [(e["id"], e["title"], e["state"]) for e in review.json()["unreviewed"]] == [
+            (written["id"], "Freed the storage", "unreviewed")
+        ]
+        found = admin.get("/api/kb/entries", params={"q": "ORA-12541"})
+        assert found.status_code == 200, found.text
+        [item] = found.json()["items"]
+        assert item["title"] == "Listener refuses connections"
+        assert "ORA-12541" in [piece["text"] for piece in item["excerpt"] if piece["match"]]
+
+    received = _compose_with_fake_server("exec", "-T", "embedding-stub", "python", "-c", READ_EMBEDDING_STUB)
+    assert received.returncode == 0, received.stderr
+    requests = json.loads(received.stdout)
+    # The Test, the two entries and the two queries at least. Compared, never printed.
+    assert len(requests) >= 5
+    assert ({request["authorization"] for request in requests} == {f"Bearer {embedding_key}"}) is True
+
+
 def _acp_profile(
     owner: httpx.Client, name: str, *, max_commands: int = 20, token_budget: int = 2_000_000
 ) -> tuple[str, str]:
@@ -2811,6 +2908,7 @@ PORTS = {
     "fake-desktop": [3389, 5900],
     "sink": [2525, 8080],
     "decision-stub": [8090],
+    "embedding-stub": [8092],
     "model-stub": [8091],
     "probe-agent": [],
     "test-agent": [],

@@ -46,9 +46,25 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+  # Stands in for the embedding model: related words give near numbers, and GET /received tells what it has received.
+  # The gateway reaches it on model_egress, its own way out; the backend, which sends the Owner's Test, on servers.
+  embedding-stub:
+    image: python:3.13-slim
+    command: ["python", "/embedding_stub.py"]
+    volumes:
+      - ./backend/tests/embedding_stub.py:/embedding_stub.py:ro
+      - ./backend/tests/decision_stub.py:/decision_stub.py:ro
+    restart: unless-stopped
+    networks: [model_egress, servers]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/received', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
   # Stands in for the agents' model provider, on model_egress like the agent worker: it plays the staged incident
-  # (incident.py, mounted beside it) when a person sends alert evidence, and otherwise tours the gateway's tools (it
-  # lists the servers, runs uptime on the first one, then replies); GET /received tells what it has received.
+  # (incident.py, mounted beside it) when a person sends alert evidence, tours the knowledge base's tools when a person
+  # asks for it, and otherwise tours the gateway's tools (it lists the servers, runs uptime on the first one, then
+  # replies); GET /received tells what it has received.
   model-stub:
     image: python:3.13-slim
     command: ["python", "/model_stub.py"]

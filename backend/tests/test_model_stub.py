@@ -12,7 +12,7 @@ import httpx
 import pytest
 import yaml
 from incident import FIND
-from model_stub import ModelStub, served
+from model_stub import ModelStub, Seen, served
 
 from app.agents.prompt import evidence_block
 from app.relay.usage import ANTHROPIC_MESSAGES, OPENAI_CHAT, OPENAI_RESPONSES, UsageReader
@@ -382,6 +382,65 @@ async def test_served_tours_without_alert_evidence(family, evidence):
         path, body = _asking(family, USER + evidence)
         name, _ = _first_call(family, (await _post(stub, path, body)).json())
     assert name.endswith("list_servers")
+
+
+# The served policy: the knowledge base's tour, when a person's text asks for it
+
+ASKED = "knowledge base: ORA-12541 | storage is full | kb-search-stack"
+KB_TOOLS = [f"mcp__megooitadmin__{name}" for name in ("list_servers", "kb_search", "kb_read", "kb_write")]
+LISTENER_ID, LOGS_ID = "0b7e1c52-6f0a-4b0e-9a63-1d2f3a4b5c6d", "7c9d2e10-3a4b-4c5d-8e6f-a0b1c2d3e4f5"
+
+
+def _found(*entry_ids: str) -> str:
+    return json.dumps({"results": [{"id": entry_id, "title": "An entry"} for entry_id in entry_ids]})
+
+
+def _wrapped(text: str) -> str:
+    """The answer as an ACP agent may hand it on: JSON inside a JSON string, twice."""
+    return json.dumps({"output": json.dumps({"content": [{"type": "text", "text": text}]})})
+
+
+@pytest.mark.parametrize("handed_on", [str, _wrapped], ids=["plain", "wrapped"])
+def test_served_tours_the_knowledge_base_when_a_persons_text_asks(handed_on):
+    seen = Seen(tools=KB_TOOLS, user_texts=[ASKED])
+    answers = [_found(LISTENER_ID, LOGS_ID), _found(LOGS_ID, LISTENER_ID), '{"body": "Read."}', '{"version": 1}']
+    calls = []
+    for answer in answers:
+        [call] = served(seen)["tool_calls"]
+        calls.append((call["name"], call["arguments"]))
+        seen.results.append((call["name"], handed_on(answer)))
+    search, read, write = KB_TOOLS[1:]
+    assert calls == [
+        (search, {"query": "ORA-12541"}),
+        (search, {"query": "storage is full"}),
+        (read, {"entry_id": LOGS_ID}),
+        (write, {
+            "type": "resolution",
+            "title": "Freed the storage",
+            "body": "Followed the entry.\n\n```evidence\ndf -h: 40%\n```\n",
+            "group": "kb-search-stack",
+        }),
+    ]
+    assert served(seen) == {"text": "The knowledge base helped."}
+
+
+@pytest.mark.parametrize("family", ["anthropic", "responses", "chat"])
+async def test_served_searches_the_knowledge_base_in_every_family(family):
+    async with ModelStub() as stub:
+        stub.policy = served
+        path, body = _asking(family, ASKED)
+        name, arguments = _first_call(family, (await _post(stub, path, body)).json())
+    assert (name, arguments) == ("kb_search", {"query": "ORA-12541"})
+
+
+def test_alert_evidence_wins_over_the_knowledge_bases_tour():
+    [call] = served(Seen(tools=KB_TOOLS, user_texts=[f"{ASKED}\n\n{evidence_block(ALERT)}"]))["tool_calls"]
+    assert (call["name"], call["arguments"]["command"]) == ("run_command", FIND.format(mount="/"))
+
+
+def test_a_text_that_only_names_the_knowledge_base_gets_the_tour():
+    [call] = served(Seen(tools=KB_TOOLS, user_texts=["Look in the knowledge base: is the disk full?"]))["tool_calls"]
+    assert call["name"] == "mcp__megooitadmin__list_servers"
 
 
 def test_the_stub_and_the_incident_file_need_only_the_standard_library():

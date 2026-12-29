@@ -68,8 +68,9 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
 - **The gateway.** The `gateway` service is the one service agents call. It answers MCP on `POST /mcp`, port 8200,
   on its addresses on the internal `core` and `sandbox` networks only, publishes no port and never listens on
   `exec`, `vault` or `model_egress`. Without `GATEWAY_SESSION_KEY`, or with one shorter than 32 characters, only the
-  gateway fails to start. On `vault` it asks the vault door for the decision model's key, the only thing the door
-  gives it. `model_egress` is its way out, which only the agent worker joins too: there it reaches the decision model.
+  gateway fails to start. On `vault` it asks the vault door for the decision model's and the embedding model's keys,
+  and to redact the text of a knowledge base entry an agent writes: the door gives it nothing else. `model_egress` is
+  its way out, which only the agent worker joins too: there it reaches both models.
   `docker compose exec gateway python -m app.gateway.decision_check` asks the model once from the gateway and prints
   the answer, or why the model was silent.
 - **The agent worker.** The `agent` service (`python -m app.agents.worker`, the backend's image, role
@@ -115,8 +116,9 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   approved commands. Compose starts nothing without it.
 - It also adds `POSTGRES_GATEWAY_PASSWORD` and `GATEWAY_SESSION_KEY` to `.env` when they are missing and starts
   the `gateway` service, so nobody has to act.
-- It also adds `VAULT_TOKEN_GATEWAY` to `.env` when it is missing: the gateway asks the executor's vault door for
-  the decision model's key with it. Without it the executor does not start.
+- It also adds `VAULT_TOKEN_GATEWAY` to `.env` when it is missing: the gateway asks the executor's vault door with
+  it, for the decision model's and the embedding model's keys and for redactions. Without it the executor does not
+  start.
 - It also adds `POSTGRES_AGENT_PASSWORD` and `VAULT_TOKEN_AGENT` to `.env` when they are missing and starts the
   `agent` service, so nobody has to act. Without them Compose starts nothing.
 - It also adds `POSTGRES_RELAY_PASSWORD`, `VAULT_TOKEN_RELAY`, `RELAY_SESSION_KEY` and `LAUNCHER_TOKEN` to `.env`
@@ -461,6 +463,15 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   (`/api/servers/{id}/allowlist`). Such a command, without secrets, runs with no approval.
 - The agent is told the outcome: `run` with each server's output, `rejected` with the reason, or `blocked` with
   why. Every step, from the proposal to each execution, is in the audit log.
+- **The knowledge base.** Agents search it with `kb_search`, read an entry with `kb_read` and write one with
+  `kb_write`. None of them needs an approval. A session finds the entries of the server groups it works in, and the
+  platform's own. Every entry an agent writes or changes waits as unreviewed in the Knowledge base page's
+  Review queue. An agent never changes a platform entry, and never verifies, restores or deletes one.
+- **The embedding model.** `kb_search` finds exact words, such as an error code, on its own. To find entries by
+  meaning too, the Owner sets up an embedding model in Settings → Embedding model, which can be a local one. It is
+  off at first. While it is on, the text of every entry and every search an agent makes go to that model's provider,
+  for every server group. A new model name or API base prepares every entry again; until an entry is ready, only its
+  words find it.
 - **A tool call waits for the decision.** Give every MCP client an agent uses a tool timeout of 20 minutes or more,
   or it gives up before a person decides. A proposal whose call ends, or that waits while the gateway restarts, is
   withdrawn and never runs.
