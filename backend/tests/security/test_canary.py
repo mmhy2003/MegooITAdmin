@@ -683,6 +683,7 @@ SEALED_COLUMNS = (
     ("notification_channels", "secret"),
     ("notification_email", "password"),
     ("decision_model", "api_key"),
+    ("embedding_model", "api_key"),
     ("agent_profiles", "api_key"),
     ("remote_sessions", "recording_key"),
     ("users", "totp_secret"),
@@ -715,8 +716,13 @@ def _calls_and_imports() -> tuple[set[str], set[str]]:
     return calling, importing
 
 
+@pytest.mark.usefixtures("clean_embedding_model")
 async def test_nothing_remains_outside_the_vault(api, clock, seen, fake_server, fake_desktop):
     await plant_all(api, clock, seen, fake_server, fake_desktop)
+    async with signed_in(api, clock, "embedder@example.com", "owner") as (_, browser):
+        embedding = {"enabled": True, "model": "openai/embed-stub", "api_key": fresh("embedding-key").value.decode()}
+        saved = await browser.put("/api/embedding-model", json=embedding)
+        assert saved.status_code == 200, saved.text
     await make_user(email="bea@example.com", name="Bea", enrolled=False, platform_role=None)
     async with other_client(api) as person:
         signed = await person.post("/api/auth/login", json={"email": "bea@example.com", "password": PASSWORD})

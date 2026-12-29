@@ -176,6 +176,17 @@ def test_the_decision_model_routes_declare_their_events():
     assert declared[("POST", "/api/decision-model/test")] == {"decision_model.tested"}
 
 
+def test_the_embedding_model_routes_declare_their_events():
+    declared = {
+        (method, route.path): declared_actions(route)
+        for route in api_routes(create_app())
+        for method in route.methods
+    }
+    assert declared[("GET", "/api/embedding-model")] == set()
+    assert declared[("PUT", "/api/embedding-model")] == {"embedding_model.changed"}
+    assert declared[("POST", "/api/embedding-model/test")] == {"embedding_model.tested"}
+
+
 def test_the_agent_profile_routes_declare_their_events():
     declared = {
         (method, route.path): declared_actions(route)

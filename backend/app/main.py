@@ -27,6 +27,7 @@ from app.desktop.drive_router import router as drive_router
 from app.desktop.router import router as desktop_router
 from app.desktop.socket import router as desktop_socket_router
 from app.desktop.watch import router as desktop_watch_router
+from app.embedding.router import router as embedding_model_router
 from app.inventory.router import router as inventory_router
 from app.inventory.server_router import router as server_router
 from app.kb.router import router as kb_router
@@ -149,6 +150,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(notification_channels_router)
     api.include_router(notification_app_address_router)
     api.include_router(decision_model_router)
+    api.include_router(embedding_model_router)
     api.include_router(agent_profiles_router)
     api.include_router(group_rule_router)
     api.include_router(agent_sessions_router)
