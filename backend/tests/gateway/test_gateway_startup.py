@@ -1,5 +1,8 @@
 """A gateway that stopped while proposals waited ends them at its next start: each pending tool call becomes failed
-with interrupted, with a tool_call.failed event, before any listener of the gateway takes a call."""
+with interrupted, with a tool_call.failed event, before any listener of the gateway takes a call. The process also runs
+one passage loop, for as long as its listeners serve."""
+
+import asyncio
 
 import pytest
 from approvals_helpers import make_tool_call, make_user
@@ -61,6 +64,41 @@ async def test_the_process_ends_them_once_before_its_listeners_serve(clean_auth,
         await process.serve([], gateway_sessions)
 
     assert states == ["failed"]
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["returns", "fails"])
+async def test_the_process_runs_one_passage_loop_until_its_listeners_stop(
+    clean_auth, gateway_sessions, monkeypatch, fails
+):
+    seen = []
+
+    class Loop:
+        def __init__(self, sessions):
+            assert sessions is gateway_sessions
+
+        async def run(self):
+            seen.append("started")
+            try:
+                await asyncio.Event().wait()
+            finally:
+                seen.append("stopped")
+
+    async def serve_all(servers, message):
+        await asyncio.sleep(0.01)
+        seen.append("served")
+        if fails:
+            raise RuntimeError(message)
+
+    monkeypatch.setattr(process, "PassageLoop", Loop)
+    monkeypatch.setattr(process, "serve_all", serve_all)
+
+    if fails:
+        with pytest.raises(RuntimeError):
+            await process.serve([], gateway_sessions)
+    else:
+        await process.serve([], gateway_sessions)
+
+    assert seen == ["started", "served", "stopped"]
 
 
 async def test_a_listener_that_starts_leaves_a_pending_call_alone(clean_auth, gateway_sessions):
