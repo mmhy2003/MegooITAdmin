@@ -166,6 +166,21 @@ async def test_the_list_and_the_queue_filter_themselves(api, clock, world):
     assert (hidden.json(), empty.json()) == ({"items": [], "has_more": False}, {"unreviewed": [], "stale": []})
 
 
+async def test_a_search_answers_where_the_words_are(api, clock, world):
+    async with as_role(api, clock, world, "operator") as (_, operator):
+        found = await operator.get("/api/kb/entries", params={"q": "free"})
+        listed = await operator.get("/api/kb/entries")
+        read = await operator.get(f"/api/kb/entries/{world['entry']}")
+
+    [item] = found.json()["items"]
+    assert (item["id"], item["excerpt"]) == (
+        str(world["entry"]),
+        [{"text": "Port 80 was ", "match": False}, {"text": "free", "match": True}, {"text": ".", "match": False}],
+    )
+    assert [item["excerpt"] for item in listed.json()["items"]] == [None]
+    assert "excerpt" not in read.json()
+
+
 @pytest.mark.parametrize(
     "params", [{"q": "x" * 201}, {"state": "pending"}, {"type": "article"}, {"page": 0}, {"group": "nope"}]
 )

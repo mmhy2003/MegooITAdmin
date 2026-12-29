@@ -6,13 +6,14 @@ Authors are not rights-checked here: the routes' guards do that for persons, and
 (MITA-59). Nothing here needs an HTTP request, and nothing logs or records a title before redaction, a body or a tag
 of a refused save."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select, true, tuple_
+from sqlalchemy import ColumnElement, exists, func, or_, select, true, tuple_
 from sqlalchemy import delete as delete_rows
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,16 +31,19 @@ from app.kb.models import KbEntry, KbEntryServer, KbVersion
 from app.kb.schemas import (
     MAX_SERVERS,
     EntryDetailOut,
+    EntryHitOut,
     EntryOut,
     EntryPageOut,
+    ExcerptPiece,
     ReviewOut,
     ServerRef,
     VerificationOut,
     VersionDetailOut,
     VersionOut,
 )
+from app.kb.stale import is_stale, stale
+from app.kb.terms import excerpt, terms_of
 
-STALE_AFTER = timedelta(days=180)
 PAGE = 100
 WRITABLE_TYPES = ("server_profile", "resolution", "runbook")
 PROFILE_KEY = "kb_entries_profile_server_id_key"
@@ -287,18 +291,9 @@ def can_manage(access: Access, group_id: UUID | None) -> bool:
     return access.is_owner if group_id is None else access.manages(group_id)
 
 
-def is_stale(entry: KbEntry, now: datetime) -> bool:
-    """A verified entry whose last verification is more than STALE_AFTER old. The same rule as _stale()."""
-    return entry.state == "verified" and entry.last_verified_at < now - STALE_AFTER
-
-
-def _stale(now: datetime) -> ColumnElement[bool]:
-    return and_(KbEntry.state == "verified", KbEntry.last_verified_at < now - STALE_AFTER)
-
-
 @dataclass(frozen=True)
 class EntryFilters:
-    q: str | None = None  # in the title or a tag, without regard to case
+    q: str | None = None  # its words in the title, a tag or the body, or all of it part of the title or a tag
     type: str | None = None
     state: str | None = None  # verified (stale ones too), unreviewed or stale
     group: UUID | None = None
@@ -314,18 +309,20 @@ def _readable(access: Access) -> ColumnElement[bool]:
     return or_(KbEntry.server_group_id.is_(None), KbEntry.server_group_id.in_(visible))
 
 
+def _named(q: str) -> ColumnElement[bool]:
+    """The entries with `q` as a part of the title or of a tag, without regard to case."""
+    pattern = f"%{escape(q)}%"
+    tag = func.unnest(KbEntry.tags).column_valued("tag")
+    return or_(KbEntry.title.ilike(pattern, escape="\\"), exists(select(tag).where(tag.ilike(pattern, escape="\\"))))
+
+
 def _filtered(filters: EntryFilters, now: datetime) -> list[ColumnElement[bool]]:
+    """The filters but the text, which list_entries needs apart."""
     conditions: list[ColumnElement[bool]] = []
-    if filters.q and filters.q.strip():
-        pattern = f"%{escape(filters.q.strip())}%"
-        tag = func.unnest(KbEntry.tags).column_valued("tag")
-        conditions.append(
-            or_(KbEntry.title.ilike(pattern, escape="\\"), exists(select(tag).where(tag.ilike(pattern, escape="\\"))))
-        )
     if filters.type is not None:
         conditions.append(KbEntry.type == filters.type)
     if filters.state == "stale":
-        conditions.append(_stale(now))
+        conditions.append(stale(now))
     elif filters.state is not None:
         conditions.append(KbEntry.state == filters.state)
     if filters.group is not None:
@@ -339,17 +336,44 @@ def _filtered(filters: EntryFilters, now: datetime) -> list[ColumnElement[bool]]
 
 
 async def list_entries(db: AsyncSession, access: Access, filters: EntryFilters, page: int) -> EntryPageOut:
-    """One page of the entries the person reads that match the filters, newest updated first."""
+    """One page of the entries the person reads that match the filters: newest updated first, or with a text the best
+    match first. The text is found when each of its words is in the entry, or all of it is part of the title or a
+    tag."""
     now = clock.now()
-    query = (
-        select(KbEntry)
-        .where(_readable(access), *_filtered(filters, now))
-        .order_by(KbEntry.updated_at.desc(), KbEntry.id)
-        .limit(PAGE + 1)
-        .offset((page - 1) * PAGE)
-    )
+    conditions = [_readable(access), *_filtered(filters, now)]
+    order = [KbEntry.updated_at.desc(), KbEntry.id]
+    text = (filters.q or "").strip()
+    asked = terms_of(text)
+    if asked:
+        found = await search.keywords(db, conditions, asked)
+        conditions.append(or_(found.every, _named(text)))
+        order.insert(0, found.score.desc())
+    elif text:
+        conditions.append(_named(text))
+    query = select(KbEntry).where(*conditions).order_by(*order).limit(PAGE + 1).offset((page - 1) * PAGE)
     entries = list(await db.scalars(query))
-    return EntryPageOut(items=await _outs(db, access, entries[:PAGE], now), has_more=len(entries) > PAGE)
+    items = await outs(db, access, entries[:PAGE], now)
+    if not text:
+        hits = [EntryHitOut(**item.model_dump()) for item in items]
+    else:
+        bodies = await current_bodies(db, entries[:PAGE])
+        hits = [
+            EntryHitOut(
+                **item.model_dump(),
+                excerpt=[ExcerptPiece(text=p.text, match=p.match) for p in excerpt(bodies[item.id], asked)],
+            )
+            for item in items
+        ]
+    return EntryPageOut(items=hits, has_more=len(entries) > PAGE)
+
+
+async def current_bodies(db: AsyncSession, entries: Sequence[KbEntry]) -> dict[UUID, str]:
+    """The entries' current bodies by entry ID."""
+    if not entries:
+        return {}
+    wanted = [(entry.id, entry.current_version) for entry in entries]
+    query = select(KbVersion.entry_id, KbVersion.body).where(tuple_(KbVersion.entry_id, KbVersion.number).in_(wanted))
+    return {entry_id: body for entry_id, body in await db.execute(query)}
 
 
 async def review_queue(db: AsyncSession, access: Access) -> ReviewOut:
@@ -367,17 +391,17 @@ async def review_queue(db: AsyncSession, access: Access) -> ReviewOut:
     unreviewed = await db.scalars(
         queued.where(KbEntry.state == "unreviewed").order_by(KbEntry.updated_at.desc(), KbEntry.id)
     )
-    stale = await db.scalars(queued.where(_stale(now)).order_by(KbEntry.last_verified_at, KbEntry.id))
+    outdated = await db.scalars(queued.where(stale(now)).order_by(KbEntry.last_verified_at, KbEntry.id))
     return ReviewOut(
-        unreviewed=await _outs(db, access, list(unreviewed), now),
-        stale=await _outs(db, access, list(stale), now),
+        unreviewed=await outs(db, access, list(unreviewed), now),
+        stale=await outs(db, access, list(outdated), now),
     )
 
 
 async def read_entry(db: AsyncSession, access: Access, entry_id: UUID) -> EntryDetailOut:
     """The entry with its current body. One the person may not read answers 404, as a missing one."""
     entry = await _readable_entry(db, access, entry_id)
-    [out] = await _outs(db, access, [entry], clock.now())
+    [out] = await outs(db, access, [entry], clock.now())
     current = await db.get(KbVersion, (entry.id, entry.current_version))
     return EntryDetailOut(**out.model_dump(), body=current.body)
 
@@ -436,7 +460,7 @@ def _version_fields(version: KbVersion, existing: set[str]) -> dict[str, Any]:
     }
 
 
-async def _outs(db: AsyncSession, access: Access, entries: list[KbEntry], now: datetime) -> list[EntryOut]:
+async def outs(db: AsyncSession, access: Access, entries: list[KbEntry], now: datetime) -> list[EntryOut]:
     """The entries' answers, in their order, with what each needs read in three queries for them all."""
     if not entries:
         return []
