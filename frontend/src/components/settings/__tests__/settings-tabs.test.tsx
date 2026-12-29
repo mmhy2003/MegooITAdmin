@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { SettingsTabs } from "@/components/settings/settings-tabs";
 
 describe("SettingsTabs", () => {
-  it("links to Users, Server groups, Alert rules, Notifications, Decision model and Agent profiles", () => {
+  it("links to every page of Settings, Embedding model after Decision model", () => {
     vi.mocked(usePathname).mockReturnValue("/settings/alert-rules");
     render(<SettingsTabs />);
 
@@ -15,6 +15,7 @@ describe("SettingsTabs", () => {
       ["Alert rules", "/settings/alert-rules"],
       ["Notifications", "/settings/notifications"],
       ["Decision model", "/settings/decision-model"],
+      ["Embedding model", "/settings/embedding-model"],
       ["Agent profiles", "/settings/agent-profiles"],
     ]);
     expect(nav.getByRole("link", { name: "Alert rules" })).toHaveAttribute("aria-current", "page");
