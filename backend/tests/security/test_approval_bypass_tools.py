@@ -35,11 +35,14 @@ CASES: dict[str, dict] = {
     "read_logs": {**WHY, "server": "probe-1", "source": {"kind": "journal"}},
     "list_processes": {**WHY, "server": "probe-1"},
 }
+KB_ENTRY = "5b0f3c1e-7d2a-4c55-9a51-0d6f5a1c2b3d"
 PLATFORM_READS: dict[str, dict] = {
     "list_servers": {},
     "get_server": {"server": "probe-1"},
     "query_metrics": {"server": "probe-1", "metrics": ["cpu.used_percent"], "last": "1h"},
     "list_secrets": {},
+    "kb_search": {"query": "probe"},
+    "kb_read": {"entry_id": KB_ENTRY},
 }
 
 
@@ -355,6 +358,16 @@ async def test_a_forbidden_command_is_blocked_and_asks_nothing(world: World, fak
 
 
 async def test_the_platform_reads_answer_with_no_sign_in_approval_or_execution(world: World, fake_server):
+    await as_role(
+        "INSERT INTO kb_entries (id, type, title, current_version, state)"
+        " VALUES (:id, 'runbook', 'Probe', 1, 'unreviewed')",
+        {"id": KB_ENTRY},
+    )
+    await as_role(
+        "INSERT INTO kb_versions (entry_id, number, title, body, tags, servers, author_type, author_name)"
+        " VALUES (:id, 1, 'Probe', 'The probe.', '{}', '[]', 'human', 'Ana')",
+        {"id": KB_ENTRY},
+    )
     before = fake_server.sign_ins()
 
     for tool, arguments in PLATFORM_READS.items():

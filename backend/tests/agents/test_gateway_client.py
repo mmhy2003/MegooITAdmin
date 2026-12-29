@@ -14,6 +14,7 @@ from sqlalchemy import select
 from app.agents.gateway_client import GatewayUnavailable, ToolAnswer, connect, tool_definitions
 from app.agents.models import ToolCall
 from app.gateway.main import create_app
+from app.gateway.tools import TOOLS
 
 
 @pytest.fixture
@@ -43,17 +44,15 @@ def test_tools_become_function_definitions_sorted_by_name():
     ]
 
 
-async def test_the_gateway_gives_its_nine_tools(world):
+async def test_the_gateway_gives_each_of_its_tools_once(world):
     url, inventory = world
 
     async with connect(url, inventory.owner_token) as gateway:
         definitions = await gateway.tools()
 
-    assert len(definitions) == 9
     assert all(d["type"] == "function" and d["function"]["parameters"]["type"] == "object" for d in definitions)
     names = [d["function"]["name"] for d in definitions]
-    assert names == sorted(names)
-    assert "list_servers" in names and "run_command" in names
+    assert names == sorted(TOOLS)
 
 
 async def test_a_call_gives_its_answer_and_its_row(world):

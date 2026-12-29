@@ -10,7 +10,7 @@ SERVER = "megooitadmin"  # the gateway's name in session/new (acp_client.SERVER_
 # The gateway's tools (app.gateway.tools.TOOLS); a test keeps them equal.
 GATEWAY_TOOLS = frozenset(
     {"list_servers", "get_server", "query_metrics", "list_secrets", "run_command", "read_file", "write_file",
-     "read_logs", "list_processes"}
+     "read_logs", "list_processes", "kb_search", "kb_read"}
 )
 
 

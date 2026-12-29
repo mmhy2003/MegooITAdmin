@@ -1,7 +1,7 @@
 """The gateway's tools, by name."""
 
 from app.gateway.dispatch import ToolSpec
-from app.gateway.tools import commands, files, logs, metrics, processes, secrets, servers
+from app.gateway.tools import commands, files, kb, logs, metrics, processes, secrets, servers
 
 TOOLS: dict[str, ToolSpec] = {
     spec.name: spec
@@ -15,5 +15,7 @@ TOOLS: dict[str, ToolSpec] = {
         files.WRITE_FILE,
         logs.READ_LOGS,
         processes.LIST_PROCESSES,
+        kb.KB_SEARCH,
+        kb.KB_READ,
     )
 }
