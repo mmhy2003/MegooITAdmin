@@ -1,22 +1,29 @@
 import Link from "next/link";
+import { Excerpt } from "@/components/kb/excerpt";
 import { StateBadge } from "@/components/kb/state-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { KbEntry } from "@/lib/kb/api";
+import type { KbHit } from "@/lib/kb/api";
 import { dateLabel, TYPE_LABELS } from "@/lib/kb/format";
 
 type Props = {
-  entries: KbEntry[];
+  entries: KbHit[];
+  /** Whether the entries are a search's results, best match first. */
+  searched: boolean;
   hasMore: boolean;
   onMore: () => void;
 };
 
-/** The Entries tab's table: one row per entry, with its state badges, and Load more while pages remain. */
-export function EntryTable({ entries, hasMore, onMore }: Props) {
+/**
+ * The Entries tab's table: one row per entry, with its state badges, and Load more while pages remain. A search's
+ * results say their order, and each shows where its body has the words.
+ */
+export function EntryTable({ entries, searched, hasMore, onMore }: Props) {
   if (entries.length === 0) return <p className="text-muted-foreground">No entries match these filters.</p>;
   return (
     <div className="space-y-4">
+      {searched && <p className="text-sm text-muted-foreground">Best match first</p>}
       <div className="overflow-x-auto">
         <Table>
           <TableHeader>
@@ -38,6 +45,7 @@ export function EntryTable({ entries, hasMore, onMore }: Props) {
                   <Link href={`/knowledge-base/${entry.id}`} className="hover:underline">
                     {entry.title}
                   </Link>
+                  {searched && entry.excerpt && <Excerpt pieces={entry.excerpt} />}
                 </TableCell>
                 <TableCell>{TYPE_LABELS[entry.type]}</TableCell>
                 <TableCell>{entry.group_name ?? "Platform"}</TableCell>

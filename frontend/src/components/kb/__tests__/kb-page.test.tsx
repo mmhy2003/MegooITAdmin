@@ -6,7 +6,7 @@ import { KbPage } from "@/components/kb/kb-page";
 import type { Me } from "@/components/profile/profile-page";
 import { switchesFor, type GrantOut, type ServerGroup } from "@/lib/access";
 import { ApiError, apiFetch } from "@/lib/api";
-import type { KbEntry, KbPage as Page, KbReview } from "@/lib/kb/api";
+import type { KbHit, KbPage as Page, KbReview } from "@/lib/kb/api";
 import type { Server } from "@/lib/servers";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), apiFetch: vi.fn() }));
@@ -34,7 +34,7 @@ const ADMIN = me(null, [grant("admin")]);
 const OPERATOR = me(null, [grant("operator")]);
 const AUDITOR = me("auditor");
 
-function entry(id: string, title: string, over: Partial<KbEntry> = {}): KbEntry {
+function entry(id: string, title: string, over: Partial<KbHit> = {}): KbHit {
   return {
     id,
     group_id: STAGING.id,
@@ -54,6 +54,7 @@ function entry(id: string, title: string, over: Partial<KbEntry> = {}): KbEntry 
     created_at: "2026-11-05T00:00:00Z",
     updated_at: "2026-11-05T00:00:00Z",
     can_manage: false,
+    excerpt: null,
     ...over,
   };
 }
@@ -159,6 +160,25 @@ describe("KbPage", () => {
 
     await screen.findByRole("link", { name: AGENT.title });
     expect(calls("/kb/entries")).toEqual(["/kb/entries?q=nginx&type=runbook"]);
+  });
+
+  it("says a search's results are the best match first, with where the words are", async () => {
+    query("q=disk");
+    const found = entry("e-disk", "Full volume", { excerpt: [{ text: "disk", match: true }] });
+    mockApi({ pages: [{ items: [found], has_more: false }] });
+    render(<KbPage />);
+
+    expect(await screen.findByText("Best match first")).toBeInTheDocument();
+    expect(screen.getByText("disk", { selector: "mark" })).toBeInTheDocument();
+  });
+
+  it("says nothing of a best match without a search", async () => {
+    query("type=runbook");
+    mockApi();
+    render(<KbPage />);
+
+    await screen.findByRole("link", { name: AGENT.title });
+    expect(screen.queryByText("Best match first")).not.toBeInTheDocument();
   });
 
   it("puts a search and a type in the address", async () => {

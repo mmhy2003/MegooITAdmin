@@ -22,7 +22,7 @@ const STATE_LABELS: Record<StateFilter, string> = { verified: "Verified", unrevi
 
 type Choice = { value: string; label: string };
 
-/** Narrows the Entries tab by type, state, group, server and tag, and by a text looked for in titles and tags. */
+/** Narrows the Entries tab by type, state, group, server and tag, and by a text looked for in entries. */
 export function EntryFilters({ filters, groups, servers, onChange }: Props) {
   const shownServers = filters.group ? servers.filter((s) => s.group_id === filters.group) : servers;
 
@@ -61,7 +61,7 @@ export function EntryFilters({ filters, groups, servers, onChange }: Props) {
         key={`q:${filters.q ?? ""}`}
         type="search"
         aria-label="Search"
-        placeholder="Search titles and tags…"
+        placeholder="Search entries…"
         className="w-64"
         defaultValue={filters.q}
         onKeyDown={(e) => {
