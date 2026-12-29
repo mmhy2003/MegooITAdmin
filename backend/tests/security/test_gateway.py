@@ -3,18 +3,21 @@ person sees is in no tool answer, tool call row, audit event or log record after
 token is in an event or a log record; the gateway's role cannot read a value, a transcript or a person's credentials,
 cannot insert an execution and cannot run a forbidden tool call; a hidden server answers exactly as a missing one; and
 a server hidden by the group rule of agent profiles answers exactly as a missing one for every tool that names a
-server, and its event holds no canary; and a person disabled between two calls is refused the second. Each server tool, run once with a canary named as a secret,
-in a file and in a log line, leaves none in a tool call row, an approvals row, an event or a log record, and the
-execution keeps its output redacted for the named secret; the gateway's role cannot decide an approval."""
+server, and its event holds no canary; an entry of the knowledge base the person may not see answers exactly as a
+missing one, and no search names it; and a person disabled between two calls is refused the second. Each server tool,
+run once with a canary named as a secret, in a file and in a log line, leaves none in a tool call row, an approvals
+row, an event or a log record, and the execution keeps its output redacted for the named secret; the gateway's role
+cannot decide an approval."""
 
 import asyncio
+import json
 import logging
 import time
 import uuid
 
 import pytest
 from approvals_helpers import CHECK_VIOLATION, INSUFFICIENT_PRIVILEGE, approve, as_role
-from auth_helpers import audit_rows
+from auth_helpers import audit_rows, make_user
 from canary import fresh
 from conftest import owner_session
 from executor_helpers import stored_secret
@@ -30,6 +33,7 @@ from gateway_helpers import (
     running,
 )
 from httpx import AsyncClient
+from kb_helpers import draft, person_author, save_as
 from logs_helpers import log_file
 from security.test_secret_leak import assert_no_form
 from sqlalchemy import select, text
@@ -40,6 +44,7 @@ from app.approvals.models import Approval
 from app.core.db_roles import GATEWAY_ROLE
 from app.gateway import tokens
 from app.gateway.main import create_app
+from app.kb import service as kb_service
 from app.logs.models import LogFileAllowlist
 
 OTHER_KEY = "another-gateway-key-0123456789-abcdefghij"
@@ -48,12 +53,13 @@ CALLS = [
     ("get_server", {"server": "web-1"}),
     ("query_metrics", {"server": "web-1", "metrics": ["cpu.used_percent"], "last": "1h"}),
     ("list_secrets", {}),
+    ("kb_search", {"query": "canary"}),
 ]
 TOOLS_CALL = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_servers", "arguments": {}}}
 
 
 @pytest.fixture
-async def world(clean_auth, gateway_sessions, caplog: pytest.LogCaptureFixture):
+async def world(clean_auth, clean_embedding_model, gateway_sessions, caplog: pytest.LogCaptureFixture):
     caplog.set_level(logging.DEBUG, logger="app.gateway")
     inventory = await make_inventory()
     async with running(create_app(gateway_settings(), sessions=gateway_sessions)) as url:
@@ -70,10 +76,18 @@ async def tool_call_texts() -> list[str]:
         return [f"{arguments} {detail}" for arguments, detail in rows]
 
 
+async def entry_in(group_id: uuid.UUID, title: str, body: str) -> uuid.UUID:
+    """The ID of a new runbook of the group, saved by a new Owner as the backend saves it."""
+    author, _ = await make_user(email=f"{uuid.uuid4().hex[:8]}@example.com", name="Author", platform_role="owner")
+    fields = draft(title=title, body=body)
+    return (await save_as(await person_author(author), kb_service.create, group_id, "runbook", fields)).entry.id
+
+
 async def test_no_form_of_a_canary_secret_leaves_the_gateway(executor, vault_door, world, caplog):
     url, inventory = world
     canary = fresh("agent-secret").value
     await stored_secret("CANARY", canary, server_id=inventory.staging.id)
+    await entry_in(inventory.staging.server_group_id, "Rotate the key", f"The key was {canary.decode()}.")
 
     answers = []
     for token in (inventory.owner_token, inventory.operator_token):
@@ -84,6 +98,7 @@ async def test_no_form_of_a_canary_secret_leaves_the_gateway(executor, vault_doo
                 answers += [content.text for content in result.content]
 
     assert any("CANARY" in answer for answer in answers)
+    assert sum("The key was [REDACTED:CANARY]." in answer for answer in answers) == 2  # each person's search
     places = {
         "a tool answer": answers,
         "a tool_calls row": await tool_call_texts(),
@@ -251,6 +266,38 @@ async def test_a_server_hidden_by_the_group_rule_answers_as_a_missing_one(vault_
     assert any("profile_not_allowed" in event for event in events)
     for event in events:
         assert_no_form(canary, event, "the canary in an event of a server hidden by the group rule")
+
+
+async def test_a_hidden_entry_answers_as_a_missing_one(vault_door, world):
+    url, inventory = world
+    title = "Payroll database restore"
+    hidden = await entry_in(inventory.production.server_group_id, title, "Restore the payroll dump.")
+    calls = [("kb_read", {}), ("kb_write", {"base_version": 1, "body": "Mine now."})]
+
+    async with mcp_client(url, inventory.operator_token) as session:
+        for name, arguments in calls:
+            unseen = await session.call_tool(name, {"entry_id": str(hidden), **arguments})
+            missing = await session.call_tool(name, {"entry_id": str(uuid.uuid4()), **arguments})
+            for answer in (unseen, missing):
+                answer.meta.pop("megooitadmin/tool_call_id")  # each call's own random ID
+            assert unseen.model_dump_json() == missing.model_dump_json(), name
+            assert unseen.is_error and json.loads(unseen.content[0].text) == {"error": "entry_not_found"}, name
+        found = await call(session, "kb_search", {"query": title})
+    async with mcp_client(url, inventory.owner_token) as session:
+        _, seen = await call(session, "kb_search", {"query": title})
+
+    assert found == (False, {"results": [], "meaning_search": "off"})
+    assert [result["id"] for result in seen["results"]] == [str(hidden)]
+    async with owner_session() as session:
+        rows = (await session.scalars(select(ToolCall).where(ToolCall.tool.in_(["kb_read", "kb_write"])))).all()
+        versions = await session.scalar(text("SELECT count(*) FROM kb_versions"))
+    assert sorted((row.tool, row.state, row.arguments["entry_id"] == str(hidden)) for row in rows) == [
+        ("kb_read", "blocked", True),
+        ("kb_read", "failed", False),
+        ("kb_write", "blocked", True),
+        ("kb_write", "failed", False),
+    ]
+    assert versions == 1
 
 
 async def test_a_person_disabled_between_two_calls_is_refused_the_second(world):

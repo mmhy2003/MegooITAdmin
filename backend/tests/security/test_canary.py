@@ -12,7 +12,9 @@ provider or, once refused, in the audit log. An ACP turn, whose test agent holds
 token in its sandbox, leaves neither token nor the provider key in any place, and the key reaches the model only in
 the Authorization header. A message holding a secret-like token is refused, evidence holding the
 agent's secret in several forms is stored redacted, and the reply written through the session socket leaves neither
-canary in any place, the socket's messages included."""
+canary in any place, the socket's messages included. An agent that writes, searches and reads the knowledge base with
+its secret and a token in the arguments, while the gateway's loop prepares the entry for the embedding model, leaves
+neither of them, nor that model's key, in any place; the key reaches the model only in the Authorization header."""
 
 import ast
 import asyncio
@@ -61,6 +63,7 @@ from collector_helpers import FAST, eventually, metric_rows, parts, pinned_serve
 from conftest import owner_session
 from decision_stub import DecisionStub
 from desktop_helpers import desktop_server, open_desktop
+from embedding_stub import EmbeddingStub
 from executor_helpers import approved_body, bearer, stored_secret
 from executor_helpers import server as executor_server
 from gateway_helpers import (
@@ -75,6 +78,7 @@ from gateway_helpers import (
 )
 from httpx import AsyncClient
 from kb_helpers import agent_author, draft, save_as
+from kb_tools_helpers import KbWorld, kb_world  # noqa: F401  (kb_world is a fixture)
 from logs_helpers import log_file
 from model_stub import ModelStub
 from relay_helpers import KEY as RELAY_KEY
@@ -98,6 +102,7 @@ from vault_door_helpers import (
 from websockets.exceptions import ConnectionClosed
 
 from app.agents import actions as agent_actions
+from app.agents import gateway_client
 from app.agents.live import Live
 from app.agents.worker.runner import Runner
 from app.alerts.models import Alert
@@ -113,6 +118,7 @@ from app.decision.client import TEST_TIMEOUT_SECONDS
 from app.gateway import tokens as gateway_tokens
 from app.gateway.classifier import classify
 from app.gateway.decision import DecisionModels, LiteLlmModel
+from app.gateway.passage_loop import PassageLoop
 from app.kb import service as kb_service
 from app.logs.sources import SOURCES, source_key
 from app.logs.worker.links import Links
@@ -127,10 +133,11 @@ from app.vault.crypto import is_sealed_blob
 from app.vault.door import use_door
 from app.vault.value import SecretValue
 
-pytestmark = pytest.mark.usefixtures("clean_alerts", "clean_decision_model")
+pytestmark = pytest.mark.usefixtures("clean_alerts", "clean_decision_model", "clean_embedding_model")
 
 PLACE = {place.__name__: place for place in PLACES}
 DECISION_MODEL = "typesafe/jev-1.13"
+EMBEDDING_MODEL = "openai/embed-stub"
 AGENT_MODEL = "openai/megoo-stub"
 SESSION_SOCKET = "/api/ws/agent-session"
 REPORT_READY = {"tool_calls": [{"name": "report_ready", "arguments": {}}]}
@@ -165,12 +172,14 @@ async def plant_all(
     hook_base: str = "https://hooks.example.com",
     mail: tuple[str, int, str] = ("mail.example.com", 587, "starttls"),
     decision_base: str = "https://models.example.com",
+    embedding_base: str = "https://models.example.com",
     agent_base: str = "https://models.example.com",
 ) -> tuple[list[Canary], dict[str, Stored]]:
     """Plants through the API a canary desktop password, webhook URL path (at hook_base), Telegram bot token, email
     password (for the mail server at mail: host, port, security), model key (for the decision model at
-    decision_base, switched on) and provider key (of an agent profile at agent_base), enrols a second person's
-    authenticator and opens a terminal for a recording key. Returns the canaries and where each kind is kept."""
+    decision_base, switched on), embedding key (for the embedding model at embedding_base, switched on) and provider
+    key (of an agent profile at agent_base), enrols a second person's authenticator and opens a terminal for a
+    recording key. Returns the canaries and where each kind is kept."""
     desktop = fresh("desktop")
     webhook = fresh("webhook")
     telegram = Canary("telegram", b"987654:" + fresh("telegram").value)
@@ -208,6 +217,8 @@ async def plant_all(
         assert saved.status_code == 200, saved.text
         stored["model-key"] = Stored("decision_model", "api_key", 1)
 
+        embedding_key, stored["embedding-key"] = await plant_embedding_key(browser, embedding_base)
+
         provider_key, stored["agent-key"] = await plant_provider_key(browser, agent_base)
 
         shell = await terminal_server(browser, fake_server, group.id)
@@ -234,7 +245,19 @@ async def plant_all(
         assert confirmed.status_code == 200, confirmed.text
     stored["totp"] = Stored("users", "totp_secret", ada.id)
 
-    return [desktop, webhook, telegram, email, model_key, provider_key, Canary("totp", secret.encode())], stored
+    canaries = [desktop, webhook, telegram, email, model_key, embedding_key, provider_key]
+    return [*canaries, Canary("totp", secret.encode())], stored
+
+
+async def plant_embedding_key(browser, api_base: str) -> tuple[Canary, Stored]:
+    """Switches on through the API, as the Owner's browser, the embedding model at api_base, whose key is a canary.
+    Returns the canary and where it is kept."""
+    embedding_key = fresh("embedding-key")
+    settings = {"enabled": True, "model": EMBEDDING_MODEL, "api_base": api_base,
+                "api_key": embedding_key.value.decode()}
+    saved = await browser.put("/api/embedding-model", json=settings)
+    assert saved.status_code == 200, saved.text
+    return embedding_key, Stored("embedding_model", "api_key", 1)
 
 
 async def plant_provider_key(browser, api_base: str) -> tuple[Canary, Stored]:
@@ -250,7 +273,9 @@ async def plant_provider_key(browser, api_base: str) -> tuple[Canary, Stored]:
 async def test_every_kind_is_stored_as_a_sealed_blob(api, clock, seen, fake_server, fake_desktop):
     _, stored = await plant_all(api, clock, seen, fake_server, fake_desktop)
 
-    assert set(stored) == {"desktop", "webhook", "telegram", "email", "model-key", "agent-key", "recording", "totp"}
+    assert set(stored) == {
+        "desktop", "webhook", "telegram", "email", "model-key", "embedding-key", "agent-key", "recording", "totp",
+    }
     async with owner_session() as session:
         for kind, where in stored.items():
             blob = await session.scalar(
@@ -425,6 +450,13 @@ async def decision_stub():
         yield stub
 
 
+@pytest.fixture
+async def embedding_stub():
+    """A local embedding model's provider."""
+    async with EmbeddingStub() as stub:
+        yield stub
+
+
 async def _owner_scalar(sql: str, **params):
     async with owner_session() as session:
         return await session.scalar(text(sql), params)
@@ -449,9 +481,10 @@ def asking_as(app, token: str):
 
 async def test_no_canary_leaks_through_any_feature(
     api, clock, seen, vault_door, executor_door, executor_sessions, fake_server, fake_desktop, platform_ssh_key,
-    no_held_key, collector_sessions, logs_sessions, gateway_sessions, sinks, decision_stub,
+    no_held_key, collector_sessions, logs_sessions, gateway_sessions, sinks, decision_stub, embedding_stub,
 ):
     http, smtp, settings = sinks
+    seen.hear(embedding_stub)
     app = vault_app(executor_sessions)
     use_door(caller_door(app, BACKEND_TOKEN))
     seen.watch(executor_door)
@@ -460,6 +493,7 @@ async def test_no_canary_leaks_through_any_feature(
     canaries, stored = await plant_all(
         api, clock, seen, fake_server, fake_desktop,
         hook_base=f"{http.url}/hooks", mail=("127.0.0.1", smtp.port, "none"), decision_base=decision_stub.url,
+        embedding_base=embedding_stub.url,
     )
     session_id = stored["recording"].row_id
     recording_key = open_column(
@@ -510,12 +544,18 @@ async def test_no_canary_leaks_through_any_feature(
         connected = await browser.post(f"/api/servers/{shell_id}/connection-test")
         assert connected.status_code == 200 and connected.json()["ok"], connected.text
 
-        # 7. A test of the decision model: the backend opens the model key and sends it to the model.
+        # 7. A test of the decision model and one of the embedding model: the backend opens each key and sends it to
+        # its model. And an entry for the gateway to prepare.
         model_tested = await browser.post("/api/decision-model/test")
         assert model_tested.status_code == 200 and model_tested.json()["ok"], model_tested.text
+        embedding_tested = await browser.post("/api/embedding-model/test")
+        assert embedding_tested.status_code == 200 and embedding_tested.json()["ok"], embedding_tested.text
+        entry = {"group_id": None, "type": "runbook", "title": "Disk full", "body": "Empty the disk."}
+        written = await browser.post("/api/kb/entries", json=entry)
+        assert written.status_code == 201, written.text
 
     # 8. One collector stream and one log source, each asking the vault door with its own token, and one command
-    # classified by the gateway, which asks for the model key with its own.
+    # classified by the gateway, which asks for the model key with its own, as its loop does for the embedding key.
     valkey = valkey_client()
     try:
         with asking_as(app, COLLECTOR_TOKEN):
@@ -539,12 +579,16 @@ async def test_no_canary_leaks_through_any_feature(
         with asking_as(app, GATEWAY_TOKEN):
             model = await DecisionModels(gateway_sessions).model_now(timeout=TEST_TIMEOUT_SECONDS)
             classified = await classify("frobnicate --all", [], model)
+            assert await PassageLoop(gateway_sessions).run_pass() == 1
         assert (classified.risk_class, classified.silent) == (RiskClass.SERVER_READ, None)
     finally:
         await valkey.aclose()
     keys_sent = [request["authorization"] for request in decision_stub.requests]
     model_key = next(canary for canary in canaries if canary.kind == "model-key")
     assert keys_sent == [f"Bearer {model_key.value.decode()}"] * 2
+    embedding_keys_sent = [request["authorization"] for request in embedding_stub.requests]
+    embedding_key = next(canary for canary in canaries if canary.kind == "embedding-key")
+    assert embedding_keys_sent == [f"Bearer {embedding_key.value.decode()}"] * 2
 
     # 9. One execution with the agent secret, through the executor's door.
     ran = await executor_door.post(
@@ -571,18 +615,19 @@ async def test_no_canary_leaks_through_any_feature(
         "recording-key": {"session_id": str(session_id)},
         "totp-check": {"user_id": str(stored["totp"].row_id), "code": "123456", "pending": False, "last_step": None},
         "model-key": None,
+        "embedding-key": None,
         "agent-key": {"agent_profile_id": str(stored["agent-key"].row_id)},
     }
     callers_allowed = (
-        ("collector", COLLECTOR_TOKEN, "ssh-key"),
-        ("logs", LOGS_TOKEN, "ssh-key"),
-        ("gateway", GATEWAY_TOKEN, "model-key"),
-        ("agent", AGENT_TOKEN, "agent-key"),
+        ("collector", COLLECTOR_TOKEN, {"ssh-key"}),
+        ("logs", LOGS_TOKEN, {"ssh-key"}),
+        ("gateway", GATEWAY_TOKEN, {"model-key", "embedding-key"}),
+        ("agent", AGENT_TOKEN, {"agent-key"}),
     )
     for caller, token, allowed in callers_allowed:
         async with vault_client(app, token) as client:
             for kind, body in asks.items():
-                if kind == allowed:
+                if kind in allowed:
                     continue
                 refused = await client.post(f"/internal/openings/{kind}", json=body)
                 assert (refused.status_code, refused.json()) == (403, {"detail": "not_allowed"}), (caller, kind)
@@ -593,8 +638,12 @@ async def test_no_canary_leaks_through_any_feature(
         model_key_callers = set(
             await session.scalars(text("SELECT DISTINCT caller FROM vault_openings WHERE kind = 'model-key'"))
         )
+        embedding_key_callers = set(
+            await session.scalars(text("SELECT DISTINCT caller FROM vault_openings WHERE kind = 'embedding-key'"))
+        )
     assert callers == {"backend", "collector", "logs"}
     assert model_key_callers == {"backend", "gateway"}
+    assert embedding_key_callers == {"backend", "gateway"}
 
     # 11. No form of any canary anywhere it must not be.
     await assert_nowhere(canaries, seen)
@@ -678,6 +727,67 @@ async def test_no_canary_leaks_through_the_knowledge_base(api, clock, seen):
     assert bodies[-1] == "Agent saw [REDACTED:KB_CANARY]."
     await assert_nowhere([canary], seen, [tables, audit_events, log_records, api_answers])
 
+
+async def test_no_canary_leaks_through_the_kb_tools(api, clock, seen, kb_world: KbWorld):
+    staging, token = kb_world.inventory.staging, kb_world.inventory.operator_token
+    agent = fresh("agent")
+    value = agent.value.decode()
+    await stored_secret("CANARY_SECRET", agent.value, server_id=staging.id, group_id=staging.server_group_id)
+    github = Canary("github-token", b"ghp_" + os.urandom(18).hex().encode())
+    seen.hear(kb_world.stub)
+    use_door(kb_world.backend_door)
+    async with signed_in(api, clock, "embedder@example.com", "owner") as (_, browser):
+        seen.watch(browser)
+        embedding_key, _ = await plant_embedding_key(browser, kb_world.stub.url)
+    use_door(kb_world.gateway_door)
+
+    async def asked(name: str, arguments: dict) -> tuple[bool, dict]:
+        # As the agent worker calls a tool: with its own client, whose log is a place to look too.
+        async with gateway_client.connect(kb_world.url, token) as gateway:
+            called = await gateway.call(name, arguments)
+        seen.answers.append((uuid.uuid4().hex, f"{name} answer", json.dumps(called.answer)))
+        return called.is_error, called.answer
+
+    # 1. An entry with the secret in its title and, in several forms, in its body, and a token beside it.
+    body = (
+        f"The disk filled up with {value}.\n\n```evidence web-1\nhex {agent.value.hex()}\n"
+        f"base64 {base64.b64encode(agent.value).decode()}\n```\n\nToken {github.value.decode()}."
+    )
+    new = {"type": "resolution", "title": f"Disk full of {value}", "body": body, "servers": ["web-1"]}
+    is_error, written = await asked("kb_write", new)
+    assert not is_error, written
+    assert (written["redacted"], written["masked"], written["markers"]) == (4, 1, ["CANARY_SECRET"])
+
+    # 2. Writes refused with the secret in their arguments: by the schema, and by the service.
+    assert await asked("kb_write", {"title": new["title"], "body": body}) == (True, {"error": "invalid_arguments"})
+    assert await asked("kb_write", {**new, "tags": [value]}) == (True, {"error": "secret_in_tags"})
+
+    # 3. A search with the token in its query, before the entry is ready; the entry read; and the loop's pass.
+    is_error, by_words = await asked("kb_search", {"query": f"disk {github.value.decode()}"})
+    assert not is_error, by_words
+    assert [(found["id"], found["matched_by"]) for found in by_words["results"]] == [(written["id"], ["words"])]
+    is_error, read = await asked("kb_read", {"entry_id": written["id"]})
+    assert not is_error, read
+    assert read["title"] == "Disk full of [REDACTED:CANARY_SECRET]"
+    assert read["body"].count("[REDACTED:CANARY_SECRET]") == 3 and "Token [SECRET-LIKE]." in read["body"]
+    assert await kb_world.fill() == 1
+
+    # 4. A search that shares no word with the entry finds it by meaning.
+    is_error, by_meaning = await asked("kb_search", {"query": "storage"})
+    assert not is_error, by_meaning
+    assert by_meaning["meaning_search"] == "on"
+    assert [(found["id"], found["matched_by"]) for found in by_meaning["results"]] == [(written["id"], ["meaning"])]
+
+    # The two queries and the entry's passages reached the model, with the key only in the Authorization header.
+    sent = [request["body"]["input"] for request in kb_world.stub.requests]
+    assert len(sent) == 3 and "[REDACTED:CANARY_SECRET]" in json.dumps(sent[1])
+    bearer_key = f"Bearer {embedding_key.value.decode()}"
+    assert [request["authorization"] for request in kb_world.stub.requests] == [bearer_key] * 3
+    calls = await _owner_scalar("SELECT count(*) FROM tool_calls WHERE tool LIKE 'kb\\_%'")
+    assert calls == 6
+    await assert_nowhere([agent, embedding_key, github], seen)
+
+
 SEALED_COLUMNS = (
     ("server_desktop_accounts", "password"),
     ("notification_channels", "secret"),
@@ -716,13 +826,8 @@ def _calls_and_imports() -> tuple[set[str], set[str]]:
     return calling, importing
 
 
-@pytest.mark.usefixtures("clean_embedding_model")
 async def test_nothing_remains_outside_the_vault(api, clock, seen, fake_server, fake_desktop):
     await plant_all(api, clock, seen, fake_server, fake_desktop)
-    async with signed_in(api, clock, "embedder@example.com", "owner") as (_, browser):
-        embedding = {"enabled": True, "model": "openai/embed-stub", "api_key": fresh("embedding-key").value.decode()}
-        saved = await browser.put("/api/embedding-model", json=embedding)
-        assert saved.status_code == 200, saved.text
     await make_user(email="bea@example.com", name="Bea", enrolled=False, platform_role=None)
     async with other_client(api) as person:
         signed = await person.post("/api/auth/login", json={"email": "bea@example.com", "password": PASSWORD})
