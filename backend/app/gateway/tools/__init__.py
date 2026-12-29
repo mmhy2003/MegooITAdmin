@@ -17,5 +17,6 @@ TOOLS: dict[str, ToolSpec] = {
         processes.LIST_PROCESSES,
         kb.KB_SEARCH,
         kb.KB_READ,
+        kb.KB_WRITE,
     )
 }

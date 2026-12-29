@@ -43,6 +43,7 @@ PLATFORM_READS: dict[str, dict] = {
     "list_secrets": {},
     "kb_search": {"query": "probe"},
     "kb_read": {"entry_id": KB_ENTRY},
+    "kb_write": {"type": "resolution", "title": "Probe", "body": "Fixed.", "servers": ["probe-1"]},
 }
 
 

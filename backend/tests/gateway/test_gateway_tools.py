@@ -232,6 +232,7 @@ async def test_tools_list_names_the_read_tools_and_the_server_tools_each_with_a_
         "list_processes",
         "kb_search",
         "kb_read",
+        "kb_write",
     }
     assert all(tool.input_schema["type"] == "object" for tool in listed)
 

@@ -138,6 +138,7 @@ async def test_a_good_token_initializes_and_lists_the_tools(gateway):
         "get_server",
         "kb_read",
         "kb_search",
+        "kb_write",
         "list_processes",
         "list_secrets",
         "list_servers",
