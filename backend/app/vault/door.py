@@ -126,6 +126,11 @@ class VaultDoor:
         answer = await self._ask("model-key")
         return SecretValue(_text(answer, "model-key", "key").encode())
 
+    async def embedding_key(self) -> SecretValue:
+        """The embedding model's key."""
+        answer = await self._ask("embedding-key")
+        return SecretValue(_text(answer, "embedding-key", "key").encode())
+
     async def agent_key(self, profile_id: UUID) -> SecretValue:
         """An agent profile's provider key."""
         answer = await self._ask("agent-key", {"agent_profile_id": str(profile_id)})

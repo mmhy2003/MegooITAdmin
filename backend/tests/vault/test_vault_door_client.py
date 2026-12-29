@@ -69,6 +69,7 @@ async def test_each_method_returns_the_value_wrapped(vault_door, stored_key, vau
         assert _wrapped(await method(target_id)).reveal() == value, kind
     assert _wrapped(await door().email_password()).reveal() == vault_rows["email-password"][1]
     assert _wrapped(await door().model_key()).reveal() == vault_rows["model-key"][1]
+    assert _wrapped(await door().embedding_key()).reveal() == vault_rows["embedding-key"][1]
 
     code = pyotp.TOTP(secret).at(clock.now)
     step = int(clock.now.timestamp()) // 30
@@ -101,10 +102,11 @@ async def test_a_refused_kind_is_vault_unavailable(vault_door, executor_sessions
     assert COLLECTOR_TOKEN not in caplog.text
 
 
-async def test_the_gateway_opens_the_model_key_and_nothing_else(vault_door, executor_sessions, vault_rows):
+async def test_the_gateway_opens_its_models_keys_and_nothing_else(vault_door, executor_sessions, vault_rows):
     gateway = caller_door(vault_app(executor_sessions), GATEWAY_TOKEN)
 
     assert _wrapped(await gateway.model_key()).reveal() == vault_rows["model-key"][1]
+    assert _wrapped(await gateway.embedding_key()).reveal() == vault_rows["embedding-key"][1]
     with pytest.raises(VaultUnavailable):
         await gateway.email_password()
 
@@ -193,6 +195,8 @@ async def test_404_and_409_map_to_their_errors(status, detail, error):
         ("totp-check", {"step": "12"}),
         ("model-key", {}),
         ("model-key", {"key": 1}),
+        ("embedding-key", {}),
+        ("embedding-key", {"key": 1}),
         ("agent-key", {}),
         ("agent-key", {"key": 1}),
     ],
@@ -209,6 +213,7 @@ async def test_an_answer_that_does_not_fit_is_vault_unavailable(kind, answer):
         "recording-key": lambda: wrong.recording_key(uuid.uuid4()),
         "totp-check": lambda: wrong.totp_check(uuid.uuid4(), "123456", pending=False, last_step=None),
         "model-key": wrong.model_key,
+        "embedding-key": wrong.embedding_key,
         "agent-key": lambda: wrong.agent_key(uuid.uuid4()),
     }
 

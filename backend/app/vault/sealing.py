@@ -9,6 +9,7 @@ from app.vault import crypto, keys
 
 EMAIL_ROW = "notification_email"  # bound_to of the email password, which has no row ID of its own
 DECISION_MODEL_ROW = "decision_model"  # bound_to of the model key, which has no row ID of its own either
+EMBEDDING_MODEL_ROW = "embedding_model"  # bound_to of the embedding key, the same
 
 
 async def seal_value(session: AsyncSession, purpose: str, bound_to: UUID | str, value: bytes) -> bytes:
