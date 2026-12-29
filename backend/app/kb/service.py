@@ -25,7 +25,7 @@ from app.audit.search import escape
 from app.auth import clock
 from app.auth.models import User
 from app.inventory.models import Server, ServerGroup
-from app.kb import actions, evidence, redaction
+from app.kb import actions, evidence, redaction, search
 from app.kb.models import KbEntry, KbEntryServer, KbVersion
 from app.kb.schemas import (
     MAX_SERVERS,
@@ -248,7 +248,7 @@ async def _save(
     entry.title, entry.tags = cleaned.title, cleaned.tags
     entry.current_version = number
     entry.state = "unreviewed" if is_agent else "verified"
-    entry.embedding = None
+    entry.search = search.vector_of(cleaned.title, cleaned.tags, cleaned.body)
     entry.updated_at = now
     if entry.type == "server_profile":
         entry.profile_server_id = draft.server_ids[0] if draft.server_ids else None

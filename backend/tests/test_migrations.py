@@ -1473,9 +1473,6 @@ def _kb_tables() -> list:
 
 def test_0039_goes_down_and_up_and_takes_the_knowledge_base_with_it():
     assert _kb_tables() == [(True, True, True)]
-    assert _fetch(
-        "SELECT udt_name FROM information_schema.columns WHERE table_name = 'kb_entries' AND column_name = 'embedding'"
-    ) == [("vector",)]
     opening = "INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'group-redaction', 'backend')"
     _execute(opening)
     command.downgrade(_config(), "0038")
@@ -1487,6 +1484,46 @@ def test_0039_goes_down_and_up_and_takes_the_knowledge_base_with_it():
     finally:
         upgrade_to_head()
     assert _kb_tables() == [(True, True, True)]
+
+
+def test_0040_goes_down_and_up_and_fills_the_search_of_existing_entries():
+    def columns() -> set[tuple[str, str]]:
+        return {
+            tuple(row)
+            for row in _fetch(
+                "SELECT column_name, udt_name FROM information_schema.columns WHERE table_name = 'kb_entries'"
+                " AND column_name IN ('embedding', 'search')"
+            )
+        }
+
+    tables = "SELECT to_regclass('kb_passages') IS NOT NULL, to_regclass('embedding_model') IS NOT NULL"
+    opening = "INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'embedding-key', 'gateway')"
+    entry = "00000000-0000-0000-0000-000000000040"
+    _execute(opening)
+    command.downgrade(_config(), "0039")
+    try:
+        assert columns() == {("embedding", "vector")}
+        assert _fetch(tables) == [(False, False)]
+        assert _fetch("SELECT count(*) FROM vault_openings WHERE kind = 'embedding-key'") == [(0,)]
+        _execute(
+            "INSERT INTO kb_entries (id, type, title, tags, current_version, state)"
+            f" VALUES ('{entry}', 'runbook', 'Listener down', '{{oracle}}', 1, 'verified')"
+        )
+        _execute(
+            "INSERT INTO kb_versions (entry_id, number, title, body, tags, servers, author_type, author_name)"
+            f" VALUES ('{entry}', 1, 'Listener down', 'It says ORA-12541.', '{{oracle}}', '[]', 'human', 'Ada')"
+        )
+    finally:
+        upgrade_to_head()
+    try:
+        assert columns() == {("search", "tsvector")}
+        assert _fetch(tables) == [(True, True)]
+        for phrase in ("ora 12541", "oracle", "listener down"):
+            matches = f"search @@ phraseto_tsquery('simple', '{phrase}')"
+            assert _fetch(f"SELECT {matches} FROM kb_entries WHERE id = '{entry}'") == [(True,)], phrase
+        assert _fetch("SELECT enabled, model, generation FROM embedding_model") == [(False, None, 1)]
+    finally:
+        _execute(f"DELETE FROM kb_entries WHERE id = '{entry}'")
 
 
 def test_the_models_match_the_migrations():

@@ -140,6 +140,10 @@ async def denied(sql: str, params: dict | None = None) -> None:
         "SELECT api_key FROM decision_model",
         "SELECT api_key FROM agent_profiles",
         "SELECT token_budget FROM agent_profiles",
+        "SELECT api_key FROM embedding_model",
+        "UPDATE embedding_model SET model = 'x'",
+        "DELETE FROM kb_entries",
+        "UPDATE kb_versions SET verified_at = now()",
     ],
     ids=[
         "secret_values",
@@ -153,6 +157,10 @@ async def denied(sql: str, params: dict | None = None) -> None:
         "model-key",
         "profile-key",
         "token-budget",
+        "embedding-key",
+        "embedding-model",
+        "delete-entry",
+        "verify-version",
     ],
 )
 async def test_the_gateway_role_is_refused(database_at_head, sql):
