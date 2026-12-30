@@ -39,7 +39,8 @@ from app.agents import actions, live
 from app.agents.live import Live
 from app.agents.prompt import knowledge_block
 from app.agents.worker import knowledge
-from app.agents.worker.runner import LOCK_CLASS, Runner
+from app.agents.worker.lock import LOCK_CLASS
+from app.agents.worker.runner import Runner
 from app.auth.models import User
 from app.core.config import get_settings
 from app.core.valkey import valkey_client

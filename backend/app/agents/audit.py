@@ -2,6 +2,7 @@
 counts, outcomes and reasons, never a message's text."""
 
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 from app.agents import actions
 from app.agents.driver import AgentSaid, SandboxEnded
@@ -53,3 +54,27 @@ def sandbox_started(s: "SessionNow", agent: str) -> Event:
 def sandbox_ended(s: "SessionNow", ended: SandboxEnded) -> Event:
     detail = {"agent": ended.agent, "exit_code": ended.exit_code, "reason": ended.reason}
     return _event(s, actions.AGENT_SESSION_SANDBOX_ENDED, detail)
+
+
+def write_up_ended(
+    s: "SessionNow",
+    state: str,
+    reason: str | None,
+    attempt: int,
+    entry_id: UUID | None,
+    entry_version: int | None,
+    input_tokens: int,
+    output_tokens: int,
+) -> Event:
+    """A write-up's end, a skipped one's too: FAILURE when it failed."""
+    detail = {
+        "state": state,
+        "reason": reason,
+        "attempt": attempt,
+        "entry_id": None if entry_id is None else str(entry_id),
+        "entry_version": entry_version,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }
+    result = Result.FAILURE if state == "failed" else Result.SUCCESS
+    return _event(s, actions.AGENT_SESSION_WRITE_UP_ENDED, detail, result)

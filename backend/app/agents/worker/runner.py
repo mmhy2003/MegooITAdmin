@@ -12,7 +12,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.driver import (
@@ -32,19 +31,29 @@ from app.agents.live import Live, TextGatherer
 from app.agents.models import KNOWLEDGE_GIVEN
 from app.agents.transcript import turn_state
 from app.agents.worker import knowledge, store
+from app.agents.worker.lock import turn_lock
 from app.agents.worker.store import SessionNow
 from app.core.config import Settings
 from app.gateway import tokens
 from app.vault.crypto import VaultError
 from app.vault.door import OpeningNotFound, VaultDoor, door
+from app.vault.value import SecretValue
 
 logger = logging.getLogger(__name__)
 
-# The first key of a session's turn lock; the API's write lock is 4802.
-LOCK_CLASS = 4801
-
 Transcript = tuple[tuple[int, str, Any], ...]
 Recall = Callable[[Settings, UUID, Transcript], Awaitable[list[dict[str, Any]] | None]]
+
+
+async def provider_key(vault: Callable[[], VaultDoor], profile: ProfileNow) -> SecretValue | None:
+    """The profile's provider key, opened through the vault door, or None when it has none. The relay opens an ACP
+    profile's key: the worker never holds it. Raises VaultError when the door does not give it."""
+    if not profile.key_set or profile.backend == "acp":
+        return None
+    try:
+        return await vault().agent_key(profile.id)
+    except OpeningNotFound:
+        return None
 
 
 class Runner:
@@ -112,15 +121,9 @@ class Runner:
     async def run_turn(self, session_id: UUID) -> None:
         """Runs the session's owed turn under its advisory lock, held on a connection of its own for the whole turn.
         Returns at once when another worker holds it."""
-        key = {"key": LOCK_CLASS, "id": str(session_id)}
-        async with self.sessions.kw["bind"].connect() as connection:
-            lock = await connection.execution_options(isolation_level="AUTOCOMMIT")
-            if not await lock.scalar(text("SELECT pg_try_advisory_lock(:key, hashtext(:id))"), key):
-                return
-            try:
+        async with turn_lock(self.sessions, session_id) as taken:
+            if taken:
                 await self._turn(session_id)
-            finally:
-                await lock.execute(text("SELECT pg_advisory_unlock(:key, hashtext(:id))"), key)
 
     async def _turn(self, session_id: UUID) -> None:
         s: SessionNow | None = None
@@ -180,16 +183,11 @@ class Runner:
     async def _drive(
         self, s: SessionNow, profile: ProfileNow, driver: AgentDriver, transcript: Transcript, tokens_used: int
     ) -> None:
-        key = None
-        # The relay opens an ACP profile's key: the worker never holds it for an ACP turn.
-        if profile.key_set and profile.backend != "acp":
-            try:
-                key = await self._vault().agent_key(profile.id)
-            except OpeningNotFound:
-                key = None
-            except VaultError:
-                await self._note(s, "turn_failed", "vault_unavailable")
-                return
+        try:
+            key = await provider_key(self._vault, profile)
+        except VaultError:
+            await self._note(s, "turn_failed", "vault_unavailable")
+            return
         turn = Turn(
             session_id=s.id,
             profile=profile,
