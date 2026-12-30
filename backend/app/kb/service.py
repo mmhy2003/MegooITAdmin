@@ -242,7 +242,8 @@ async def _save(
     db: AsyncSession, author: Author, entry: KbEntry, draft: Draft, *, restored_from: int | None = None
 ) -> tuple[Saved, KbVersion]:
     """Redacts and scans the draft (its links already checked), refuses an unclosed evidence fence, then stores the
-    entry's next version and copies it, with its links, to the entry. A new entry is inserted here."""
+    entry's next version and copies it, with its links, to the entry, which stays findable by its facts. A new entry is
+    inserted here."""
     mask = not isinstance(author, PersonAuthor)  # only a person can be asked to take a secret out
     try:
         cleaned = await redaction.clean(entry.server_group_id, draft.title, draft.body, draft.tags, mask=mask)
@@ -259,6 +260,7 @@ async def _save(
             select(Server.id, Server.name).where(Server.id.in_(draft.server_ids)).order_by(func.lower(Server.name))
         )
     ).all()
+    facts = (await facts_of(db, [entry.id])).get(entry.id)
     number = entry.current_version + 1
     version = KbVersion(
         entry_id=entry.id,
@@ -292,7 +294,7 @@ async def _save(
     entry.title, entry.tags = cleaned.title, cleaned.tags
     entry.current_version = number
     entry.state = state
-    entry.search = search.vector_of(cleaned.title, cleaned.tags, cleaned.body)
+    entry.search = search.vector_of(cleaned.title, cleaned.tags, cleaned.body, "" if facts is None else facts.text)
     entry.updated_at = now
     if entry.type == "server_profile":
         entry.profile_server_id = draft.server_ids[0] if draft.server_ids else None
@@ -421,6 +423,14 @@ async def current_bodies(db: AsyncSession, entries: Sequence[KbEntry]) -> dict[U
     wanted = [(entry.id, entry.current_version) for entry in entries]
     query = select(KbVersion.entry_id, KbVersion.body).where(tuple_(KbVersion.entry_id, KbVersion.number).in_(wanted))
     return {entry_id: body for entry_id, body in await db.execute(query)}
+
+
+def has_notes() -> ColumnElement[bool]:
+    """The entries whose current version has a body. A server profile the platform made has none until someone writes
+    its notes."""
+    return exists().where(
+        KbVersion.entry_id == KbEntry.id, KbVersion.number == KbEntry.current_version, KbVersion.body != ""
+    )
 
 
 async def facts_of(db: AsyncSession, entry_ids: Sequence[UUID]) -> dict[UUID, KbFacts]:

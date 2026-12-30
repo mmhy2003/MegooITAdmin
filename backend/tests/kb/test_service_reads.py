@@ -1,7 +1,7 @@
 """The service's reads: the entries a person may read, the list's filters and pages, an entry and its versions, the
 stale rule, who may manage an entry, and the review queue of the groups a person manages."""
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -16,6 +16,7 @@ from app.kb import service
 from app.kb import stale as stale_rule
 from app.kb.models import KbEntry
 from app.kb.service import EntryFilters
+from app.kb.stale import facts_out_of_date
 
 
 @pytest.fixture
@@ -77,6 +78,13 @@ async def refused(call) -> HTTPException:
     with pytest.raises(HTTPException) as raised:
         await call
     return raised.value
+
+
+def test_facts_are_out_of_date_after_more_than_three_days():
+    at = datetime(2026, 12, 30, tzinfo=UTC)
+
+    assert not facts_out_of_date(at, at + timedelta(days=3))
+    assert facts_out_of_date(at, at + timedelta(days=3, seconds=1))
 
 
 async def test_an_entry_is_stale_180_days_after_its_last_verification(world, clock):

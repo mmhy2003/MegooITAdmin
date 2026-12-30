@@ -51,12 +51,13 @@ def _weighed(value: str, weight: str) -> ColumnElement:
     return func.setweight(vector, literal_column(f"'{weight}'"), type_=TSVECTOR())
 
 
-def vector_of(title: str, tags: Sequence[str], body: str) -> ColumnElement:
-    """An entry's search vector: its title's words weigh A, its tags' B and its body's D. Without language rules, as
-    entries may be in any language. PostgreSQL keeps positions up to 16,383, so a phrase after that many words may be
-    missed; its single words are not."""
+def vector_of(title: str, tags: Sequence[str], body: str, facts: str = "") -> ColumnElement:
+    """An entry's search vector: its title's words weigh A, its tags' B, and its body's and its facts' D. Without
+    language rules, as entries may be in any language. PostgreSQL keeps positions up to 16,383, so a phrase after that
+    many words may be missed; its single words are not."""
     concat = _weighed(title, "A").op("||", return_type=TSVECTOR())(_weighed(" ".join(tags), "B"))
-    return concat.op("||", return_type=TSVECTOR())(_weighed(body, "D"))
+    concat = concat.op("||", return_type=TSVECTOR())(_weighed(body, "D"))
+    return concat.op("||", return_type=TSVECTOR())(_weighed(facts, "D")) if facts else concat
 
 
 @dataclass(frozen=True)

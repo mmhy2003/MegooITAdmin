@@ -4,7 +4,7 @@ gateway's loop left, and the Test."""
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from auth_helpers import add_grant, events, make_group, signed_in
+from auth_helpers import add_grant, events, make_group, make_server, signed_in
 from embedding_stub import DIMENSIONS, EmbeddingStub
 from kb_helpers import draft, person_author, save_as
 from sqlalchemy import select, update
@@ -208,6 +208,20 @@ async def test_an_entry_is_ready_with_passages_of_its_current_version_and_genera
 
     assert (none, older_version, older_generation, one) == ((0, 2), (0, 2), (0, 2), (1, 2))
     assert (changed["ready"], changed["total"]) == (0, 2)
+
+
+async def test_a_profile_with_empty_notes_is_not_counted(api, clock):
+    group = await make_group("staging")
+    server = await make_server(group.id, "web-01")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        author = await person_author(owner)
+        entry = (await save_as(author, kb_service.create, group.id, "runbook", draft())).entry
+        empty = draft(title="About web-01", body="", server_ids=[server.id])
+        await save_as(kb_service.PlatformAuthor(), kb_service.create, group.id, "server_profile", empty)
+        await add_passage(entry.id, version=1, generation=(await saved()).generation)
+        body = (await client.get(URL)).json()
+
+    assert (body["ready"], body["total"]) == (1, 1)
 
 
 async def test_put_is_audited_with_the_change_and_what_happened_to_the_key(api, clock):

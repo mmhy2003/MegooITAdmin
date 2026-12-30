@@ -8,7 +8,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
-from auth_helpers import make_user
+from auth_helpers import make_group, make_server, make_user
 from conftest import owner_session
 from embedding_stub import EmbeddingStub, numbers
 from kb_helpers import draft, person_author, save_as
@@ -517,3 +517,22 @@ async def test_the_loop_goes_on_after_an_error(monkeypatch, caplog):
         await task
     assert "OSError" in caplog.text
     assert "canary" not in caplog.text
+
+
+async def test_an_entry_with_empty_notes_is_never_embedded(world):
+    group = await make_group("staging")
+    server = await make_server(group.id, "web-01")
+    notes = {"title": "About web-01", "tags": [], "server_ids": [server.id]}
+    values = draft(body="", **notes)
+    profile = (await save_as(service.PlatformAuthor(), service.create, group.id, "server_profile", values)).entry
+    await write(world, "Disk full")
+
+    assert await world.loop.run_pass() == 1
+    assert titles(world.stub) == ["Disk full"]
+    assert await passages(profile) == []
+    assert await state() == (None, None, None)
+
+    await save_as(world.person, service.change, profile.id, draft(body="It runs the shop.", **notes), 1)
+    assert await world.loop.run_pass() == 1
+    assert sent(world.stub) == [["About web-01\n\nIt runs the shop."]]
+    assert [row.version for row in await passages(profile)] == [2]
