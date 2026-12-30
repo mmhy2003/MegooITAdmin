@@ -33,6 +33,7 @@ from websockets.typing import Origin
 import sandbox_probe
 from conftest import FAULT_RECORD, FaultRow
 from incident import staged
+from app.gateway import tokens as gateway_tokens
 from app.relay import tokens as relay_tokens
 
 pytestmark = pytest.mark.stack
@@ -2878,10 +2879,13 @@ def _resolutions_of(owner: httpx.Client, group_id: str) -> list[str]:
     return [entry["id"] for entry in listed["items"]]
 
 
-def _solved(owner: httpx.Client, lab: _FaultLab, profile_id: str, rule_id: str, key: str, row: FaultRow) -> str:
+def _solved(
+    owner: httpx.Client, lab: _FaultLab, profile_id: str, rule_id: str, key: str, row: FaultRow | None = None
+) -> str:
     """Stages the fault, sends its alert to an agent of the profile as the Operator, approves each proposal as the
     Admin, and waits for the resolved alert; fills the run's row, a failed run's too, and returns the session's ID. The
-    rule may have fired in an earlier run, whose alerts are resolved."""
+    rule may have fired in an earlier run, whose alerts are resolved. Without a row, the run is in no record."""
+    row = row or FaultRow("not recorded")
     server, session_id = _FaultServer(), None
     before = len(_stub_requests())
 
@@ -2984,6 +2988,78 @@ def test_a_staged_fault_that_comes_back_takes_fewer_steps(owner, fault_lab, requ
                 summary = _read(reader.get(url))
                 assert (summary["type"], summary["agent_session"]["id"]) == ("interaction_summary", session_id)
             assert lab.admin.get(url).status_code == 404
+    finally:
+        owner.delete(f"/api/alert-rules/{rule_id}")
+
+
+def _container_logs() -> str:
+    """What every container of the stack has logged, the relay's and the launcher's too, which _compose leaves out."""
+    project = f"label=com.docker.compose.project={_env('MEGOO_SERVICES_PROJECT')}"
+    listed = subprocess.run(
+        ["docker", "ps", "-aq", "--filter", project], capture_output=True, text=True, timeout=30)
+    assert listed.returncode == 0, listed.stderr
+    logs = [subprocess.run(["docker", "logs", container], capture_output=True, text=True, timeout=120)
+            for container in listed.stdout.split()]
+    assert logs and all(log.returncode == 0 for log in logs)
+    return "".join(log.stdout + log.stderr for log in logs)
+
+
+def test_an_acp_agent_searches_first_and_writes_its_resolution(owner, fault_lab):
+    # MITA-60 for an ACP agent: nothing is given to it, so its rules tell it to search first. Its write-up runs after
+    # the session's end, in a sandbox of its own, with a token that opens only the knowledge base's tools.
+    lab = fault_lab
+    _forget_resolutions(owner, lab.group_id)
+    profile_id, key = _acp_profile(owner, "Stack ACP fault")
+    rule_id = _fault_rule(owner, lab.server_id)
+    try:
+        session_id = _solved(owner, lab, profile_id, rule_id, key)
+        calls = _calls_of(session_id)
+        assert calls[0][1:] == ["kb_search", "run"]
+        assert [tool for _, tool, _ in calls[1:]] == ["run_command", "list_processes", "run_command"]
+        assert _given_to(lab, session_id) == []
+        turn = _agent_session(lab.operator, session_id)
+
+        entry_id = _written_up(lab, session_id, 240)
+        entry = _read(lab.admin.get(f"/api/kb/entries/{entry_id}"))
+        assert (entry["type"], entry["state"], entry["worked_count"]) == ("resolution", "unreviewed", 1)
+        assert (entry["group_id"], [server["name"] for server in entry["servers"]]) == (lab.group_id, ["fault-lab"])
+        versions = _read(lab.admin.get(f"/api/kb/entries/{entry_id}/versions"))
+        assert [(version["number"], version["author_type"]) for version in versions] == [(1, "agent")]
+        ran = _owner_sql(f"SELECT id FROM executions WHERE tool_call_id IN ({_of_session(session_id)})").split()
+        assert len(ran) == 4
+        assert sorted(command["execution_id"] for command in entry["commands"]) == sorted(ran)
+
+        # Every call after the session's end is the write-up's: none of them is a proposal.
+        after = _calls_of(session_id)
+        assert after[:len(calls)] == calls
+        assert [call[1:] for call in after[len(calls):]] == [
+            ["kb_search", "run"], ["kb_write", "run"], ["resolution_worked", "run"]]
+        sandboxes = _owner_sql(
+            f"SELECT action FROM audit_log WHERE context->>'agent_session_id' = '{session_id}' "
+            "AND action LIKE 'agent_session.sandbox_%' ORDER BY seq"
+        ).split()
+        assert sandboxes == ["agent_session.sandbox_started", "agent_session.sandbox_ended"] * 2
+        _wait(lambda: not _sandboxes_of(session_id), 30, "both sandboxes gone")
+
+        read = _agent_session(lab.operator, session_id)
+        [write_up] = read["write_ups"]
+        listed = _read(lab.auditor.get("/api/audit/agent-sessions"))["items"]
+        [audited] = [item for item in listed if item["id"] == session_id]
+        for tokens in ("input_tokens", "output_tokens"):
+            assert write_up[tokens] > 0
+            assert read[tokens] == turn[tokens] + write_up[tokens]
+            assert audited[tokens] == read[tokens]
+
+        made = {
+            "relay": relay_tokens.make(_env("RELAY_SESSION_KEY"), UUID(session_id)),
+            "write-up": gateway_tokens.make(_env("GATEWAY_SESSION_KEY"), UUID(session_id), "write_up"),
+        }
+        received, logs = json.dumps(_stub_requests()), _container_logs()
+        # Outside the asserts, which would print the tokens.
+        for kind, token in made.items():
+            asked, logged = token in received, token in logs
+            assert not asked, f"the {kind} token in a request to the model stub"
+            assert not logged, f"the {kind} token in a container's log"
     finally:
         owner.delete(f"/api/alert-rules/{rule_id}")
 
