@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { KbHit } from "@/lib/kb/api";
-import { dateLabel, TYPE_LABELS } from "@/lib/kb/format";
+import { dateLabel, groupLabel, TYPE_LABELS } from "@/lib/kb/format";
 
 type Props = {
   entries: KbHit[];
@@ -48,7 +48,7 @@ export function EntryTable({ entries, searched, hasMore, onMore }: Props) {
                   {searched && entry.excerpt && <Excerpt pieces={entry.excerpt} />}
                 </TableCell>
                 <TableCell>{TYPE_LABELS[entry.type]}</TableCell>
-                <TableCell>{entry.group_name ?? "Platform"}</TableCell>
+                <TableCell>{groupLabel(entry)}</TableCell>
                 <TableCell>{entry.servers.length > 0 ? entry.servers.map((s) => s.name).join(", ") : "—"}</TableCell>
                 <TableCell>
                   <div className="flex flex-wrap gap-1">

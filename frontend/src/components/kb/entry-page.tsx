@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { DeleteEntryDialog } from "@/components/kb/delete-entry-dialog";
 import { EntryBody } from "@/components/kb/entry-body";
 import { failureOf, HistoryTab } from "@/components/kb/history-tab";
-import { StateBadge } from "@/components/kb/state-badge";
+import { StateBadge, WrittenBy } from "@/components/kb/state-badge";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -21,7 +21,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api";
 import { getEntry, type KbEntryDetail, verifyEntry } from "@/lib/kb/api";
-import { dateLabel, TYPE_LABELS } from "@/lib/kb/format";
+import { dateLabel, groupLabel, TYPE_LABELS } from "@/lib/kb/format";
 import { cn } from "@/lib/utils";
 
 type Tab = "read" | "history";
@@ -50,7 +50,7 @@ function SidePanel({ entry }: { entry: KbEntryDetail }) {
     <aside aria-label="About this entry" className="rounded-md border p-4">
       <dl className="space-y-3">
         <Fact term="Type">{TYPE_LABELS[entry.type]}</Fact>
-        <Fact term="Group">{entry.group_name ?? "Platform"}</Fact>
+        <Fact term="Group">{groupLabel(entry)}</Fact>
         <Fact term="Linked servers">
           {entry.servers.length === 0 ? (
             <span className="text-muted-foreground">None</span>
@@ -85,14 +85,7 @@ function SidePanel({ entry }: { entry: KbEntryDetail }) {
           )}
         </Fact>
         <Fact term="Written by">
-          <span className="inline-flex items-center gap-1">
-            {entry.author_type === "agent" && (
-              <Badge variant="outline" className="border-violet text-violet">
-                AI
-              </Badge>
-            )}
-            {entry.author_name}
-          </span>
+          <WrittenBy by={entry} />
         </Fact>
         <Fact term="Last verified">
           {verified === null ? (

@@ -6,12 +6,13 @@ import { useEffect, useState } from "react";
 import { DeleteEntryDialog } from "@/components/kb/delete-entry-dialog";
 import { EntryBody } from "@/components/kb/entry-body";
 import { failureOf } from "@/components/kb/history-tab";
-import { StateBadge } from "@/components/kb/state-badge";
+import { StateBadge, WrittenBy } from "@/components/kb/state-badge";
 import { VersionDiff } from "@/components/kb/version-diff";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getEntry, getVersion, type KbEntryDetail, restoreEntry, verifyEntry } from "@/lib/kb/api";
+import { groupLabel, TYPE_LABELS } from "@/lib/kb/format";
 import { cn } from "@/lib/utils";
 
 type Tab = "changes" | "full";
@@ -108,6 +109,9 @@ export function ReviewPane({ entryId, onDone }: { entryId: string; onDone: (id: 
           <h3 className="text-lg font-semibold tracking-tight">{entry.title}</h3>
           <StateBadge entry={entry} />
         </div>
+        <p className="text-sm text-muted-foreground">
+          {groupLabel(entry)} · {TYPE_LABELS[entry.type]} · Written by <WrittenBy by={entry} />
+        </p>
         <div role="group" aria-label="Actions" className="flex flex-wrap gap-2">
           <Button disabled={busy} onClick={() => void act(() => verifyEntry(entry.id, entry.current_version))}>
             <BadgeCheck aria-hidden />

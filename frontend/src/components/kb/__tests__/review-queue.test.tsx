@@ -32,6 +32,8 @@ function entry(id: string, title: string, over: Partial<KbEntry> = {}): KbEntry 
     servers: [],
     state: "unreviewed",
     stale: false,
+    facts_out_of_date: false,
+    worked_count: 0,
     last_verified: null,
     current_version: 1,
     author_type: "agent",
@@ -72,6 +74,7 @@ function mockApi() {
       review = {
         unreviewed: review.unreviewed.filter((e) => e.id !== verify[1]),
         stale: review.stale.filter((e) => e.id !== verify[1]),
+        ready_to_promote: [],
       };
       return { ...FIRST, state: "verified" };
     }
@@ -94,7 +97,7 @@ function pane(): HTMLElement {
 
 beforeEach(() => {
   vi.mocked(apiFetch).mockReset();
-  review = { unreviewed: [FIRST, SECOND], stale: [STALE] };
+  review = { unreviewed: [FIRST, SECOND], stale: [STALE], ready_to_promote: [] };
   replace = vi.fn();
   vi.mocked(useRouter).mockReturnValue({ push: vi.fn(), replace, refresh: vi.fn() } as unknown as ReturnType<
     typeof useRouter
@@ -176,7 +179,7 @@ describe("ReviewQueue", () => {
   });
 
   it("says when nothing waits for review", async () => {
-    review = { unreviewed: [], stale: [] };
+    review = { unreviewed: [], stale: [], ready_to_promote: [] };
     render(<KbPage />);
 
     expect(await screen.findByText("Nothing waits for review.")).toBeInTheDocument();

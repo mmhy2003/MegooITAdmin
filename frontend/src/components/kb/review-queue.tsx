@@ -5,7 +5,7 @@ import { useState } from "react";
 import { ReviewPane } from "@/components/kb/review-pane";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { KbEntry, KbReview } from "@/lib/kb/api";
-import { dateLabel, TYPE_LABELS } from "@/lib/kb/format";
+import { dateLabel, groupLabel, TYPE_LABELS } from "@/lib/kb/format";
 import { cn } from "@/lib/utils";
 
 type Props = {
@@ -31,7 +31,7 @@ function Row({ entry, selected, onSelect }: { entry: KbEntry; selected: boolean;
     >
       <span className="w-full truncate font-medium">{entry.title}</span>
       <span className="w-full truncate text-xs text-muted-foreground">
-        {entry.group_name ?? "Platform"} · {TYPE_LABELS[entry.type]} · {entry.author_name}
+        {groupLabel(entry)} · {TYPE_LABELS[entry.type]} · {entry.author_name}
       </span>
       <time dateTime={entry.updated_at} className="text-xs text-muted-foreground">
         {dateLabel(entry.updated_at)}

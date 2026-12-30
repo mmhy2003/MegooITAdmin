@@ -76,6 +76,32 @@ describe("HistoryTab", () => {
     expect(within(row(1)).queryByRole("button", { name: "Compare with previous" })).not.toBeInTheDocument();
   });
 
+  it("marks an agent's version with AI and a person's with neither badge", async () => {
+    render(<HistoryTab entry={ENTRY} onChanged={vi.fn()} />);
+
+    await screen.findByRole("listitem", { name: "Version 2" });
+    expect(within(row(2)).getByText("AI")).toBeInTheDocument();
+    expect(within(row(1)).queryByText("AI")).not.toBeInTheDocument();
+    expect(within(row(1)).queryByText("PLATFORM")).not.toBeInTheDocument();
+  });
+
+  it("shows a platform version as made by the platform, not as an agent's", async () => {
+    const made = version(1, {
+      author_type: "platform",
+      author_name: "MegooITAdmin",
+      verified_at: null,
+      verified_by_name: null,
+    });
+    vi.mocked(apiFetch).mockResolvedValue([made]);
+    render(<HistoryTab entry={{ ...ENTRY, current_version: 1 }} onChanged={vi.fn()} />);
+
+    await screen.findByRole("listitem", { name: "Version 1" });
+    expect(within(row(1)).getByText("PLATFORM")).toBeInTheDocument();
+    expect(row(1)).toHaveTextContent("MegooITAdmin");
+    expect(row(1)).toHaveTextContent("Made by the platform");
+    expect(row(1)).not.toHaveTextContent("AI-written");
+  });
+
   it("compares a version with the previous one", async () => {
     const user = userEvent.setup();
     render(<HistoryTab entry={ENTRY} onChanged={vi.fn()} />);

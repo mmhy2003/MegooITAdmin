@@ -21,6 +21,8 @@ const ENTRY: KbEntryDetail = {
   ],
   state: "unreviewed",
   stale: false,
+  facts_out_of_date: false,
+  worked_count: 0,
   last_verified: { at: "2026-11-05T10:00:00Z", by_name: "Grace", version: 2 },
   current_version: 3,
   author_type: "agent",
@@ -31,6 +33,12 @@ const ENTRY: KbEntryDetail = {
   updated_at: "2026-11-06T00:00:00Z",
   can_manage: true,
   body: "Reload **nginx** with care.",
+  facts: null,
+  worked: [],
+  commands: [],
+  agent_session: null,
+  promoted_from: null,
+  promoted_to: null,
 };
 
 const VERSIONS: KbVersion[] = [
@@ -114,6 +122,24 @@ describe("EntryPage", () => {
     render(<EntryPage entryId="e1" />);
     await screen.findByRole("heading", { name: ENTRY.title });
     expect(screen.queryByText(/Saved as version/)).toBeNull();
+  });
+
+  it("shows a summary without a group, written by the platform", async () => {
+    mockApi({
+      ...ENTRY,
+      type: "interaction_summary",
+      group_id: null,
+      group_name: null,
+      state: "platform",
+      author_type: "platform",
+      author_name: "MegooITAdmin",
+    });
+    render(<EntryPage entryId="e1" />);
+
+    const panel = await screen.findByRole("complementary", { name: "About this entry" });
+    const value = (term: string) => within(panel).getByText(term, { selector: "dt" }).nextElementSibling!;
+    expect(value("Group")).toHaveTextContent("—");
+    expect(value("Written by")).toHaveTextContent("PLATFORMMegooITAdmin");
   });
 
   it("shows the side panel's values", async () => {

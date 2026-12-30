@@ -16,6 +16,8 @@ function entry(over: Partial<KbHit>): KbHit {
     servers: [],
     state: "verified",
     stale: false,
+    facts_out_of_date: false,
+    worked_count: 0,
     last_verified: null,
     current_version: 1,
     author_type: "human",
@@ -105,6 +107,22 @@ describe("EntryTable", () => {
       dateLabel("2026-03-01T10:00:00Z"),
       dateLabel(STALE.updated_at),
     ]);
+  });
+
+  it("shows a dash as an interaction summary's group", () => {
+    const summary = entry({
+      id: "e-summary",
+      title: "Free the disk",
+      type: "interaction_summary",
+      group_id: null,
+      group_name: null,
+      state: "platform",
+      author_type: "platform",
+      author_name: "MegooITAdmin",
+    });
+    render(<EntryTable entries={[summary]} searched={false} hasMore={false} onMore={() => {}} />);
+    expect(cells(summary.title).slice(1, 3)).toEqual(["Interaction summary", "—"]);
+    expect(cells(summary.title)[5]).toBe("MADE BY THE PLATFORM");
   });
 
   it("shows a search's order and each excerpt under its title", () => {

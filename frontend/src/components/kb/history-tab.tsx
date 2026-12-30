@@ -2,6 +2,7 @@
 
 import { GitCompare, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
+import { WrittenBy } from "@/components/kb/state-badge";
 import { VersionDiff } from "@/components/kb/version-diff";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -26,8 +27,9 @@ function without(diffs: Record<number, Diff>, number: number): Record<number, Di
   return rest;
 }
 
-/** A version's state: who verified it, or that an agent wrote it and nobody has. */
+/** A version's state: who verified it, that the platform made it, or that an agent wrote it and nobody has. */
 function stateOf(version: KbVersion): string {
+  if (version.author_type === "platform") return "Made by the platform";
   if (version.verified_at === null) return "AI-written, unreviewed";
   return version.verified_by_name ? `Verified by ${version.verified_by_name}` : "Verified";
 }
@@ -102,7 +104,7 @@ export function HistoryTab({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-sm">
                   <span className="font-semibold">Version {version.number}</span>
-                  <span>{version.author_name}</span>
+                  <WrittenBy by={version} />
                   <span className="text-muted-foreground">{dateLabel(version.created_at)}</span>
                   <Badge variant="outline">{stateOf(version)}</Badge>
                   {version.restored_from !== null && (

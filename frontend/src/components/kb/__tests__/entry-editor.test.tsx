@@ -37,6 +37,8 @@ const ENTRY: KbEntryDetail = {
   servers: [{ id: WEB.id, name: WEB.name }],
   state: "verified",
   stale: false,
+  facts_out_of_date: false,
+  worked_count: 0,
   last_verified: null,
   current_version: 1,
   author_type: "human",
@@ -47,6 +49,12 @@ const ENTRY: KbEntryDetail = {
   updated_at: "2026-11-01T00:00:00Z",
   can_manage: true,
   body: "Reload **nginx** with care.",
+  facts: null,
+  worked: [],
+  commands: [],
+  agent_session: null,
+  promoted_from: null,
+  promoted_to: null,
 };
 
 let push: ReturnType<typeof vi.fn>;

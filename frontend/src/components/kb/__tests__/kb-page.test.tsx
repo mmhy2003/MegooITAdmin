@@ -45,6 +45,8 @@ function entry(id: string, title: string, over: Partial<KbHit> = {}): KbHit {
     servers: [],
     state: "verified",
     stale: false,
+    facts_out_of_date: false,
+    worked_count: 0,
     last_verified: null,
     current_version: 1,
     author_type: "human",
@@ -61,7 +63,7 @@ function entry(id: string, title: string, over: Partial<KbHit> = {}): KbHit {
 
 const AGENT = entry("e-agent", "Nginx restarts after a reload", { state: "unreviewed", author_type: "agent" });
 const STALE = entry("e-stale", "Postgres profile", { stale: true });
-const REVIEW: KbReview = { unreviewed: [AGENT, entry("e-2", "Another")], stale: [STALE] };
+const REVIEW: KbReview = { unreviewed: [AGENT, entry("e-2", "Another")], stale: [STALE], ready_to_promote: [] };
 
 let replace: ReturnType<typeof vi.fn>;
 let push: ReturnType<typeof vi.fn>;
