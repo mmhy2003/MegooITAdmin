@@ -68,5 +68,7 @@ async def stop_turn(
 
 
 @router.post("/{session_id}/end", dependencies=[audited(actions.AGENT_SESSION_ENDED)])
-async def end_session(session_id: UUID, request: Request, db: DbSession, user: CurrentUser) -> AgentSessionOut:
-    return await sessions_service.end(db, request, user, session_id)
+async def end_session(
+    session_id: UUID, request: Request, db: DbSession, user: CurrentUser, access: CurrentAccess
+) -> AgentSessionOut:
+    return await sessions_service.end(db, request, user, access, session_id)

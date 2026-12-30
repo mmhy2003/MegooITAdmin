@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.deps import FORBIDDEN, NOT_FOUND, deny
 from app.access.permissions import Access
 from app.agents import actions, evidence, live, queue
-from app.agents.models import KNOWLEDGE_GIVEN, AgentMessage, AgentProfile, AgentSession, ToolCall
+from app.agents.models import KNOWLEDGE_GIVEN, AgentMessage, AgentProfile, AgentSession, AgentWriteUp, ToolCall
 from app.agents.schemas import (
     AgentSessionItem,
     AgentSessionOut,
@@ -23,6 +23,7 @@ from app.agents.schemas import (
     SessionState,
     StartIn,
     TranscriptRowOut,
+    WriteUpOut,
 )
 from app.agents.transcript import owed_condition, totals, turn_state
 from app.approvals.models import Approval
@@ -30,6 +31,8 @@ from app.audit import Target, record
 from app.auth.models import User
 from app.auth.service import actor_of, auth_event
 from app.inventory.models import Server
+from app.kb.models import KbEntry
+from app.kb.service import can_read
 from app.vault import secret_scan
 
 TITLE_LENGTH = 80
@@ -74,6 +77,36 @@ def _target(session: AgentSession) -> Target:
 async def _rows(db: AsyncSession, session_id: UUID) -> list[AgentMessage]:
     query = select(AgentMessage).where(AgentMessage.session_id == session_id).order_by(AgentMessage.seq)
     return list((await db.scalars(query)).all())
+
+
+async def _write_ups(db: AsyncSession, access: Access, session_id: UUID) -> list[WriteUpOut]:
+    """The session's write-ups, oldest first. An entry the reader may not read is not named."""
+    query = (
+        select(AgentWriteUp, KbEntry)
+        .outerjoin(KbEntry, KbEntry.id == AgentWriteUp.entry_id)
+        .where(AgentWriteUp.session_id == session_id)
+        .order_by(AgentWriteUp.started_at, AgentWriteUp.id)
+    )
+    found = []
+    for write_up, entry in (await db.execute(query)).all():
+        named = entry if entry is not None and can_read(access, entry) else None
+        found.append(
+            WriteUpOut(
+                id=write_up.id,
+                state=write_up.state,
+                reason=write_up.reason,
+                attempt=write_up.attempt,
+                started_at=write_up.started_at,
+                finished_at=write_up.finished_at,
+                entry_id=named.id if named else None,
+                entry_title=named.title if named else None,
+                entry_version=write_up.entry_version,
+                input_tokens=write_up.input_tokens,
+                output_tokens=write_up.output_tokens,
+                cost_microusd=write_up.cost_microusd,
+            )
+        )
+    return found
 
 
 def _state(rows: list[AgentMessage]):
@@ -122,8 +155,10 @@ async def _checked(
     return content, detail, context
 
 
-def _out(session: AgentSession, rows: list[AgentMessage], after: int = 0) -> AgentSessionOut:
-    input_tokens, output_tokens, cost = totals(rows)
+def _out(
+    session: AgentSession, rows: list[AgentMessage], write_ups: list[WriteUpOut], after: int = 0
+) -> AgentSessionOut:
+    input_tokens, output_tokens, cost = totals([*rows, *write_ups])
     return AgentSessionOut(
         id=session.id,
         user_id=session.user_id,
@@ -138,6 +173,7 @@ def _out(session: AgentSession, rows: list[AgentMessage], after: int = 0) -> Age
         input_tokens=input_tokens,
         output_tokens=output_tokens,
         cost_microusd=cost,
+        write_ups=write_ups,
         messages=[
             TranscriptRowOut(
                 seq=row.seq,
@@ -196,7 +232,7 @@ async def start(db: AsyncSession, request: Request, user: User, access: Access, 
     asked = AgentMessage(session_id=session.id, role="user", content=content, author_id=user.id)
     await _added(db, asked)
     await db.refresh(session)
-    out = _out(session, await _rows(db, session.id))
+    out = _out(session, await _rows(db, session.id), [])
     detail = {"agent_profile_id": str(profile.id), "profile": profile.name, "model": profile.model, **checked}
     # record() last: it holds the audit chain lock until the commit.
     await record(
@@ -259,7 +295,7 @@ async def read(db: AsyncSession, access: Access, session_id: UUID, after: int) -
     session = await db.get(AgentSession, session_id)
     if session is None or (session.user_id != access.user_id and access.platform_role is None):
         raise HTTPException(404, NOT_FOUND)
-    return _out(session, await _rows(db, session.id), after)
+    return _out(session, await _rows(db, session.id), await _write_ups(db, access, session.id), after)
 
 
 async def send(
@@ -275,7 +311,7 @@ async def send(
         raise HTTPException(409, "turn_in_progress")
     content, checked, context = await _checked(db, user, access, body)
     row = await _added(db, AgentMessage(session_id=session.id, role="user", content=content, author_id=user.id))
-    out = _out(session, await _rows(db, session.id))
+    out = _out(session, await _rows(db, session.id), await _write_ups(db, access, session.id))
     detail = {"seq": row.seq, **checked}
     await record(
         db,
@@ -308,7 +344,7 @@ async def stop(db: AsyncSession, request: Request, user: User, access: Access, s
         raise HTTPException(409, "stop_requested")
     note = {"event": "stop_requested", "by": str(user.id)}
     await _added(db, AgentMessage(session_id=session.id, role="system", content=note))
-    out = _out(session, await _rows(db, session.id))
+    out = _out(session, await _rows(db, session.id), await _write_ups(db, access, session.id))
     await record(
         db, auth_event(request, actions.AGENT_SESSION_STOP_REQUESTED, actor_of(user), mfa=True, target=_target(session))
     )
@@ -318,7 +354,7 @@ async def stop(db: AsyncSession, request: Request, user: User, access: Access, s
     return out
 
 
-async def end(db: AsyncSession, request: Request, user: User, session_id: UUID) -> AgentSessionOut:
+async def end(db: AsyncSession, request: Request, user: User, access: Access, session_id: UUID) -> AgentSessionOut:
     """Its person ends the session, which then takes no message. 409 session_ended when it has ended, and
     turn_in_progress while it is owed its turn. Nothing is pushed, as the worker has no turn to take; the live channel
     says changed."""
@@ -334,14 +370,12 @@ async def end(db: AsyncSession, request: Request, user: User, session_id: UUID) 
     session.ended_at = func.now()
     await db.flush()
     await db.refresh(session)
-    rows = await _rows(db, session.id)
-    out = _out(session, rows)
-    input_tokens, output_tokens, cost = totals(rows)
+    out = _out(session, await _rows(db, session.id), await _write_ups(db, access, session.id))
     detail = {
         "reason": "ended_by_person",
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "cost_microusd": cost,
+        "input_tokens": out.input_tokens,
+        "output_tokens": out.output_tokens,
+        "cost_microusd": out.cost_microusd,
     }
     await record(
         db,

@@ -4,6 +4,7 @@ and the cost of each. Nobody else may, and each new search is recorded."""
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+from agents_helpers import make_write_up
 from auth_helpers import add_grant, events, make_group, make_user, signed_in
 from conftest import owner_session
 
@@ -96,6 +97,25 @@ async def test_a_session_without_messages_counts_nothing(api, clock):
         [item] = ok(await client.get(ROUTE))["items"]
 
     assert (item["input_tokens"], item["output_tokens"], item["cost_microusd"]) == (0, 0, None)
+
+
+async def test_messages_and_write_ups_are_each_counted_once(api, clock):
+    alice, _ = await make_user(email="alice@example.com", name="Alice", platform_role=None)
+    both = await make_session(alice.id, AT + timedelta(hours=1))
+    await add_reply(both, input_tokens=100, output_tokens=20, cost_microusd=1500)
+    await add_reply(both, input_tokens=50, output_tokens=5, cost_microusd=None)
+    await make_write_up(both, "failed", input_tokens=7, output_tokens=2, cost_microusd=30)
+    await make_write_up(both, "done", 2, input_tokens=3, output_tokens=1)
+    only_a_write_up = await make_session(alice.id, AT)
+    await make_write_up(only_a_write_up, "done", input_tokens=4, output_tokens=6, cost_microusd=8)
+
+    async with signed_in(api, clock, "owner@example.com", "owner") as (_, client):
+        items = ok(await client.get(ROUTE))["items"]
+
+    assert [(i["id"], i["input_tokens"], i["output_tokens"], i["cost_microusd"]) for i in items] == [
+        (str(both), 160, 28, 1530),
+        (str(only_a_write_up), 4, 6, 8),
+    ]
 
 
 async def test_an_operator_gets_403_and_it_is_recorded(api, clock):

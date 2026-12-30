@@ -115,6 +115,7 @@ async def make_write_up(
     started_at: datetime | None = None,
     finished_at: datetime | None = None,
     entry_id: UUID | None = None,
+    entry_version: int | None = None,
     reason: str | None = None,
     **usage: int,
 ) -> UUID:
@@ -135,6 +136,7 @@ async def make_write_up(
                 started_at=started_at,
                 finished_at=finished_at,
                 entry_id=entry_id,
+                entry_version=entry_version,
                 **usage,
             )
         )

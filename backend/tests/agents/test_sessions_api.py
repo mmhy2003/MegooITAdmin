@@ -3,18 +3,22 @@ Auditor read it too. Each write wakes the worker through the Valkey list."""
 
 import json
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from agents_helpers import make_profile
+from agents_helpers import make_profile, make_session, make_write_up
+from approvals_helpers import as_role
 from auth_helpers import add_grant, events, make_group, signed_in
 from conftest import owner_session
+from kb_helpers import draft, person_author, save_as
 from sqlalchemy import select
 
 from app.agents import live, queue
 from app.agents.models import AgentMessage, AgentSession
 from app.core.config import get_settings
 from app.core.valkey import valkey_client
+from app.kb import service as kb
 
 SESSIONS = "/api/agent-sessions"
 
@@ -290,6 +294,106 @@ async def test_given_entries_come_without_their_text(api, clock):
         assert answer.json()["turn_in_progress"] is True  # what was given is no answer
 
 
+# Write-ups
+
+STARTED = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+
+
+def at(time: datetime) -> str:
+    return time.isoformat().replace("+00:00", "Z")
+
+
+async def resolution(author, group_id) -> UUID:
+    """A resolution of the group, written by the person."""
+    return (await save_as(await person_author(author), kb.create, group_id, "resolution", draft())).entry.id
+
+
+async def test_a_session_shows_its_write_ups_and_counts_their_tokens(api, clock):
+    profile = await make_profile()
+    group = await make_group("staging")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, client):
+        started = (await client.post(SESSIONS, json=start_body(profile))).json()
+        session_id = started["id"]
+        await add_row(session_id, "assistant", REPLY, input_tokens=100, output_tokens=20)
+        entry_id = await resolution(owner, group.id)
+        later = STARTED + timedelta(minutes=20)
+        done = await make_write_up(
+            UUID(session_id), "done", 2, later, later + timedelta(minutes=1), entry_id, 1,
+            input_tokens=30, output_tokens=4, cost_microusd=50,
+        )
+        failed = await make_write_up(
+            UUID(session_id), "failed", 1, STARTED, reason="interrupted", input_tokens=5, output_tokens=1
+        )
+        read = await client.get(f"{SESSIONS}/{session_id}")
+        sent = await client.post(f"{SESSIONS}/{session_id}/messages", json={"message": "And now?"})
+        stopped = await client.post(f"{SESSIONS}/{session_id}/stop")
+        await as_role("DELETE FROM kb_entries WHERE id = :id", {"id": entry_id})
+        entry_gone = await client.get(f"{SESSIONS}/{session_id}")
+
+    assert started["write_ups"] == []
+    assert read.status_code == 200, read.text
+    shown = [
+        {
+            "id": str(failed),
+            "state": "failed",
+            "reason": "interrupted",
+            "attempt": 1,
+            "started_at": at(STARTED),
+            "finished_at": at(STARTED),
+            "entry_id": None,
+            "entry_title": None,
+            "entry_version": None,
+            "input_tokens": 5,
+            "output_tokens": 1,
+            "cost_microusd": None,
+        },
+        {
+            "id": str(done),
+            "state": "done",
+            "reason": None,
+            "attempt": 2,
+            "started_at": at(later),
+            "finished_at": at(later + timedelta(minutes=1)),
+            "entry_id": str(entry_id),
+            "entry_title": "Nginx will not start",
+            "entry_version": 1,
+            "input_tokens": 30,
+            "output_tokens": 4,
+            "cost_microusd": 50,
+        },
+    ]
+    for answer in (read, sent, stopped):
+        body = answer.json()
+        assert body["write_ups"] == shown
+        assert (body["input_tokens"], body["output_tokens"], body["cost_microusd"]) == (135, 25, 50)
+    [_, without] = entry_gone.json()["write_ups"]
+    assert (without["state"], without["entry_id"], without["entry_title"]) == ("done", None, None)
+
+
+async def test_an_entry_the_reader_may_not_read_has_no_title(api, clock):
+    group = await make_group("staging")
+    async with signed_in(api, clock, "owner@example.com", "owner") as (owner, owner_client):
+        entry_id = await resolution(owner, group.id)
+        async with signed_in(api, clock, "op@example.com") as (operator, client):
+            grant = await add_grant(operator.id, group.id, role="operator")
+            session_id = await make_session(operator.id, None, ("assistant", REPLY))
+            await make_write_up(session_id, "done", entry_id=entry_id, entry_version=1)
+            before = await client.get(f"{SESSIONS}/{session_id}")
+            await as_role("DELETE FROM role_grants WHERE id = :id", {"id": grant.id})
+            read = await client.get(f"{SESSIONS}/{session_id}")
+            ended = await client.post(f"{SESSIONS}/{session_id}/end")
+        by_owner = await owner_client.get(f"{SESSIONS}/{session_id}")
+
+    def entry_of(answer) -> tuple:
+        [write_up] = answer.json()["write_ups"]
+        return write_up["state"], write_up["entry_id"], write_up["entry_title"]
+
+    assert entry_of(before) == entry_of(by_owner) == ("done", str(entry_id), "Nginx will not start")
+    assert entry_of(read) == entry_of(ended) == ("done", None, None)
+    for answer in (read, ended):
+        assert str(entry_id) not in answer.text and "Nginx" not in answer.text
+
+
 # Stop
 
 
@@ -362,6 +466,22 @@ async def test_its_person_ends_a_session_once_and_it_takes_no_message_after(api,
         "cost_microusd": 40,
     }
     assert await turns() == pushed
+
+
+async def test_ending_a_session_records_the_write_ups_tokens(api, clock):
+    async with signed_in(api, clock, "op@example.com") as (operator, client):
+        session_id = await make_session(operator.id, None)
+        await add_row(session_id, "assistant", REPLY, input_tokens=11, output_tokens=7, cost_microusd=40)
+        await make_write_up(session_id, "nothing_written", input_tokens=5, output_tokens=2, cost_microusd=3)
+        ended = await client.post(f"{SESSIONS}/{session_id}/end")
+
+    assert ended.status_code == 200, ended.text
+    body = ended.json()
+    assert [write_up["state"] for write_up in body["write_ups"]] == ["nothing_written"]
+    used = {"input_tokens": 16, "output_tokens": 9, "cost_microusd": 43}
+    assert {name: body[name] for name in used} == used
+    (event,) = await events("agent_session.ended")
+    assert event.result_detail == {"reason": "ended_by_person", **used}
 
 
 async def test_an_owed_turn_keeps_a_session_from_ending(api, clock, turns):

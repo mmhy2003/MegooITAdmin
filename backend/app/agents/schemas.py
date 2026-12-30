@@ -194,8 +194,27 @@ class TranscriptRowOut(BaseModel):
     created_at: datetime
 
 
+class WriteUpOut(BaseModel):
+    """One time the platform asked the agent for a resolution. entry_id and entry_title are None without an entry, once
+    it is gone, and for a reader who may not read it."""
+
+    id: UUID
+    state: str
+    reason: str | None
+    attempt: int
+    started_at: datetime
+    finished_at: datetime | None
+    entry_id: UUID | None
+    entry_title: str | None
+    entry_version: int | None
+    input_tokens: int
+    output_tokens: int
+    cost_microusd: int | None
+
+
 class AgentSessionOut(BaseModel):
-    """A session, whether a turn is owed or running, its totals over every row, and its rows after the seq asked for."""
+    """A session, whether a turn is owed or running, its totals over every row and write-up, its write-ups, oldest
+    first, and its rows after the seq asked for."""
 
     id: UUID
     user_id: UUID
@@ -210,6 +229,7 @@ class AgentSessionOut(BaseModel):
     input_tokens: int
     output_tokens: int
     cost_microusd: int | None
+    write_ups: list[WriteUpOut]
     messages: list[TranscriptRowOut]
 
 

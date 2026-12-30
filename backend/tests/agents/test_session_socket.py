@@ -8,7 +8,7 @@ import time
 from uuid import UUID
 
 import pytest
-from agents_helpers import ASK, add_row, make_session, transcript_of
+from agents_helpers import ASK, add_row, make_session, make_write_up, transcript_of
 from approvals_helpers import as_role, make_approval
 from auth_helpers import make_group, make_server, signed_in
 from conftest import owner_session
@@ -203,6 +203,47 @@ async def test_given_entries_arrive_without_their_text(api, clock, socket_base):
     told = {"event": "knowledge_given", "reason": None, "entries": [said]}
     assert [row["content"] for row in rows["rows"]] == [told]
     assert [row["content"] for row in again["rows"]][1:] == [told]
+
+
+async def test_a_write_up_reaches_the_watcher(api, clock, socket_base):
+    async with signed_in(api, clock, "sam@example.com") as (sam, browser):
+        # An idle session: the socket reads only when told to, within this test.
+        session_id = await make_session(sam.id, None, ASK, ("assistant", REPLY))
+        async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
+            assert (await watch(ws, session_id))["session"]["write_ups"] == []
+
+            write_up_id = await make_write_up(session_id)
+            await live.changed(session_id)
+            running = await receive_type(ws, "rows", timeout=5)
+
+            await as_role(
+                "UPDATE agent_write_ups SET state = 'nothing_written', finished_at = now(), input_tokens = 9"
+                " WHERE id = :id",
+                {"id": write_up_id},
+            )
+            await live.changed(session_id)
+            ended = await receive_type(ws, "rows", timeout=5)
+
+            await live.changed(session_id)
+            unchanged = await nothing_for(ws, 1.5)
+            again = await watch(ws, session_id)
+            await live.changed(session_id)
+            unchanged += await nothing_for(ws, 1.5)
+
+            await add_row(session_id, "system", {"event": "note"})
+            await live.changed(session_id)
+            row = await receive_type(ws, "rows", timeout=5)
+    assert running["rows"] == ended["rows"] == []
+    assert [(w["id"], w["state"], w["finished_at"]) for w in running["write_ups"]] == [
+        (str(write_up_id), "running", None)
+    ]
+    assert running["totals"]["input_tokens"] == 0
+    assert [(w["id"], w["state"]) for w in ended["write_ups"]] == [(str(write_up_id), "nothing_written")]
+    assert ended["write_ups"][0]["finished_at"] is not None
+    assert ended["totals"]["input_tokens"] == 9
+    assert unchanged == []
+    assert again["session"]["write_ups"] == ended["write_ups"]
+    assert (len(row["rows"]), row["write_ups"]) == (1, ended["write_ups"])
 
 
 async def test_a_published_text_arrives_then_a_later_row(api, clock, socket_base):
