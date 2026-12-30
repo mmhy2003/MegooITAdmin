@@ -35,9 +35,10 @@ async def make_user(email: str) -> UUID:
     )
 
 
-async def make_tool_call(user_id: UUID, risk_class: str = "change") -> UUID:
-    """Inserts a conversation of the person and one pending tool call in it as the owner, and returns the call's ID."""
-    session_id = await as_role(
+async def make_tool_call(user_id: UUID, risk_class: str = "change", session_id: UUID | None = None) -> UUID:
+    """Inserts one pending tool call as the owner, in the agent session or in a new one of the person, and returns the
+    call's ID."""
+    session_id = session_id or await as_role(
         "INSERT INTO agent_sessions (id, user_id, profile_name, backend, model)"
         " VALUES (gen_random_uuid(), :user, 'probe', 'litellm', 'probe-model') RETURNING id",
         {"user": user_id},

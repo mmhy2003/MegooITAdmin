@@ -70,6 +70,7 @@ async def test_a_new_entry_of_a_server_waits_for_review(kb_world):
 
     assert answer == {
         "id": answer["id"], "version": 1, "state": "unreviewed", "redacted": 0, "masked": 0, "markers": [],
+        "linked_commands": 0,
     }  # fmt: skip
     entry, version = await entry_of(answer["id"])
     assert (entry.server_group_id, entry.type, entry.state) == (staging.server_group_id, "resolution", "unreviewed")
@@ -320,7 +321,10 @@ async def test_the_record_holds_no_text_of_a_write(kb_world):
     change = {"entry_id": answer["id"], "base_version": 7, "title": title, "tags": [tag], "body": body}
     assert await refusal(kb_world, change) == "version_conflict"
 
-    written = {"entry_id": answer["id"], "type": "resolution", "group": "staging", "servers": ["web-1"], **lengths}
+    written = {
+        "entry_id": answer["id"], "version": 1, "type": "resolution", "group": "staging", "servers": ["web-1"],
+        **lengths,
+    }  # fmt: skip
     rows = await tool_calls()
     assert [row.arguments for row in rows] == [
         written,
@@ -330,7 +334,8 @@ async def test_the_record_holds_no_text_of_a_write(kb_world):
     [run] = await events("tool_call.run")
     assert run.context["server_group_id"] == str(staging.server_group_id)
     assert run.result_detail == {
-        "tool": "kb_write", "arguments": written, "version": 1, "redacted": 0, "masked": 0, "truncated": False,
+        "tool": "kb_write", "arguments": written, "version": 1, "redacted": 0, "masked": 0, "linked_commands": 0,
+        "truncated": False,
     }  # fmt: skip
     invalid, conflict = await events("tool_call.failed")
     assert invalid.result_detail["arguments"] == sorted(rows[1].arguments)

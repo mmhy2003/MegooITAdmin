@@ -76,7 +76,8 @@ class ToolSpec:
 class ToolRefused(Exception):
     """The tool cannot answer. `blocked` when the call named a server, or an entry of the knowledge base, that the
     session may not work on: the agent gets the reason, as for one that does not exist, and the record says it was
-    blocked, with `detail` saying why. `group_id` is the group the call was about, when it named no single server."""
+    blocked, with `detail` saying why. `group_id` is the group the call was about, when it named no single server.
+    `answer` holds more JSON-ready fields for the agent, beside the reason."""
 
     def __init__(
         self,
@@ -87,6 +88,7 @@ class ToolRefused(Exception):
         detail: str = NOT_VISIBLE,
         entry_id: UUID | None = None,
         group_id: UUID | None = None,
+        answer: dict[str, Any] | None = None,
     ):
         super().__init__(reason)
         self.reason = reason
@@ -95,6 +97,7 @@ class ToolRefused(Exception):
         self.detail = detail
         self.entry_id = entry_id
         self.group_id = group_id
+        self.answer = answer
 
 
 @dataclass(frozen=True)
@@ -111,7 +114,7 @@ class CallContext:
 @dataclass(frozen=True)
 class Answer:
     ok: bool
-    body: dict[str, Any] = field(default_factory=dict)  # the tool's answer, or {"error": reason}
+    body: dict[str, Any] = field(default_factory=dict)  # the tool's answer, or {"error": reason} and more
     tool_call_id: UUID | None = None  # the call's tool_calls row; None when it wrote none (an unknown tool)
 
 
@@ -325,6 +328,7 @@ def invalid_outcome(spec: ToolSpec, sent: dict[str, Any], error: ValidationError
 def refused_outcome(spec_name: str, refused: ToolRefused) -> _Outcome:
     """A tool that cannot answer: failed with its reason, or blocked for a server or an entry the session may not work
     on."""
+    answer = Answer(False, {"error": refused.reason, **(refused.answer or {})})
     if refused.blocked:
         if refused.entry_id is not None:
             named = {"entry_id": str(refused.entry_id)}
@@ -336,7 +340,7 @@ def refused_outcome(spec_name: str, refused: ToolRefused) -> _Outcome:
             action=audit.TOOL_CALL_BLOCKED,
             event_detail={"tool": spec_name, "reason": refused.detail, **named},
             server=refused.server,
-            answer=Answer(False, {"error": refused.reason}),
+            answer=answer,
             group_id=refused.group_id,
         )
     return _Outcome(
@@ -345,7 +349,7 @@ def refused_outcome(spec_name: str, refused: ToolRefused) -> _Outcome:
         action=audit.TOOL_CALL_FAILED,
         event_detail={"tool": spec_name, "reason": refused.reason},
         server=refused.server,
-        answer=Answer(False, {"error": refused.reason}),
+        answer=answer,
         group_id=refused.group_id,
     )
 

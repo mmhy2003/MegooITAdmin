@@ -8,7 +8,8 @@ recorded or sent to the model.
 
 A write goes to any group the session works in and its person may write in, never to the platform's entries, and waits
 for a person's review. Its texts have not been redacted when they arrive, so its record keeps their lengths alone; the
-entry's own event, in the same transaction, names the redacted title."""
+entry's own event, in the same transaction, names the redacted title. A resolution is linked to the commands that ran in
+the session, and a session's write-up adds one new resolution per group."""
 
 import asyncio
 import logging
@@ -26,6 +27,7 @@ from app.access.deps import NOT_FOUND
 from app.agents.models import AgentSession
 from app.audit import RiskClass
 from app.embedding.client import EmbeddingFailed
+from app.gateway import links
 from app.gateway.dispatch import INVALID_ARGUMENTS, CallContext, ToolRefused, ToolResult, ToolSpec
 from app.gateway.identity import NOT_VISIBLE, Identity, blocked_in, open_groups
 from app.gateway.tools.common import SERVERS_IN_SEVERAL_GROUPS
@@ -44,6 +46,7 @@ logger = logging.getLogger("app.gateway")
 ENTRY_NOT_FOUND = "entry_not_found"
 GROUP_NOT_FOUND = "group_not_found"
 PLATFORM_READ_ONLY = "platform_entry_read_only"
+RESOLUTION_EXISTS = "resolution_exists"
 TYPE_NOT_WRITABLE = "type_not_writable"
 MAX_NUMBER = 2**31 - 1  # the largest version number the database holds
 MAX_REF = 255  # as ServerRef's
@@ -318,19 +321,23 @@ async def kb_write(db: AsyncSession, identity: Identity, args: KbWriteArgs, now:
         [group_id] = groups
     if not _may_write(identity, group_id):
         raise ToolRefused(NOT_ALLOWED, blocked=True, detail=NOT_ALLOWED, entry_id=args.entry_id, group_id=group_id)
-    links = [server.id for server in servers]
+    if entry is None and args.type == "resolution" and identity.purpose == "write_up":
+        first = await links.resolution_of(db, identity.session_id, group_id)
+        if first is not None:
+            raise ToolRefused(RESOLUTION_EXISTS, group_id=group_id, answer={"entry_id": str(first)})
+    server_ids = [server.id for server in servers]
     if entry is not None and args.servers is None:
-        links = list(await db.scalars(select(KbEntryServer.server_id).where(KbEntryServer.entry_id == entry.id)))
+        server_ids = list(await db.scalars(select(KbEntryServer.server_id).where(KbEntryServer.entry_id == entry.id)))
     try:
         if entry is None:
-            draft = service.Draft(title=args.title, body=args.body, tags=args.tags or [], server_ids=links)
+            draft = service.Draft(title=args.title, body=args.body, tags=args.tags or [], server_ids=server_ids)
             saved = await service.create(db, author, group_id, args.type, draft)
         else:
             draft = service.Draft(
                 title=entry.title if args.title is None else args.title,
                 body=args.body,
                 tags=list(entry.tags) if args.tags is None else args.tags,
-                server_ids=links,
+                server_ids=server_ids,
             )
             saved = await service.change(db, author, entry.id, draft, args.base_version)
     except HTTPException as refused:
@@ -338,6 +345,9 @@ async def kb_write(db: AsyncSession, identity: Identity, args: KbWriteArgs, now:
         reason = refused.detail["reason"] if isinstance(refused.detail, dict) else refused.detail
         raise ToolRefused(ENTRY_NOT_FOUND if reason == NOT_FOUND else reason, group_id=group_id) from None
     [out] = await service.outs(db, identity.access, [saved.entry], now)
+    linked = 0
+    if out.type == "resolution":
+        linked = await links.link(db, identity.session_id, out.id, group_id, out.current_version)
     return ToolResult(
         answer={
             "id": str(out.id),
@@ -346,11 +356,18 @@ async def kb_write(db: AsyncSession, identity: Identity, args: KbWriteArgs, now:
             "redacted": out.redacted,
             "masked": out.masked,
             "markers": saved.markers,
+            "linked_commands": linked,
         },
-        counts={"version": out.current_version, "redacted": out.redacted, "masked": out.masked},
+        counts={
+            "version": out.current_version,
+            "redacted": out.redacted,
+            "masked": out.masked,
+            "linked_commands": linked,
+        },
         group_id=group_id,
         recorded={
             "entry_id": str(out.id),
+            "version": out.current_version,
             "type": out.type,
             "group": out.group_name,
             "servers": [server.name for server in out.servers],
@@ -392,7 +409,8 @@ KB_WRITE = ToolSpec(
         "`tags`, and `servers` or `group`. Change: `entry_id`, `base_version` (the version you read), the whole new "
         "`body`; `title`, `tags` and `servers` stay as they are when left out. Put server output in fenced blocks "
         "that start with ```evidence and the server's name. Never write a secret's value: known ones are replaced by "
-        "markers. A person reviews every entry you write. After `version_conflict`, read the entry again."
+        "markers. A person reviews every entry you write. The platform links the commands that ran in this session to "
+        "a resolution by itself. After `version_conflict`, read the entry again."
     ),
     arguments=KbWriteArgs,
     risk_class=RiskClass.PLATFORM_READ,
