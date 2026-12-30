@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.access.deps import FORBIDDEN, NOT_FOUND, deny
 from app.access.permissions import Access
 from app.agents import actions, evidence, live, queue
-from app.agents.models import AgentMessage, AgentProfile, AgentSession, ToolCall
+from app.agents.models import KNOWLEDGE_GIVEN, AgentMessage, AgentProfile, AgentSession, ToolCall
 from app.agents.schemas import (
     AgentSessionItem,
     AgentSessionOut,
@@ -35,6 +35,9 @@ from app.vault import secret_scan
 TITLE_LENGTH = 80
 # The first key of the transaction lock that serializes a session's sends and stops; the worker's turn lock is 4801.
 WRITE_LOCK = 4802
+# What a reader is told of an entry the agent was given. Its text and note stay in the row: the entry's page shows them
+# to those who may read it.
+SAID_OF_AN_ENTRY = ("entry_id", "version", "type", "title", "state", "servers")
 
 
 def may_start(access: Access) -> bool:
@@ -81,7 +84,14 @@ def _without_nonce(content: dict) -> dict:
     return {key: value for key, value in content.items() if key != "nonce"}
 
 
+def _given(content: dict) -> dict:
+    entries = [{key: entry[key] for key in SAID_OF_AN_ENTRY} for entry in content["entries"]]
+    return {"event": content["event"], "reason": content["reason"], "entries": entries}
+
+
 def _content(row: AgentMessage) -> Any:
+    if row.role == "system" and isinstance(row.content, dict) and row.content.get("event") == KNOWLEDGE_GIVEN:
+        return _given(row.content)
     if row.role == "tool" and isinstance(row.content, dict):
         return _without_nonce(row.content)
     if row.role == "user" and isinstance(row.content, dict) and "evidence" in row.content:

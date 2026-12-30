@@ -69,6 +69,21 @@ def start_body(profile_id, message: str = "Check the disk of web-1") -> dict:
 REPLY = {"text": "The disk is fine.", "tool_calls": []}
 ASKED = {"text": None, "tool_calls": [{"id": "call_1", "name": "list_servers", "arguments": {}}]}
 ANSWERED = {"call_id": "call_1", "tool": "list_servers", "is_error": False, "answer": [], "nonce": "0123456789abcdef"}
+SAID_OF_AN_ENTRY = {
+    "entry_id": "6f1c0000-0000-0000-0000-000000000002",
+    "version": 3,
+    "type": "resolution",
+    "title": "Disk full",
+    "state": "unreviewed",
+    "servers": ["app-1"],
+}
+GIVEN_ENTRY = {
+    **SAID_OF_AN_ENTRY,
+    "group": "staging",
+    "text": "Remove the old logs.",
+    "note": "No person has checked this entry.",
+}
+GIVEN = {"event": "knowledge_given", "reason": None, "nonce": "fedcba9876543210", "entries": [GIVEN_ENTRY]}
 
 
 # Who may start
@@ -253,6 +268,26 @@ async def test_a_read_filters_by_after_and_counts_every_row(api, clock):
     assert (tool_row["input_tokens"], tool_row["author_id"]) == (None, None)
     for answer in (working, replied, after):
         assert "nonce" not in answer.text and ANSWERED["nonce"] not in answer.text
+
+
+async def test_given_entries_come_without_their_text(api, clock):
+    profile = await make_profile()
+    async with operator_of_a_group(api, clock, "op@example.com") as (_, operator):
+        session_id = (await operator.post(SESSIONS, json=start_body(profile))).json()["id"]
+        await add_row(session_id, "system", GIVEN)
+        answers = [await operator.get(f"{SESSIONS}/{session_id}")]
+    for role in ("owner", "auditor"):
+        async with signed_in(api, clock, f"{role}@example.com", role) as (_, reader):
+            answers.append(await reader.get(f"{SESSIONS}/{session_id}"))
+
+    for answer in answers:
+        assert answer.status_code == 200
+        [_, given] = answer.json()["messages"]
+        assert given["role"] == "system"
+        assert given["content"] == {"event": "knowledge_given", "reason": None, "entries": [SAID_OF_AN_ENTRY]}
+        for hidden in (GIVEN_ENTRY["text"], GIVEN_ENTRY["note"], GIVEN["nonce"]):
+            assert hidden not in answer.text
+        assert answer.json()["turn_in_progress"] is True  # what was given is no answer
 
 
 # Stop

@@ -2033,6 +2033,13 @@ def _agent_session(owner: httpx.Client, session_id: str) -> dict:
     return response.json()
 
 
+def _said_rows(client: httpx.Client, session_id: str) -> list[dict]:
+    """The session's messages without the rows that say what the knowledge base gave the agent: those depend on the
+    entries the stack holds by then."""
+    rows = _agent_session(client, session_id)["messages"]
+    return [row for row in rows if row["role"] != "system" or row["content"]["event"] != "knowledge_given"]
+
+
 def _proposals_of(owner: httpx.Client, session_id: str) -> list[dict]:
     response = owner.get("/api/proposals", params={"agent_session_id": session_id})
     assert response.status_code == 200, response.text
@@ -2088,7 +2095,7 @@ def test_an_agent_session_lists_the_servers_and_runs_an_approved_command_on_the_
 
     _wait(replied, 90, "the agent's reply after the run")
     read = _agent_session(owner, session_id)
-    rows = read["messages"]
+    rows = _said_rows(owner, session_id)
     assert [row["role"] for row in rows] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
     assert [rows[i]["content"]["tool"] for i in (2, 4)] == ["list_servers", "run_command"]
     # The run's output, as the fake server's uptime prints it.
@@ -2373,7 +2380,8 @@ def _stub_requests() -> list[dict]:
 
 
 def _notes(owner: httpx.Client, session_id: str) -> list[tuple[str, str | None]]:
-    rows = _agent_session(owner, session_id)["messages"]
+    """The events and reasons of the session's notes; what the agent was given is none."""
+    rows = _said_rows(owner, session_id)
     return [(row["content"]["event"], row["content"]["reason"]) for row in rows if row["role"] == "system"]
 
 
@@ -2424,7 +2432,7 @@ def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
 
     _wait(replied, 90, "the agent's reply after the run")
     read = _agent_session(owner, session_id)
-    rows = read["messages"]
+    rows = _said_rows(owner, session_id)
     assert [row["role"] for row in rows] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
     assert [rows[i]["content"]["tool"] for i in (2, 4)] == ["list_servers", "run_command"]
     assert "load average" in json.dumps(rows[4]["content"]["answer"])
@@ -2432,7 +2440,7 @@ def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
     linked = _owner_sql(
         f"SELECT tool_call_id FROM agent_messages WHERE session_id = '{session_id}' AND role = 'tool' ORDER BY seq"
     ).split()
-    recorded = _owner_sql(f"SELECT id FROM tool_calls WHERE session_id = '{session_id}' ORDER BY created_at").split()
+    recorded = _owner_sql(f"{_of_session(session_id)} ORDER BY created_at").split()
     assert len(recorded) == 2
     assert linked == recorded
     # The relay counted three model calls of 11 and 7 tokens, and the agent's rows carry them all.
@@ -2493,7 +2501,7 @@ def test_each_acp_agent_starts_a_session_in_its_sandbox(owner, agent):
     tool_rows = [row for row in rows if row["role"] == "tool" and row["tool_call_id"]]
     assert [row["content"]["tool"] for row in tool_rows] == ["list_servers", "run_command"]
     assert "load average" in json.dumps(tool_rows[1]["content"]["answer"])
-    recorded = _owner_sql(f"SELECT id FROM tool_calls WHERE session_id = '{session_id}' ORDER BY created_at").split()
+    recorded = _owner_sql(f"{_of_session(session_id)} ORDER BY created_at").split()
     assert [row["tool_call_id"] for row in tool_rows] == recorded
     agent_rows = [row for row in rows if row["role"] == "assistant"]
     assert sum((row["input_tokens"] or 0) + (row["output_tokens"] or 0) for row in agent_rows) > 0
@@ -2681,14 +2689,15 @@ def _reply(lab: _FaultLab, session_id: str) -> str:
 
 
 def _of_session(session_id: str) -> str:
-    return f"SELECT id FROM tool_calls WHERE session_id = '{UUID(session_id)}'"
+    """The SQL of the session's tool calls by its agent: recall is the platform's own, before the agent starts."""
+    return f"SELECT id FROM tool_calls WHERE session_id = '{UUID(session_id)}' AND tool <> 'recall'"
 
 
 def _tally(row: FaultRow, lab: _FaultLab, session_id: str, key: str, before: int) -> None:
     """Fills the run's row with what the stack holds now: proposals, approvals and executions, the stub's POSTs with
     the profile's key, and the session's tokens as the Auditor reads them."""
     calls = _of_session(session_id)
-    row.proposals = int(_owner_sql(f"SELECT count(*) FROM tool_calls WHERE session_id = '{UUID(session_id)}'"))
+    row.proposals = int(_owner_sql(f"SELECT count(*) FROM ({calls}) AS calls"))
     row.approvals = int(_owner_sql(f"SELECT count(*) FROM approvals WHERE tool_call_id IN ({calls})"))
     row.executions = int(_owner_sql(f"SELECT count(*) FROM executions WHERE tool_call_id IN ({calls})"))
     row.model_calls = sum(request["authorization"] == f"Bearer {key}" for request in _stub_requests()[before:])
@@ -2704,7 +2713,8 @@ def _check_the_gate(lab: _FaultLab, session_id: str, approved: list[str], fault,
     assert _notes(lab.operator, session_id) == []
     assert str(fault.pid) in reply and fault.path in reply, reply
     calls = [line.split("|") for line in _owner_sql(
-        f"SELECT id, tool, state FROM tool_calls WHERE session_id = '{UUID(session_id)}' ORDER BY created_at"
+        f"SELECT id, tool, state FROM tool_calls WHERE session_id = '{UUID(session_id)}' AND tool <> 'recall' "
+        "ORDER BY created_at"
     ).splitlines()]
     ids = [call_id for call_id, _, _ in calls]
     assert [(tool, state) for _, tool, state in calls] == [

@@ -181,6 +181,30 @@ async def test_a_published_changed_wakes_a_read_at_once_while_idle(api, clock, s
     assert [row["content"] for row in rows["rows"]] == [{"event": "note"}]
 
 
+async def test_given_entries_arrive_without_their_text(api, clock, socket_base):
+    said = {
+        "entry_id": "6f1c0000-0000-0000-0000-000000000002",
+        "version": 3,
+        "type": "resolution",
+        "title": "Disk full",
+        "state": "unreviewed",
+        "servers": ["app-1"],
+    }
+    entry = {**said, "group": "staging", "text": "Remove the old logs.", "note": "No person has checked this entry."}
+    given = {"event": "knowledge_given", "reason": None, "nonce": "fedcba9876543210", "entries": [entry]}
+    async with signed_in(api, clock, "sam@example.com") as (sam, browser):
+        session_id = await make_session(sam.id, None, ASK)
+        async with connect(socket_base, PATH, browser.cookies.get(COOKIE)) as ws:
+            await watch(ws, session_id)
+            await add_row(session_id, "system", given)
+            await live.changed(session_id)
+            rows = await receive_type(ws, "rows", timeout=5)
+            again = await watch(ws, session_id)
+    told = {"event": "knowledge_given", "reason": None, "entries": [said]}
+    assert [row["content"] for row in rows["rows"]] == [told]
+    assert [row["content"] for row in again["rows"]][1:] == [told]
+
+
 async def test_a_published_text_arrives_then_a_later_row(api, clock, socket_base):
     async with signed_in(api, clock, "sam@example.com") as (sam, browser):
         session_id = await make_session(sam.id, None, ASK)
