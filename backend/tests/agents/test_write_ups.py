@@ -484,7 +484,15 @@ async def _just_failed(world, session_id):
     await make_write_up(session_id, "failed", reason="error")
 
 
-@pytest.mark.parametrize("arrange", [_busy, _owed, _unchanged, _before_the_upgrade, _running, _just_failed])
+async def _another_changed_since(world, session_id):
+    await make_write_up(session_id, "done")
+    await due(world, name="another")
+
+
+@pytest.mark.parametrize(
+    "arrange",
+    [_busy, _owed, _unchanged, _before_the_upgrade, _running, _just_failed, _another_changed_since],
+)
 async def test_a_session_that_is_not_due_is_left_alone(world, arrange):
     session_id = await due(world)
     await arrange(world, session_id)
@@ -495,6 +503,15 @@ async def test_a_session_that_is_not_due_is_left_alone(world, arrange):
     assert [row.id for row in await rows_of(session_id)] == before
     assert world.stub.requests == []
     assert await events(actions.AGENT_SESSION_WRITE_UP_ENDED) == []
+
+
+async def test_another_sessions_change_does_not_reset_the_attempts(world):
+    session_id = await due(world)
+    await make_write_up(session_id, "failed", 1)
+    await due(world, name="another")
+
+    async with world.sessions() as db:
+        assert await store.next_attempt(db, session_id) == 2
 
 
 @asynccontextmanager

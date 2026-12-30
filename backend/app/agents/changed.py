@@ -11,11 +11,13 @@ MAX_ATTEMPTS = 2
 
 
 def last_change(session_id: ColumnElement) -> ColumnElement:
-    """When the session's last approved change ran, NULL without one. `session_id` is a column of the outer query."""
+    """When the session's last approved change ran, NULL without one. `session_id` is a column of an outer query,
+    however deep this is nested in it: by itself SQLAlchemy ties a subquery to the query right around it only, and
+    would read the changes of every session."""
     query = select(func.max(ToolCall.finished_at)).where(
         ToolCall.session_id == session_id, ToolCall.state == "run", ToolCall.risk_class.in_(CHANGE_CLASSES)
     )
-    return query.scalar_subquery()
+    return query.correlate_except(ToolCall).scalar_subquery()
 
 
 def write_up_owed(session_id: ColumnElement) -> ColumnElement[bool]:

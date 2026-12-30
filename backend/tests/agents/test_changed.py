@@ -119,6 +119,19 @@ async def test_a_later_change_owes_one_again(session_id, state, attempt):
     assert await owes(session_id)
 
 
+@pytest.mark.parametrize(("state", "attempt"), [("done", 1), ("nothing_written", 1), ("skipped", 1), ("failed", 2)])
+async def test_a_later_change_of_another_session_owes_nothing_here(session_id, state, attempt):
+    # Each session is measured by its own last change, not by the newest of all.
+    other = await make_session(await make_person("bob@example.com"), None, ASK)
+    await ran(session_id, at=BEFORE)
+    await make_write_up(session_id, state, attempt, started_at=NOW)
+
+    await ran(other, at=AFTER)
+
+    assert not await owes(session_id)
+    assert await owes(other)
+
+
 async def test_the_last_change_is_the_newest_approved_one(session_id):
     await ran(session_id, at=BEFORE)
     await ran(session_id, "destructive", at=NOW)
