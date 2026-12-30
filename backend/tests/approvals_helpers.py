@@ -164,6 +164,7 @@ async def insert_execution(
     allowlist_id: UUID | None = None,
     tool_call_id: UUID | None = None,
     kind: str = "command",
+    server_name: str = "probe",
     role: str | None = EXECUTOR_ROLE,
 ) -> UUID:
     """Inserts an execution as `role`, or as the owner when None, and returns its ID. Without `tool_call_id` it takes
@@ -175,7 +176,7 @@ async def insert_execution(
     return await as_role(
         "INSERT INTO executions (id, approval_id, allowlist_id, tool_call_id, kind, server_id, server_name, command,"
         " secret_names)"
-        " VALUES (gen_random_uuid(), :approval, :allowlist, :tool_call, :kind, :server, 'probe', :command,"
+        " VALUES (gen_random_uuid(), :approval, :allowlist, :tool_call, :kind, :server, :server_name, :command,"
         " CAST(:names AS text[])) RETURNING id",
         {
             "approval": approval_id,
@@ -183,6 +184,7 @@ async def insert_execution(
             "tool_call": tool_call_id,
             "kind": kind,
             "server": server_id,
+            "server_name": server_name,
             "command": command,
             "names": list(secret_names),
         },
