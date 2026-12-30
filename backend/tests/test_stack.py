@@ -1265,9 +1265,10 @@ def test_the_collector_checks_the_fake_server_and_lists_its_containers(owner):
     assert owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]}).status_code == 200
 
     # The first round starts soon after the stream and runs one check at a time.
-    _wait(lambda: all(c["status"] == "ok" for c in _checks(owner, server_id)["checks"]), 120, "six ok checks of the fake server")
+    _wait(lambda: all(c["status"] == "ok" for c in _checks(owner, server_id)["checks"]), 120, "seven ok checks of the fake server")
     checks = _checks(owner, server_id)
-    assert [c["kind"] for c in checks["checks"]] == ["containers", "processes", "services", "logins", "updates", "certificates"]
+    kinds = ["containers", "processes", "services", "logins", "updates", "certificates", "system"]
+    assert [c["kind"] for c in checks["checks"]] == kinds
     assert checks["can_view_processes"] is True
     services = next(c for c in checks["checks"] if c["kind"] == "services")
     assert services["data"]["failed"] == 1

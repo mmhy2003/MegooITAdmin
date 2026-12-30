@@ -439,3 +439,60 @@ def certificates(lines: list[bytes]) -> CertificatesResult:
             blocks[-1][1].setdefault(field, value)
     kept = [cert for port, fields in blocks if port and (cert := _cert(port, fields)) is not None]
     return CertificatesResult(certificates=tuple(kept[:MAX_CERTIFICATES]))
+
+
+class Disk(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    mount: str
+    size_bytes: int
+
+
+class SystemResult(CheckResult):
+    os: str
+    kernel: str
+    cpus: int
+    memory_bytes: int
+    disks: tuple[Disk, ...]
+    ports: tuple[int, ...]  # listening TCP ports, of IPv4 and IPv6
+
+
+MAX_DISKS = 30
+MAX_PORTS = 100
+_HEX_PORT = re.compile(r"[0-9A-F]{4}")
+
+
+def _disk(value: str) -> Disk | None:
+    size, _, mount = value.partition(" ")
+    size_kb, name = _count(size, 1), clean(mount)
+    return Disk(mount=name, size_bytes=size_kb * 1024) if size_kb is not None and name else None
+
+
+def system(lines: list[bytes]) -> SystemResult:
+    """key value lines: os, kernel, cpus and memory_kb once each, then a disk (1K blocks and mount) for each local
+    filesystem and a port (hex) for each listening TCP socket. Unknown keys are ignored."""
+    values: dict[str, str] = {}
+    disks: list[Disk] = []
+    ports: set[int] = set()
+    for line in lines:
+        key, _, value = line.decode(errors="replace").partition(" ")
+        if key == "disk":
+            if (disk := _disk(value)) is not None:
+                disks.append(disk)
+        elif key == "port":
+            if _HEX_PORT.fullmatch(value) and (port := int(value, 16)):
+                ports.add(port)
+        else:
+            values.setdefault(key, value)
+    os, kernel = clean(values.get("os", "")), clean(values.get("kernel", ""))
+    cpus, memory_kb = _count(values.get("cpus", ""), 1), _count(values.get("memory_kb", ""), 1)
+    if not os or not kernel or cpus is None or memory_kb is None:
+        raise ValueError("no usable os, kernel, cpus or memory_kb")
+    return SystemResult(
+        os=os,
+        kernel=kernel,
+        cpus=cpus,
+        memory_bytes=memory_kb * 1024,
+        disks=tuple(sorted(disks, key=lambda disk: disk.mount)[:MAX_DISKS]),
+        ports=tuple(sorted(ports)[:MAX_PORTS]),
+    )

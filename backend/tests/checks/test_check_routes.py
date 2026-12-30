@@ -37,7 +37,7 @@ def _container(server_id, container_id: str, name: str, project: str | None) -> 
     )
 
 
-async def test_a_server_without_results_has_six_not_checked_checks(api, clock):
+async def test_a_server_without_results_has_seven_not_checked_checks(api, clock):
     server = await make_server((await make_group("staging")).id, "web-1")
     async with signed_in(api, clock, OWNER, "owner") as (_, owner):
         response = await owner.get(f"/api/servers/{server.id}/checks")
@@ -46,7 +46,7 @@ async def test_a_server_without_results_has_six_not_checked_checks(api, clock):
     body = response.json()
     assert body["can_view_processes"] is True
     assert [check["kind"] for check in body["checks"]] == list(KINDS)
-    assert [check["every_seconds"] for check in body["checks"]] == [30, 30, 60, 300, 3600, 21600]
+    assert [check["every_seconds"] for check in body["checks"]] == [30, 30, 60, 300, 3600, 21600, 3600]
     assert {(c["status"], c["checked_at"], c["data"], c["data_at"]) for c in body["checks"]} == {
         ("not_checked", None, None, None)
     }

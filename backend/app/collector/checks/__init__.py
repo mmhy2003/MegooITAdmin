@@ -33,4 +33,5 @@ CHECKS: tuple[Check, ...] = (
     Check("logins", 300, 30, script_of("logins"), parse.logins),
     Check("updates", 3600, 60, script_of("updates"), parse.updates),
     Check("certificates", 21600, 60, script_of("certificates"), parse.certificates, server_name=True),
+    Check("system", 3600, 30, script_of("system"), parse.system),
 )

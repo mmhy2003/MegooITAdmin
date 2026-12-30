@@ -1,4 +1,4 @@
-export type CheckKind = "containers" | "processes" | "services" | "logins" | "updates" | "certificates";
+export type CheckKind = "containers" | "processes" | "services" | "logins" | "updates" | "certificates" | "system";
 export type CheckState = "ok" | "not_available" | "denied" | "timeout" | "failed" | "not_checked";
 export type ContainersData = { total: number; running: number; not_running: number };
 export type Proc = { pid: number; name: string; user: string; cpu_percent: number; memory_bytes: number };
@@ -20,6 +20,15 @@ export type UpdatesData = {
 };
 export type Certificate = { port: number; subject: string; issuer: string; not_after: string; fingerprint_sha256: string };
 export type CertificatesData = { certificates: Certificate[] };
+/** Shown on the server's profile, not on a card. `ports` are the listening TCP ports. */
+export type SystemData = {
+  os: string;
+  kernel: string;
+  cpus: number;
+  memory_bytes: number;
+  disks: { mount: string; size_bytes: number }[];
+  ports: number[];
+};
 export type CheckData = {
   containers: ContainersData;
   processes: ProcessesData;
@@ -27,6 +36,7 @@ export type CheckData = {
   logins: LoginsData;
   updates: UpdatesData;
   certificates: CertificatesData;
+  system: SystemData;
 };
 /** The latest result of one check. `data` is the last good result, which a later failed run keeps. */
 export type ServerCheck<K extends CheckKind = CheckKind> = {
@@ -80,6 +90,7 @@ export const NOT_AVAILABLE: Record<CheckKind, string> = {
   logins: "journalctl is not available on this server.",
   updates: "Neither apt nor dnf could answer from what this server has cached.",
   certificates: "openssl is not installed on this server.",
+  system: "The system facts cannot be read here.",
 };
 
 /** The check of `kind`; one the response does not carry reads as not checked yet. */
