@@ -1,6 +1,7 @@
-"""kb_search, kb_read and kb_write: the knowledge base an agent works with for its person. A session reaches platform
-entries, those of the groups it works in, and the interaction summaries its person may read when it may work in every
-group they touched; any other entry answers as one that does not exist, and the call is recorded as blocked.
+"""kb_search, kb_read, kb_write and resolution_worked: the knowledge base an agent works with for its person. A session
+reaches platform entries, those of the groups it works in, and the interaction summaries its person may read when it may
+work in every group they touched; any other entry answers as one that does not exist, and the call is recorded as
+blocked.
 
 A search asks the embedding model for the query's numbers, with no transaction open. A model that is off, down or slow
 leaves the search by words, and the answer says so. Secret-like text in the arguments is masked before they are
@@ -9,7 +10,10 @@ recorded or sent to the model.
 A write goes to any group the session works in and its person may write in, never to the platform's entries, and waits
 for a person's review. Its texts have not been redacted when they arrive, so its record keeps their lengths alone; the
 entry's own event, in the same transaction, names the redacted title. A resolution is linked to the commands that ran in
-the session, and a session's write-up adds one new resolution per group."""
+the session, and a session's write-up adds one new resolution per group.
+
+A write-up may also say that a resolution worked. The claim is refused unless the session wrote or received that
+resolution and a change succeeded, and its evidence is stored redacted, in no record of the call."""
 
 import asyncio
 import logging
@@ -25,16 +29,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.deps import NOT_FOUND
 from app.agents.models import AgentSession
-from app.audit import RiskClass
+from app.audit import Event, RiskClass, Target, record
 from app.embedding.client import EmbeddingFailed
 from app.gateway import links
 from app.gateway.dispatch import INVALID_ARGUMENTS, CallContext, ToolRefused, ToolResult, ToolSpec
-from app.gateway.identity import NOT_VISIBLE, Identity, blocked_in, open_groups
+from app.gateway.identity import NOT_VISIBLE, Identity, actor, blocked_in, open_groups
 from app.gateway.tools.common import SERVERS_IN_SEVERAL_GROUPS
 from app.gateway.tools.logs import NOT_ALLOWED
 from app.gateway.tools.servers import Args, ServerRef, _uuid, resolve_server
 from app.inventory.models import Server, ServerGroup
-from app.kb import search, service
+from app.kb import actions, redaction, search, service
 from app.kb.models import SUMMARY, KbEntry, KbEntryServer
 from app.kb.schemas import MAX_SERVERS, Body, EntryOut, EntryType, KbTags, Title, Version
 from app.kb.terms import excerpt, terms_of
@@ -47,9 +51,13 @@ ENTRY_NOT_FOUND = "entry_not_found"
 GROUP_NOT_FOUND = "group_not_found"
 PLATFORM_READ_ONLY = "platform_entry_read_only"
 RESOLUTION_EXISTS = "resolution_exists"
+NOT_A_RESOLUTION = "not_a_resolution"
+NOT_RECEIVED = "not_received"
+NO_SUCCESSFUL_CHANGE = "no_successful_change"
 TYPE_NOT_WRITABLE = "type_not_writable"
 MAX_NUMBER = 2**31 - 1  # the largest version number the database holds
 MAX_REF = 255  # as ServerRef's
+MAX_EVIDENCE = 500
 QUERY_SECONDS = 5.0  # the longest a search waits for its embedding
 
 UNREVIEWED = (
@@ -105,6 +113,16 @@ class KbWriteArgs(Args):
         return self
 
 
+class ResolutionWorkedArgs(Args):
+    entry_id: UUID
+    evidence: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_EVIDENCE)]
+
+    @model_validator(mode="after")
+    def _no_nul(self) -> "ResolutionWorkedArgs":
+        _refuse_nul(self.evidence)
+        return self
+
+
 def _masked(value: Any) -> Any:
     """The value fit for the record, in every string: without NUL, which PostgreSQL cannot hold, and with secret-like
     text masked after that, so that a NUL does not hide a token."""
@@ -127,13 +145,16 @@ def _kept_ref(ref: str) -> str:
     return _masked(ref)[:MAX_REF]
 
 
+def _kept_entry_id(sent: dict[str, Any]) -> dict[str, Any]:
+    entry_id = sent.get("entry_id")
+    parsed = _uuid(entry_id) if isinstance(entry_id, str) else None
+    return {} if parsed is None else {"entry_id": str(parsed)}
+
+
 def recorded_write(sent: dict[str, Any]) -> dict[str, Any]:
     """What is kept of a write as it was sent: which entry, group, type and servers it names, and how long its texts
     are. Never a text: it has not been redacted. Takes any arguments, also ones the schema refuses."""
-    kept: dict[str, Any] = {}
-    entry_id = sent.get("entry_id")
-    if isinstance(entry_id, str) and (parsed := _uuid(entry_id)) is not None:
-        kept["entry_id"] = str(parsed)
+    kept = _kept_entry_id(sent)
     if sent.get("type") in service.WRITABLE_TYPES:
         kept["type"] = sent["type"]
     if isinstance(sent.get("group"), str):
@@ -148,6 +169,15 @@ def recorded_write(sent: dict[str, Any]) -> dict[str, Any]:
             kept[f"{name}_length"] = len(sent[name])
     if isinstance(sent.get("tags"), list):
         kept["tags_length"] = sum(len(tag) for tag in sent["tags"] if isinstance(tag, str))
+    return kept
+
+
+def recorded_worked(sent: dict[str, Any]) -> dict[str, Any]:
+    """What is kept of a report as it was sent: the entry and the evidence's length, never its text. Takes any
+    arguments, also ones the schema refuses."""
+    kept = _kept_entry_id(sent)
+    if isinstance(sent.get("evidence"), str):
+        kept["evidence_length"] = len(sent["evidence"])
     return kept
 
 
@@ -298,7 +328,12 @@ async def kb_read(db: AsyncSession, identity: Identity, args: KbReadArgs, now: d
     [out] = await service.outs(db, identity.access, [entry], now)
     body = (await service.current_bodies(db, [entry]))[entry.id]
     answer = _view(out) | {"version": out.current_version, "body": body}
-    return ToolResult(answer=answer, counts={"version": out.current_version}, group_id=entry.server_group_id)
+    return ToolResult(
+        answer=answer,
+        counts={"version": out.current_version},
+        group_id=entry.server_group_id,
+        recorded={"entry_id": str(entry.id)},  # in one form, however it was sent: links.received_at() looks for it
+    )
 
 
 async def kb_write(db: AsyncSession, identity: Identity, args: KbWriteArgs, now: datetime) -> ToolResult:
@@ -375,6 +410,58 @@ async def kb_write(db: AsyncSession, identity: Identity, args: KbWriteArgs, now:
     )
 
 
+async def resolution_worked(
+    db: AsyncSession, identity: Identity, args: ResolutionWorkedArgs, now: datetime
+) -> ToolResult:
+    entry = await resolve_entry(db, identity, args.entry_id)
+    group_id, session_id = entry.server_group_id, identity.session_id
+    if entry.type != "resolution":
+        raise ToolRefused(NOT_A_RESOLUTION, group_id=group_id)
+    if group_id is not None and not _may_write(identity, group_id):
+        raise ToolRefused(NOT_ALLOWED, blocked=True, detail=NOT_ALLOWED, entry_id=entry.id, group_id=group_id)
+    received = None  # a session that wrote it wrote what it had done: any change of it counts
+    if not await links.wrote(db, session_id, entry.id):
+        received = await links.received_at(db, session_id, entry.id)
+        if received is None:
+            raise ToolRefused(NOT_RECEIVED, group_id=group_id)
+    server = await links.changed_after(db, session_id, group_id, received)
+    if server is None:
+        raise ToolRefused(NO_SUCCESSFUL_CHANGE, group_id=group_id)
+    try:
+        # The changed server's group is the entry's own. A platform entry has none, and the gateway may not ask for a
+        # redaction against the whole vault.
+        cleaned = await redaction.clean(server.group_id, "", args.evidence, [], mask=True)
+    except HTTPException as refused:
+        raise ToolRefused(refused.detail, group_id=group_id) from None
+    # Locked until the commit: the version is the one that worked, and the count is right when two sessions report.
+    version = await db.scalar(select(KbEntry.current_version).where(KbEntry.id == entry.id).with_for_update())
+    if version is None:  # deleted meanwhile
+        raise ToolRefused(ENTRY_NOT_FOUND)
+    evidence = cleaned.body[:MAX_EVIDENCE]  # a marker can be longer than the value it replaces
+    is_new, count = await links.add_worked(db, session_id, entry.id, version, evidence, server)
+    linked = await links.link(db, session_id, entry.id, group_id, version)
+    if is_new:
+        context = {"agent_session_id": str(session_id)}
+        if group_id is not None:
+            context["server_group_id"] = str(group_id)
+        event = Event(
+            action=actions.KB_ENTRY_WORKED,
+            actor=actor(identity),
+            on_behalf_of=identity.person,
+            target=Target(type="kb_entry", id=str(entry.id), name=entry.title),
+            context=context,
+            result_detail={"version": version, "worked": count},
+        )
+        await record(db, event)
+    counts = {"version": version, "worked": count, "linked_commands": linked}
+    return ToolResult(
+        answer={"entry_id": str(entry.id)} | counts,
+        counts=counts,
+        group_id=group_id,
+        recorded={"version": version},
+    )
+
+
 KB_SEARCH = ToolSpec(
     name="kb_search",
     description=(
@@ -416,4 +503,18 @@ KB_WRITE = ToolSpec(
     risk_class=RiskClass.PLATFORM_READ,
     run=kb_write,
     recorded=recorded_write,
+)
+
+RESOLUTION_WORKED = ToolSpec(
+    name="resolution_worked",
+    description=(
+        "Says that a resolution solved the problem in this session. Call it only when you checked that the problem is "
+        "gone, with the resolution's `entry_id` and one sentence of `evidence`: what you checked and what it showed. "
+        "The platform checks the claim: you must have written the resolution in this session, or received it before a "
+        "change that succeeded. A session counts once. Never write a secret's value."
+    ),
+    arguments=ResolutionWorkedArgs,
+    risk_class=RiskClass.PLATFORM_READ,
+    run=resolution_worked,
+    recorded=recorded_worked,
 )
