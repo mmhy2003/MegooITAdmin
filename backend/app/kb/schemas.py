@@ -11,8 +11,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstra
 from app.inventory.server_schemas import TAG_PATTERN
 
 EntryType = Literal["server_profile", "resolution", "runbook", "interaction_summary"]  # = models.ENTRY_TYPES
-EntryState = Literal["verified", "unreviewed"]  # = models.ENTRY_STATES
-AuthorType = Literal["human", "agent"]  # = models.AUTHOR_TYPES
+EntryState = Literal["verified", "unreviewed", "platform"]  # = models.ENTRY_STATES
+AuthorType = Literal["human", "agent", "platform"]  # = models.AUTHOR_TYPES
 MAX_TAGS = 10
 MAX_SERVERS = 50
 MAX_TITLE = 200

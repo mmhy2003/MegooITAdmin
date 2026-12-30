@@ -109,6 +109,12 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "kb_versions": frozenset({"SELECT", "INSERT"}),
     # The gateway writes an entry's passages; the API counts the entries that are ready.
     "kb_passages": frozenset({"SELECT"}),
+    # The worker writes the write-ups; the gateway links commands and records what worked. The API only shows them.
+    "agent_write_ups": frozenset({"SELECT"}),
+    "kb_entry_commands": frozenset({"SELECT"}),
+    "kb_worked": frozenset({"SELECT"}),
+    # The backend's loop fills in and refreshes a server's facts, and removes those of a server that moved.
+    "kb_facts": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
 }
 # An approval's decision is set in place, never what it asks to run.
 DECISION_COLUMNS = (
@@ -149,8 +155,8 @@ API_COLUMN_GRANTS = (
     | {("secret_values", column, "UPDATE") for column in ("vault_key_id", "wrapped_key", "ciphertext")}
     | {("platform_ssh_keys", column, "SELECT") for column in ("id", "public_key", "origin", "created_at", "purpose")}
     | {("audit_export_keys", column, "SELECT") for column in ("id", "public_key", "created_at")}
-    # A conversation is renamed and ended in place, nothing else of it.
-    | {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at")}
+    # A conversation is renamed and ended in place, and its summary's state set, nothing else of it.
+    | {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at", "summary_state")}
     | {("approvals", column, "UPDATE") for column in DECISION_COLUMNS}
     # An allowlist entry is removed in place, nothing else of it.
     | {("command_allowlist", column, "UPDATE") for column in ("removed_at", "removed_by_id")}
@@ -233,17 +239,19 @@ EXECUTOR_COLUMN_GRANTS = (
     | {("server_groups", "id", "SELECT")}
 )
 # The agent worker reads its profile, renames and ends its conversation, and writes the transcript with its audit
-# events. It reads an ACP session's usage count for the budget, and writes no tool call and no approval.
+# events. It reads an ACP session's usage count for the budget, records its write-ups, and writes no tool call, no
+# approval and no knowledge base entry.
 AGENT_GRANTS: dict[str, frozenset[str]] = {
     "agent_sessions": frozenset({"SELECT"}),
     "agent_messages": frozenset({"SELECT", "INSERT"}),
     "audit_log": frozenset({"INSERT"}),
     "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
     "agent_session_usage": frozenset({"SELECT"}),
+    "agent_write_ups": frozenset({"SELECT", "INSERT", "UPDATE"}),
 }
 # Of a profile, the worker reads everything but the sealed provider key, which it opens through the vault door. Of a
 # person, it reads their name and whether they are disabled. Of a tool call, it reads what it links an ACP session's
-# transcript rows by, never the gateway's detail.
+# transcript rows by, and its risk class and end to know which sessions changed something, never the gateway's detail.
 AGENT_COLUMN_GRANTS = (
     {("agent_sessions", column, "UPDATE") for column in ("title", "ended_at")}
     | {
@@ -266,7 +274,7 @@ AGENT_COLUMN_GRANTS = (
     | {("users", column, "SELECT") for column in ("id", "name", "disabled_at")}
     | {
         ("tool_calls", column, "SELECT")
-        for column in ("id", "session_id", "tool", "arguments", "state", "created_at")
+        for column in ("id", "session_id", "tool", "arguments", "state", "created_at", "risk_class", "finished_at")
     }
 )
 # The gateway records each tool call with its risk class, and never reads a transcript.
@@ -298,6 +306,10 @@ GATEWAY_GRANTS: dict[str, frozenset[str]] = {
     "kb_entry_servers": frozenset({"SELECT", "INSERT", "DELETE"}),
     # It replaces an entry's passages when they are not of its current version and embedding model.
     "kb_passages": frozenset({"SELECT", "INSERT", "DELETE"}),
+    # It links the commands that ran to a resolution and records that one worked, and never takes either back.
+    "kb_entry_commands": frozenset({"SELECT", "INSERT"}),
+    "kb_worked": frozenset({"SELECT", "INSERT"}),
+    "kb_facts": frozenset({"SELECT"}),
     # It audits each tool call, as the collector and the executor do.
     "audit_log": frozenset({"INSERT"}),
     "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
@@ -306,7 +318,8 @@ GATEWAY_GRANTS: dict[str, frozenset[str]] = {
 # name, role and whether they are disabled, never a hash or an authenticator's secret. Of the decision and embedding
 # models, it reads the settings and never the sealed key, which it opens through the vault door; of the embedding
 # model it also records the last failure and the next try. For an ACP session's command limit it reads when each
-# message of a transcript came and whose it was, never its content, and the profile's limit.
+# message of a transcript came and whose it was, never its content, and the profile's limit. Of an execution it reads
+# where and when it ran and how it ended, never the command or its output; of a write-up, whether one is running.
 GATEWAY_COLUMN_GRANTS = (
     {("tool_calls", column, "UPDATE") for column in ("state", "detail", "finished_at")}
     | {("users", column, "SELECT") for column in ("id", "name", "platform_role", "disabled_at")}
@@ -329,12 +342,17 @@ GATEWAY_COLUMN_GRANTS = (
     | {("embedding_model", column, "UPDATE") for column in ("last_failure", "last_failure_at", "retry_at")}
     | {("agent_messages", column, "SELECT") for column in ("session_id", "role", "created_at")}
     | {("agent_profiles", column, "SELECT") for column in ("id", "max_commands")}
+    | {
+        ("executions", column, "SELECT")
+        for column in ("id", "tool_call_id", "server_id", "exit_status", "error", "started_at", "finished_at")
+    }
+    | {("agent_write_ups", column, "SELECT") for column in ("session_id", "state")}
 )
 RELAY_ROLE = "megooitadmin_relay"
 # The model relay audits each refusal, as the gateway does, and reads only what it serves a session by: whether the
 # session is open, whether its person is disabled, and its profile's API base and whether a key is saved. It opens the
 # key through the vault door, and never reads a transcript. It adds each answer's tokens to the session's usage count
-# and reads the profile's token budget.
+# and reads the profile's token budget. It reads whether a write-up runs, which it still serves on an ended session.
 RELAY_GRANTS: dict[str, frozenset[str]] = {
     "audit_log": frozenset({"INSERT"}),
     "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
@@ -344,6 +362,7 @@ RELAY_COLUMN_GRANTS = (
     {("agent_sessions", column, "SELECT") for column in ("id", "user_id", "agent_profile_id", "ended_at")}
     | {("agent_profiles", column, "SELECT") for column in ("id", "api_base", "key_changed_at", "token_budget")}
     | {("users", column, "SELECT") for column in ("id", "disabled_at")}
+    | {("agent_write_ups", column, "SELECT") for column in ("session_id", "state")}
 )
 ROLE_OID = "(SELECT oid FROM pg_roles WHERE rolname = :role)"
 TABLE_GRANTS_SQL = (
@@ -754,6 +773,7 @@ async def test_the_agent_role_cannot_read_a_key_a_tool_call_or_an_approval_nor_c
         "UPDATE agent_sessions SET ended_at = now()",
         "DELETE FROM audit_log",
         "SELECT max_commands FROM agent_profiles",
+        "SELECT entry_id FROM agent_write_ups",
     ],
     ids=[
         "provider-key",
@@ -769,6 +789,7 @@ async def test_the_agent_role_cannot_read_a_key_a_tool_call_or_an_approval_nor_c
         "end-session",
         "delete-audit",
         "max-commands",
+        "write-up-entry",
     ],
 )
 async def test_the_relay_role_cannot_read_a_key_a_transcript_a_tool_call_a_secret_or_credentials(sql: str):
@@ -780,10 +801,28 @@ async def test_the_relay_role_cannot_read_a_key_a_transcript_a_tool_call_a_secre
     assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
 
 
-async def test_the_agent_role_reads_six_columns_of_a_tool_call():
+@pytest.mark.parametrize(
+    "sql",
+    ["SELECT command FROM executions", "SELECT output FROM executions", "SELECT entry_id FROM agent_write_ups"],
+    ids=["command", "output", "write-up-entry"],
+)
+async def test_the_gateway_role_cannot_read_a_command_its_output_or_a_write_ups_entry(sql: str):
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {GATEWAY_ROLE}"))
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(text(sql))
+        await session.rollback()
+    assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
+async def test_the_agent_role_reads_eight_columns_of_a_tool_call():
     async with owner_session() as session:
         await session.execute(text(f"SET LOCAL ROLE {AGENT_ROLE}"))
-        await session.execute(text("SELECT id, session_id, tool, arguments, state, created_at FROM tool_calls"))
+        await session.execute(
+            text(
+                "SELECT id, session_id, tool, arguments, state, created_at, risk_class, finished_at FROM tool_calls"
+            )
+        )
         await session.rollback()
 
 
