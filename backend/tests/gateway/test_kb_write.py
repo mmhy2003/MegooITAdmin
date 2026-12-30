@@ -6,13 +6,12 @@ import json
 from uuid import UUID, uuid4
 
 import pytest
-from agents_helpers import make_profile
 from approvals_helpers import as_role
 from auth_helpers import audit_rows, events
 from conftest import owner_session
 from executor_helpers import stored_secret
 from kb_helpers import entry_server_ids
-from kb_tools_helpers import KbWorld, kb_world  # noqa: F401  (kb_world is a fixture)
+from kb_tools_helpers import KbWorld, close_staging, kb_world  # noqa: F401  (kb_world is a fixture)
 from sqlalchemy import func, select, text
 from vault_door_helpers import refusing_door
 
@@ -62,19 +61,6 @@ async def entry_of(entry_id: str) -> tuple[KbEntry, KbVersion]:
 async def tool_calls() -> list[ToolCall]:
     async with owner_session() as session:
         return list(await session.scalars(select(ToolCall).order_by(ToolCall.created_at)))
-
-
-async def close_staging(world: KbWorld) -> None:
-    """Staging lists no profile, so it is closed to the Owner's session."""
-    profile = await make_profile("trusted")
-    await as_role(
-        "UPDATE agent_sessions SET agent_profile_id = :profile WHERE user_id = :user",
-        {"profile": profile, "user": world.inventory.owner},
-    )
-    await as_role(
-        "UPDATE server_groups SET agent_profile_rule = 'listed' WHERE id = :id",
-        {"id": world.inventory.staging.server_group_id},
-    )
 
 
 async def test_a_new_entry_of_a_server_waits_for_review(kb_world):

@@ -9,12 +9,17 @@ import time
 from uuid import UUID, uuid4
 
 import pytest
-from agents_helpers import make_profile
 from approvals_helpers import as_role
 from auth_helpers import audit_rows, events
 from conftest import owner_session
 from gateway_helpers import TEST_KEY, make_agent_session, make_person
-from kb_tools_helpers import EMBEDDING_KEY, KbWorld, kb_world, model_on  # noqa: F401  (kb_world is a fixture)
+from kb_tools_helpers import (  # noqa: F401  (kb_world is a fixture)
+    EMBEDDING_KEY,
+    KbWorld,
+    close_staging,
+    kb_world,
+    model_on,
+)
 from sqlalchemy import select
 from vault_door_helpers import refusing_door
 
@@ -47,19 +52,6 @@ def titles(answer: dict) -> list[str]:
 async def tool_calls() -> list[ToolCall]:
     async with owner_session() as session:
         return list(await session.scalars(select(ToolCall).order_by(ToolCall.created_at)))
-
-
-async def close_staging(world: KbWorld) -> None:
-    """Staging lists no profile, so it is closed to every session, also to the Owner's, which has one."""
-    profile = await make_profile("trusted")
-    await as_role(
-        "UPDATE agent_sessions SET agent_profile_id = :profile WHERE user_id = :user",
-        {"profile": profile, "user": world.inventory.owner},
-    )
-    await as_role(
-        "UPDATE server_groups SET agent_profile_rule = 'listed' WHERE id = :id",
-        {"id": world.inventory.staging.server_group_id},
-    )
 
 
 async def test_an_error_code_finds_its_entry_with_the_model_off(kb_world):

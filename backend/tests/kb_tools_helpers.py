@@ -7,6 +7,8 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from agents_helpers import make_profile
+from approvals_helpers import as_role
 from conftest import owner_session
 from embedding_stub import EmbeddingStub
 from gateway_helpers import Inventory, call, gateway_settings, make_inventory, mcp_client, running
@@ -88,6 +90,19 @@ async def model_on(stub: EmbeddingStub) -> None:
             )
         )
         await session.commit()
+
+
+async def close_staging(world: KbWorld) -> None:
+    """Staging lists no profile, so it is closed to every session, also to the Owner's, which has one."""
+    profile = await make_profile("trusted")
+    await as_role(
+        "UPDATE agent_sessions SET agent_profile_id = :profile WHERE user_id = :user",
+        {"profile": profile, "user": world.inventory.owner},
+    )
+    await as_role(
+        "UPDATE server_groups SET agent_profile_rule = 'listed' WHERE id = :id",
+        {"id": world.inventory.staging.server_group_id},
+    )
 
 
 @pytest.fixture

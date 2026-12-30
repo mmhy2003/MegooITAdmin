@@ -30,7 +30,7 @@ from app.auth import clock
 from app.auth.models import User
 from app.inventory.models import Server, ServerGroup
 from app.kb import actions, evidence, redaction, search
-from app.kb.models import SUMMARY, KbEntry, KbEntryServer, KbVersion
+from app.kb.models import SUMMARY, KbEntry, KbEntryServer, KbFacts, KbVersion
 from app.kb.schemas import (
     MAX_SERVERS,
     EntryDetailOut,
@@ -421,6 +421,13 @@ async def current_bodies(db: AsyncSession, entries: Sequence[KbEntry]) -> dict[U
     wanted = [(entry.id, entry.current_version) for entry in entries]
     query = select(KbVersion.entry_id, KbVersion.body).where(tuple_(KbVersion.entry_id, KbVersion.number).in_(wanted))
     return {entry_id: body for entry_id, body in await db.execute(query)}
+
+
+async def facts_of(db: AsyncSession, entry_ids: Sequence[UUID]) -> dict[UUID, KbFacts]:
+    """The facts of the server profiles that have some, by entry ID."""
+    if not entry_ids:
+        return {}
+    return {facts.entry_id: facts for facts in await db.scalars(select(KbFacts).where(KbFacts.entry_id.in_(entry_ids)))}
 
 
 async def review_queue(db: AsyncSession, access: Access) -> ReviewOut:

@@ -199,7 +199,7 @@ async def test_each_purpose_lists_its_own_tools(world):
         async with mcp_client(url, tokens.make(TEST_KEY, inventory.admin_session, purpose)) as session:
             listed[purpose] = {tool.name for tool in (await session.list_tools()).tools}
 
-    assert listed == {"agent": set(TOOLS), "platform": set(), "write_up": {"kb_search", "kb_read", "kb_write"}}
+    assert listed == {"agent": set(TOOLS), "platform": {"recall"}, "write_up": {"kb_search", "kb_read", "kb_write"}}
 
 
 async def test_a_write_up_token_searches_the_knowledge_base_as_the_agent(world):
