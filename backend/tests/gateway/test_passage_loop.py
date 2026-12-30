@@ -4,6 +4,7 @@ when it tries again, and what a refused entry, a new version or a settings chang
 import asyncio
 import logging
 import os
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,7 @@ from embedding_stub import EmbeddingStub, numbers
 from kb_helpers import draft, person_author, save_as
 from sqlalchemy import make_url, select, text
 
+from app.embedding.client import EmbeddingFailed
 from app.gateway import passage_loop
 from app.gateway.embedding import Embedder, EmbeddingModels
 from app.gateway.passage_loop import BATCH, PassageLoop
@@ -348,6 +350,51 @@ async def test_refused_entries_do_not_keep_newer_ones_from_being_sent(world):
     assert await world.loop.run_pass() == 1
     assert titles(world.stub) == ["Good", "Bad 0", "Bad 1", "Bad 2"]
     assert len(await passages(good)) == 1
+
+
+def fail_on(monkeypatch, title: str, reason: str) -> None:
+    """Makes each request for the entry of this title fail, as one too long for the model does."""
+    ask = Embedder.embed
+
+    async def embed(self, texts, timeout):
+        numbers_of = await ask(self, texts, timeout)
+        if texts[0].startswith(f"{title}\n\n"):
+            raise EmbeddingFailed(reason)
+        return numbers_of
+
+    monkeypatch.setattr(Embedder, "embed", embed)
+
+
+@pytest.mark.parametrize("reason", ["too_slow", "provider_error"])
+async def test_an_entry_that_always_fails_does_not_keep_newer_ones_from_being_sent(world, monkeypatch, reason):
+    fail_on(monkeypatch, "Bad", reason)
+    await write(world, "Bad")
+    good = [await write(world, title) for title in ("One", "Two", "Three")]
+
+    assert await world.loop.run_pass() == 0
+    assert titles(world.stub) == ["Bad"]
+    assert await state() == (reason, world.clock.now, world.clock.now + timedelta(seconds=30))
+
+    world.clock.advance(seconds=30)
+    assert await world.loop.run_pass() == 3
+    assert titles(world.stub) == ["One", "Two", "Three", "Bad"]
+    assert [len(await passages(entry)) for entry in good] == [1, 1, 1]
+    assert await state() == (reason, world.clock.now, world.clock.now + timedelta(seconds=60))
+
+
+@pytest.mark.parametrize("reason", ["too_slow", "provider_error"])
+async def test_a_failure_stays_saved_while_its_entry_waits(world, monkeypatch, reason):
+    monkeypatch.setattr(passage_loop, "PASS_ENTRIES", 1)
+    fail_on(monkeypatch, "Bad", reason)
+    await write(world, "Bad")
+    await world.loop.run_pass()
+    await write(world, "Good")
+    sent(world.stub)
+
+    assert await world.loop.run_pass() == 1
+
+    assert titles(world.stub) == ["Good"]
+    assert (await state())[0] == reason
 
 
 async def test_a_model_that_works_again_clears_its_failure_while_a_refused_entry_waits(world):

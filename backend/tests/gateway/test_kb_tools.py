@@ -293,6 +293,28 @@ async def test_a_token_in_a_query_is_neither_recorded_nor_sent_to_the_model(kb_w
     assert TOKEN.lower() not in json.dumps([rows, await audit_rows(), kb_world.stub.requests]).lower()
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments", "recorded"),
+    [
+        ("kb_search", {"query": "nginx\x00down"}, {"query": "nginxdown"}),
+        ("kb_search", {"query": "nginx", "servers": ["web\x00-1"]}, {"query": "nginx", "servers": ["web-1"]}),
+        ("kb_search", {"query": "nginx", "tags": ["e\x00u"]}, {"query": "nginx", "tags": ["eu"]}),
+        ("kb_search", {"query": "nginx", "type": "run\x00book"}, {"query": "nginx", "type": "runbook"}),
+        ("kb_search", {"query": TOKEN[:9] + "\x00" + TOKEN[9:]}, {"query": MASKED}),
+        ("kb_read", {"entry_id": "ngi\x00nx"}, {"entry_id": "nginx"}),
+    ],
+)
+async def test_a_nul_character_is_refused_and_recorded_without_it(kb_world, tool, arguments, recorded):
+    await model_on(kb_world.stub)
+
+    refused = await kb_world.call(kb_world.inventory.owner_token, tool, arguments)
+
+    assert refused == (True, {"error": "invalid_arguments"})
+    [row] = await tool_calls()
+    assert (row.state, row.detail, row.arguments) == ("failed", "invalid_arguments", recorded)
+    assert kb_world.stub.requests == []
+
+
 async def test_kb_read_gives_the_whole_entry(kb_world):
     staging = kb_world.inventory.staging
     body = "# Fix\n\n" + "Free port 80. " * 100

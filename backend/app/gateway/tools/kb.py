@@ -55,12 +55,22 @@ UNREVIEWED = (
 )
 
 
+def _refuse_nul(*texts: str) -> None:
+    if any("\x00" in text for text in texts):
+        raise ValueError("a text cannot hold a NUL character")  # PostgreSQL's text has none
+
+
 class KbSearchArgs(Args):
     query: Annotated[str, StringConstraints(min_length=1, max_length=500)]
     servers: Annotated[list[ServerRef], Field(max_length=MAX_SERVERS)] = []
     type: EntryType | None = None
     tags: KbTags = []
     limit: Annotated[int, Field(ge=1, le=20)] = 5
+
+    @model_validator(mode="after")
+    def _no_nul(self) -> "KbSearchArgs":
+        _refuse_nul(self.query, *self.servers)
+        return self
 
 
 class KbReadArgs(Args):
@@ -87,15 +97,15 @@ class KbWriteArgs(Args):
             fits = self.base_version is not None and self.type is None and self.group is None
         if not fits:
             raise ValueError("a new entry needs type, title and servers or group; a change entry_id and base_version")
-        if any("\x00" in text for text in (self.body, self.title or "", self.group or "", *(self.servers or []))):
-            raise ValueError("a text cannot hold a NUL character")  # PostgreSQL's text has none
+        _refuse_nul(self.body, self.title or "", self.group or "", *(self.servers or []))
         return self
 
 
 def _masked(value: Any) -> Any:
-    """The value with secret-like text masked in every string."""
+    """The value fit for the record, in every string: without NUL, which PostgreSQL cannot hold, and with secret-like
+    text masked after that, so that a NUL does not hide a token."""
     if isinstance(value, str):
-        return secret_scan.mask(value)[0]
+        return secret_scan.mask(value.replace("\x00", ""))[0]
     if isinstance(value, list):
         return [_masked(item) for item in value]
     if isinstance(value, dict):
@@ -109,9 +119,8 @@ def _known(arguments: type[BaseModel]) -> Callable[[dict[str, Any]], dict[str, A
 
 
 def _kept_ref(ref: str) -> str:
-    """A server's or group's name as sent, fit for the record: without NUL, which PostgreSQL cannot hold, and masked
-    after that, so that a NUL does not hide a token."""
-    return _masked(ref.replace("\x00", ""))[:MAX_REF]
+    """A server's or group's name as sent, fit for the record."""
+    return _masked(ref)[:MAX_REF]
 
 
 def recorded_write(sent: dict[str, Any]) -> dict[str, Any]:

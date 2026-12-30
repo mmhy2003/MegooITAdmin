@@ -6,6 +6,7 @@ Authors are not rights-checked here: the routes' guards do that for persons, and
 (MITA-59). Nothing here needs an HTTP request, and nothing logs or records a title before redaction, a body or a tag
 of a refused save."""
 
+import asyncio
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -357,12 +358,11 @@ async def list_entries(db: AsyncSession, access: Access, filters: EntryFilters, 
         hits = [EntryHitOut(**item.model_dump()) for item in items]
     else:
         bodies = await current_bodies(db, entries[:PAGE])
+        # In a thread: a page of long bodies takes seconds, and other requests are answered meanwhile.
+        cuts = await asyncio.to_thread(lambda: [excerpt(bodies[item.id], asked) for item in items])
         hits = [
-            EntryHitOut(
-                **item.model_dump(),
-                excerpt=[ExcerptPiece(text=p.text, match=p.match) for p in excerpt(bodies[item.id], asked)],
-            )
-            for item in items
+            EntryHitOut(**item.model_dump(), excerpt=[ExcerptPiece(text=p.text, match=p.match) for p in cut])
+            for item, cut in zip(items, cuts, strict=True)
         ]
     return EntryPageOut(items=hits, has_more=len(entries) > PAGE)
 

@@ -2,8 +2,10 @@
 embedding model embed the passages, and stores them. One loop runs per gateway process (__main__).
 
 A model that cannot be reached stops the pass; the reason and the next try are saved for the Settings page. An entry
-the model refuses waits by itself and is sent again after the entries that were not refused, so it neither blocks the
-others nor is sent again every few seconds. Nothing here logs a title, a body or an exception's text."""
+the model refuses waits by itself and is sent again after the entries that did not fail, so it neither blocks the
+others nor is sent again every few seconds. A model that is too slow or answers an error stops the pass too, but the
+entry may be the cause, a long one for instance: it waits like a refused one, so the next pass starts with the others.
+Nothing here logs a title, a body or an exception's text."""
 
 import asyncio
 import logging
@@ -31,19 +33,21 @@ BATCH = 32  # passages of one request
 EMBED_SECONDS = 30.0
 REFUSALS = 3  # this many entries refused in a row stop the pass
 OF_THE_ENTRY = frozenset({"refused", "out_of_shape"})
+MAYBE_OF_THE_ENTRY = frozenset({"too_slow", "provider_error"})  # or the model is down: the pass stops as well
 
 
 @dataclass(frozen=True)
-class _Refused:
-    """An entry's version the model refused, and when it is sent again."""
+class _Failed:
+    """An entry's version the model refused or failed on, why, and when it is sent again."""
 
     version: int
+    reason: str
     wait: timedelta
     until: datetime
 
 
 class PassageLoop:
-    """The loop with its waits, which it keeps in memory: the stopped pass's, and each refused entry's. A settings
+    """The loop with its waits, which it keeps in memory: the stopped pass's, and each failed entry's. A settings
     change clears them."""
 
     def __init__(self, sessions: async_sessionmaker[AsyncSession], models: EmbeddingModels | None = None) -> None:
@@ -51,7 +55,7 @@ class PassageLoop:
         self._models = models or EmbeddingModels(sessions)
         self._settings_at: datetime | None = None
         self._wait = FIRST_WAIT
-        self._refused: dict[UUID, _Refused] = {}
+        self._failed: dict[UUID, _Failed] = {}
 
     async def run(self) -> None:
         while True:
@@ -72,7 +76,7 @@ class PassageLoop:
             ).one()
         if state.updated_at != self._settings_at:
             self._settings_at, self._wait = state.updated_at, FIRST_WAIT
-            self._refused.clear()
+            self._failed.clear()
         if not state.enabled or (state.retry_at is not None and state.retry_at > clock.now()):
             return 0
         ready, in_a_row, reason = 0, 0, None
@@ -84,8 +88,8 @@ class PassageLoop:
                 ready += await self._prepare(model, entry_id)
             except EmbeddingFailed as failed:
                 reason = failed.reason
-                if reason in OF_THE_ENTRY:
-                    self._skip(entry_id, version)
+                if reason in OF_THE_ENTRY | MAYBE_OF_THE_ENTRY:
+                    self._skip(entry_id, version, reason)
                     in_a_row += 1
                 if reason not in OF_THE_ENTRY or in_a_row == REFUSALS:
                     await self._save(state.updated_at, reason, clock.now() + self._wait)
@@ -94,18 +98,18 @@ class PassageLoop:
                     return ready
             else:
                 in_a_row = 0
-                self._refused.pop(entry_id, None)
+                self._failed.pop(entry_id, None)
         if reason is not None:
             await self._save(state.updated_at, reason, None)
-        elif state.last_failure is not None and not (self._refused and state.last_failure in OF_THE_ENTRY):
-            # A refusal stays saved while its entry waits; a model that works again clears any other failure.
+        elif state.last_failure is not None and state.last_failure not in {f.reason for f in self._failed.values()}:
+            # An entry's failure stays saved while the entry waits; a model that works again clears any other.
             await self._save(state.updated_at, None, None)
         self._wait = FIRST_WAIT
         return ready
 
     async def _waiting(self, generation: int) -> list[tuple[UUID, int]]:
-        """The entries to prepare now with their current versions: oldest update first, then the refused ones whose
-        wait is over, longest over first. With the refused ones first, three of them would stop every pass before the
+        """The entries to prepare now with their current versions: oldest update first, then the failed ones whose
+        wait is over, longest over first. With the failed ones first, a few of them would stop every pass before the
         others."""
         prepared = exists().where(
             KbPassage.entry_id == KbEntry.id,
@@ -116,17 +120,17 @@ class PassageLoop:
         async with self._sessions() as db:
             rows = [tuple(row) for row in await db.execute(query)]
         current = dict(rows)
-        self._refused = {k: r for k, r in self._refused.items() if current.get(k) == r.version}
+        self._failed = {k: f for k, f in self._failed.items() if current.get(k) == f.version}
         now = clock.now()
-        due = [row for row in rows if row[0] not in self._refused]
-        again = [row for row in rows if row[0] in self._refused and self._refused[row[0]].until <= now]
-        again.sort(key=lambda row: self._refused[row[0]].until)
+        due = [row for row in rows if row[0] not in self._failed]
+        again = [row for row in rows if row[0] in self._failed and self._failed[row[0]].until <= now]
+        again.sort(key=lambda row: self._failed[row[0]].until)
         return (due + again)[:PASS_ENTRIES]
 
-    def _skip(self, entry_id: UUID, version: int) -> None:
-        before = self._refused.get(entry_id)
+    def _skip(self, entry_id: UUID, version: int, reason: str) -> None:
+        before = self._failed.get(entry_id)
         wait = FIRST_WAIT if before is None else min(before.wait * 2, LONGEST_WAIT)
-        self._refused[entry_id] = _Refused(version, wait, clock.now() + wait)
+        self._failed[entry_id] = _Failed(version, reason, wait, clock.now() + wait)
 
     async def _prepare(self, model: Embedder, entry_id: UUID) -> bool:
         """Embeds the entry's current version and stores its passages. No transaction is open while the model works. A
