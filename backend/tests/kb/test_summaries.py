@@ -34,7 +34,7 @@ from app.kb import loops, service, summaries
 from app.kb.actions import KB_ENTRY_CREATED
 from app.kb.models import SUMMARY, KbEntry, KbVersion
 from app.kb.service import AgentAuthor
-from app.vault.door import use_door
+from app.vault.door import door, use_door
 
 VAULT_KEY = "correct horse  battery"  # two spaces: a layout that folds them would hide it from the redactor
 TOKEN = "ghp_" + "aB3dE6gH9jK2" * 3  # a token's shape, and nobody's
@@ -373,7 +373,7 @@ async def test_many_long_texts_are_redacted_in_several_calls(world):
 
 async def test_the_vault_down_leaves_it_due(world, caplog):
     first, second = await ended(world), await ended(world)
-    door = summaries.door()
+    answering = door()
     use_door(refusing_door())
 
     with caplog.at_level(logging.WARNING, logger=summaries.__name__):
@@ -382,7 +382,7 @@ async def test_the_vault_down_leaves_it_due(world, caplog):
     assert [record.levelname for record in caplog.records if record.name == summaries.__name__] == ["WARNING"]
     for session_id in (first, second):
         assert (await summary_of(session_id), await state_of(session_id)) == (None, "due")
-    use_door(door)
+    use_door(answering)
     assert await summaries.run_pass() == 2
 
 

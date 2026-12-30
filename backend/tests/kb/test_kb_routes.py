@@ -417,6 +417,20 @@ async def test_an_entry_answers_how_often_it_worked_and_the_commands_behind_it(a
     }
 
 
+async def test_an_entry_opens_without_its_commands_text_while_the_vault_is_down(api, clock, world):
+    async with as_role(api, clock, world, "operator") as (user, reader):
+        session = (await agent_author(user)).session
+        execution_id, _ = await ran(user, session.id, world["server"], f"login '{GROUP_KEY}'")
+        await link_commands(world["entry"], execution_id, version=2)
+        use_door(refusing_door())
+        answer = await reader.get(f"/api/kb/entries/{world['entry']}")
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["body"] == "Port 80 was free."
+    assert [(c["execution_id"], c["command"]) for c in answer.json()["commands"]] == [(str(execution_id), None)]
+    assert GROUP_KEY not in answer.text
+
+
 async def test_a_summary_names_its_session(api, clock, world):
     async with as_role(api, clock, world, "operator") as (user, reader):
         summary = await make_summary(user, [world["group"]])

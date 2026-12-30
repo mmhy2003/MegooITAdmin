@@ -8,7 +8,6 @@ redacts the laid out text again. While the vault door does not answer, nothing i
 Nothing here logs a message, a command or a title."""
 
 import asyncio
-import json
 import logging
 from collections.abc import Sequence
 from datetime import timedelta
@@ -27,14 +26,12 @@ from app.approvals.models import Approval, Execution
 from app.audit import AuditChainBusy
 from app.core.db import SessionLocal
 from app.inventory.models import Server
-from app.kb import loops, service
+from app.kb import loops, proof, redaction, service
 from app.kb.models import SUMMARY, KbEntry, KbVersion, KbWorked
-from app.kb.schemas import MAX_BODY, MAX_SERVERS
+from app.kb.schemas import MAX_SERVERS
 from app.kb.service import Draft, PlatformAuthor
 from app.kb.summary_text import Record, Step, layout
-from app.vault import secret_scan
 from app.vault.crypto import VaultError
-from app.vault.door import door
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +40,6 @@ BATCH = 20  # the most summaries of one pass
 EVERY = 60
 UNTITLED = "Agent session"
 UNAVAILABLE = "redaction_unavailable"  # service.create's refusal when the vault door does not answer
-TEXTS_PER_CALL = 5  # the vault door's limit
-BETWEEN = "\x00"  # joins texts for the vault door: no text and no secret holds one
 OUTCOMES = {"run": "ran", "pending": "not finished"}
 
 
@@ -181,7 +176,7 @@ async def _done(db: AsyncSession, session_id: UUID) -> tuple[Step, ...]:
             .order_by(Execution.started_at, Execution.id)
         )
     ).all()
-    commands = await _redacted([_command(ran) for ran in executions])
+    commands = await _redacted([proof.text_of(ran.kind, ran.command) for ran in executions])
     asked = (
         await db.execute(
             select(Approval.tool_call_id, Approval.server_name)
@@ -209,11 +204,6 @@ async def _done(db: AsyncSession, session_id: UUID) -> tuple[Step, ...]:
     return tuple(steps)
 
 
-def _command(ran) -> str:
-    """A command as it ran. Of a file write only its path: its text is the file's, and the chat shows it."""
-    return json.loads(ran.command)["path"] if ran.kind == "file_write" else ran.command
-
-
 def _result(ran) -> str:
     if ran.finished_at is None:
         return "not finished"
@@ -229,22 +219,11 @@ def _named(arguments: dict) -> list[str]:
 
 
 async def _redacted(texts: Sequence[str]) -> list[str]:
-    """The texts, whole, without the vault's secrets and with their secret-like text masked. Several go to the vault
-    door as one, as a call of it opens every secret and takes few texts."""
-    packs: list[str] = []
-    for text in texts:
-        if packs and len(packs[-1]) + len(BETWEEN) + len(text) <= MAX_BODY:
-            packs[-1] += BETWEEN + text
-        else:
-            packs.append(text)
-    redacted: list[str] = []
-    for start in range(0, len(packs), TEXTS_PER_CALL):
-        try:
-            answers, _ = await door().redact_vault(packs[start : start + TEXTS_PER_CALL])
-        except VaultError:
-            raise HTTPException(503, UNAVAILABLE) from None
-        redacted += [text for answer in answers for text in answer.split(BETWEEN)]
-    return [secret_scan.mask(text)[0] for text in redacted]
+    """The texts, whole, without the vault's secrets and with their secret-like text masked."""
+    try:
+        return await redaction.mask_texts(None, texts)
+    except VaultError:
+        raise HTTPException(503, UNAVAILABLE) from None
 
 
 async def _resolutions(db: AsyncSession, session_id: UUID) -> tuple[tuple[UUID, str, bool], ...]:

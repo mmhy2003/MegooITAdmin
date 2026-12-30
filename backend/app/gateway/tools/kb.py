@@ -485,10 +485,11 @@ async def resolution_worked(
 KB_SEARCH = ToolSpec(
     name="kb_search",
     description=(
-        "Searches the knowledge base: server profiles, runbooks and resolutions of the server groups you work in, and "
-        "platform entries. Finds exact words such as error codes, and entries of similar meaning. Name `servers` to "
-        "keep to entries about them. `meaning_search` says whether search by meaning worked; without it, try other "
-        "words. Read an entry with `kb_read`. " + UNREVIEWED
+        "Searches the knowledge base: server profiles, runbooks and resolutions of the server groups you work in, "
+        "platform entries, and the summaries of earlier sessions that the person you work for may read. Finds exact "
+        "words such as error codes, and entries of similar meaning. Name `servers` to keep to entries about them. "
+        "`meaning_search` says whether search by meaning worked; without it, try other words. Read an entry with "
+        "`kb_read`. " + UNREVIEWED
     ),
     arguments=KbSearchArgs,
     risk_class=RiskClass.PLATFORM_READ,

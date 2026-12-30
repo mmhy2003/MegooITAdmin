@@ -43,7 +43,9 @@ export function CommandsTable({ commands }: { commands: KbCommand[] }) {
             <TableRow key={command.execution_id}>
               <TableCell className="align-top">{command.server}</TableCell>
               <TableCell className="min-w-48 align-top font-mono text-xs break-all whitespace-pre-wrap">
-                {command.command}
+                {command.command ?? (
+                  <span className="text-muted-foreground">Not shown: the vault could not check this text.</span>
+                )}
               </TableCell>
               <TableCell className="align-top whitespace-normal">
                 <Result command={command} />

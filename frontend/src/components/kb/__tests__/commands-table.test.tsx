@@ -65,6 +65,17 @@ describe("CommandsTable", () => {
     ]);
   });
 
+  it("says so when the vault could not check a command's text", () => {
+    render(<CommandsTable commands={[command(1, { command: null, audit_event: 412 })]} />);
+
+    expect(cells("Not shown: the vault could not check this text.")).toEqual([
+      "web-01",
+      "Not shown: the vault could not check this text.",
+      "exit 0",
+      "Open in the audit log",
+    ]);
+  });
+
   it("folds more than 10 commands and opens them", async () => {
     const user = userEvent.setup();
     render(<CommandsTable commands={Array.from({ length: 12 }, (_, i) => command(i + 1))} />);

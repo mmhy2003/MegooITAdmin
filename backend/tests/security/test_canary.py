@@ -17,7 +17,8 @@ its secret and a token in the arguments, while the gateway's loop prepares the e
 neither of them, nor that model's key, in any place; the key reaches the model only in the Authorization header.
 A secret that a person typed into a message and a command stays in the chat and the command's record: the session's
 interaction summary holds neither it nor a part of it. A secret in a container's name is in no server's facts, one in
-the evidence that a resolution worked is stored redacted, and the text of an entry an agent was given is in the
+the evidence that a resolution worked is stored redacted, one in a command or a written file behind a resolution is in no
+answer to a colleague who reads the entry, and the text of an entry an agent was given is in the
 transcript's row alone, not in a log, an event or the chat's API."""
 
 import ast
@@ -86,7 +87,7 @@ from gateway_helpers import (
 from gateway.test_resolution_worked import changed, writing_up
 from httpx import AsyncClient
 from kb.test_facts import runs
-from kb_helpers import agent_author, draft, monitored, ran, save_as
+from kb_helpers import agent_author, draft, link_commands, monitored, ran, save_as
 from kb_tools_helpers import KbWorld, kb_world  # noqa: F401  (kb_world is a fixture)
 from logs_helpers import log_file
 from model_stub import ModelStub
@@ -124,6 +125,7 @@ from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.core.valkey import valkey_client
 from app.decision.client import TEST_TIMEOUT_SECONDS
+from app.executor import files
 from app.gateway import tokens as gateway_tokens
 from app.gateway.classifier import classify
 from app.gateway.decision import DecisionModels, LiteLlmModel
@@ -942,6 +944,40 @@ async def test_a_canary_in_the_evidence_is_masked(api, clock, seen, kb_world: Kb
         read = await browser.get(f"/api/kb/entries/{written['id']}")
         assert read.status_code == 200 and marker in read.text, read.text
     await assert_nowhere([secret, github], seen)
+
+
+async def test_a_canary_in_a_command_behind_a_resolution_reaches_no_colleague(api, clock, seen, vault_door):
+    """An Operator who may read neither the proposal nor its event reads the resolution that links the commands."""
+    canary, written = fresh("command"), Canary("written", os.urandom(12).hex().encode())
+    github = Canary("github-token", b"ghp_" + os.urandom(18).hex().encode())
+    group = await make_group("proof")
+    await stored_secret("COMMAND_CANARY", canary.value, group_id=group.id)
+    server = await make_server(group.id, "web-1")
+    author, _ = await make_user(email="author@example.com", name="author", platform_role=None)
+    await add_grant(author.id, group.id, "operator")
+    agent = await agent_author(author)
+    entry = (await save_as(agent, kb_service.create, group.id, "resolution", draft(server_ids=[server.id]))).entry
+    content = files.canonical("/etc/app.conf", True, content=f"word {written.value.decode()}\n")
+    typed = f"mysql -p'{canary.value.decode()}' -e '{github.value.decode()}'"
+    ids = [
+        (await ran(author, agent.session.id, server, typed))[0],
+        (await ran(author, agent.session.id, server, content, kind="file_write"))[0],
+    ]
+    await link_commands(entry.id, *ids)
+
+    async with signed_in(api, clock, "colleague@example.com") as (colleague, browser):
+        await add_grant(colleague.id, group.id, "operator")
+        seen.watch(browser)
+        read = await browser.get(f"/api/kb/entries/{entry.id}")
+        assert read.status_code == 200, read.text
+
+    assert [(command["command"], command["audit_event"]) for command in read.json()["commands"]] == [
+        ("mysql -p'[REDACTED:COMMAND_CANARY]' -e '[SECRET-LIKE]'", None),
+        ("/etc/app.conf", None),
+    ]
+    # The commands' own records keep what ran: what is checked is what the knowledge base makes of them.
+    places = [_kb_rows, search_vectors, _kb_events, log_records, api_answers]
+    await assert_nowhere([canary, github, written], seen, places)
 
 
 async def test_a_canary_in_a_given_entry_reaches_neither_the_log_nor_the_chats_api(

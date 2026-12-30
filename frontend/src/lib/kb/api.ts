@@ -60,7 +60,8 @@ export type KbWorked = {
 export type KbCommand = {
   execution_id: string;
   server: string;
-  command: string;
+  /** Redacted, and a file write's path alone; null while the vault cannot check it. */
+  command: string | null;
   exit_status: number | null;
   error: string | null;
   timed_out: boolean | null;

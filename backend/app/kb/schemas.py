@@ -116,12 +116,13 @@ class WorkedOut(BaseModel):
 
 
 class CommandOut(BaseModel):
-    """A command that ran for a resolution. `linked_version` is the entry's version when it was linked, `audit_event`
-    the number of the event of its end, None when the reader may not see that event."""
+    """A command that ran for a resolution. `command` is its redacted text, or a file write's path, and None while the
+    vault door does not answer. `linked_version` is the entry's version when it was linked, `audit_event` the number of
+    the event of its end, None when the reader may not see that event."""
 
     execution_id: UUID
     server: str
-    command: str
+    command: str | None
     exit_status: int | None
     error: str | None
     timed_out: bool | None

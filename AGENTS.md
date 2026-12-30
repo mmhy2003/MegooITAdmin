@@ -184,7 +184,8 @@ Run these before any merge:
   prepares it: neither reaches the embedding model, whose key goes only into the Authorization header. It also plants
   canaries in the knowledge loop. A secret typed in a session is in no interaction summary, not even a part of it in
   the title. One in a container's name is in no server's facts. One in the evidence that a resolution worked is stored
-  redacted. The text of an entry given to an agent is in no log, event or answer of the chat's API. The words of every
+  redacted. One in a command, or in a written file, behind a resolution is in no answer to a colleague who reads the
+  entry. The text of an entry given to an agent is in no log, event or answer of the chat's API. The words of every
   entry's search vector are one of its places to look. It also asks every opening the collector, the logs worker, the
   gateway and the agent worker may not ask. It then finds no form of
   any canary in any table, audit event, log record, API answer, vault door refusal, prompt sent to an agent's model,

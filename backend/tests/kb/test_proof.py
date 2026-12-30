@@ -1,5 +1,6 @@
 """The proof behind a resolution: the commands that ran for it, each with a link to the audit log for a reader who may
-see that event, and the sessions in which it worked, which name no session, server or group the reader may not see."""
+see that event, and the sessions in which it worked, which name no session, server or group the reader may not see. A
+command's text is redacted and masked for everyone, and left out while the vault door does not answer."""
 
 from datetime import UTC, datetime, timedelta
 
@@ -8,14 +9,19 @@ from agents_helpers import make_session
 from approvals_helpers import as_role
 from audit_helpers import put_event
 from auth_helpers import add_grant, make_group, make_server, make_user
+from executor_helpers import stored_secret
 from kb_helpers import agent_author, draft, link_commands, make_worked, person_author, ran, save_as
+from vault_door_helpers import refusing_door
 
 from app.audit import Actor
 from app.core.db import SessionLocal
 from app.executor import files
 from app.kb import proof, service
+from app.vault.door import use_door
 
 READERS = ["person", "owner", "auditor", "admin", "operator"]
+SECRET = "correct horse battery"
+TOKEN = "ghp_" + "a1B2c3D4e5" * 3 + "f6G7h8"  # a token's shape, and nobody's
 
 
 @pytest.fixture
@@ -118,16 +124,58 @@ async def test_only_the_event_of_its_end_is_linked(world):
     assert [(c.execution_id, c.audit_event) for c in found] == [(execution_id, finished.seq), (unrecorded, None)]
 
 
-async def test_a_file_write_shows_its_command_as_stored(world):
-    command = files.canonical("/etc/app.conf", True, edits=None, content="workers 4")
-    execution_id, _ = await ran(
-        world["people"]["person"], world["session"], world["web"], command, kind="file_write"
+async def test_of_a_file_write_only_its_path_is_shown(world):
+    person, session_id, web = world["people"]["person"], world["session"], world["web"]
+    created = files.canonical("/etc/app.conf", True, content="workers 4")
+    edited = files.canonical("/etc/nginx.conf", True, edits=[("listen 80", "listen 8080")])
+    first, _ = await ran(person, session_id, web, created, kind="file_write")
+    second, _ = await ran(person, session_id, web, edited, kind="file_write")
+    await link_commands(world["entry"], first, second)
+
+    for reader in READERS:
+        assert [c.command for c in await commands(world, reader)] == ["/etc/app.conf", "/etc/nginx.conf"]
+
+
+async def test_a_commands_secrets_are_redacted_and_masked_for_every_reader(world):
+    await stored_secret("DB_KEY", SECRET.encode(), group_id=world["group"].id)
+    person, session_id, web = world["people"]["person"], world["session"], world["web"]
+    typed, _ = await ran(person, session_id, web, f"mysql -p'{SECRET}'")
+    like, _ = await ran(person, session_id, web, f"curl -u bot:{TOKEN} https://example.com")
+    path, _ = await ran(
+        person, session_id, web, files.canonical(f"/srv/{SECRET}/x", False, content="x"), kind="file_write"
     )
+    await link_commands(world["entry"], typed, like, path)
+
+    for reader in READERS:
+        assert [c.command for c in await commands(world, reader)] == [
+            "mysql -p'[REDACTED:DB_KEY]'",
+            "curl -u bot:[SECRET-LIKE] https://example.com",
+            "/srv/[REDACTED:DB_KEY]/x",
+        ]
+
+
+async def test_more_text_than_one_call_takes_is_redacted_in_several(world):
+    """One text for the vault door holds 65,536 characters, and one call five texts: these need six."""
+    await stored_secret("DB_KEY", SECRET.encode(), group_id=world["group"].id)
+    person, session_id, web = world["people"]["person"], world["session"], world["web"]
+    long = "echo " + "y" * 16_000
+    ids = [(await ran(person, session_id, web, long))[0] for _ in range(21)]
+    ids.append((await ran(person, session_id, web, f"login '{SECRET}'"))[0])
+    await link_commands(world["entry"], *ids)
+
+    found = await commands(world, "operator")
+
+    assert [c.command for c in found] == [long] * 21 + ["login '[REDACTED:DB_KEY]'"]
+
+
+async def test_the_vault_down_hides_the_text_of_the_commands_alone(world):
+    execution_id, event = await ran(world["people"]["person"], world["session"], world["web"], f"login '{SECRET}'")
     await link_commands(world["entry"], execution_id)
+    use_door(refusing_door())
 
-    [found] = await commands(world, "operator")
+    [found] = await commands(world, "owner")
 
-    assert found.command == command
+    assert (found.command, found.server, found.exit_status, found.audit_event) == (None, "web-1", 0, event.seq)
 
 
 async def test_a_command_keeps_the_name_of_a_server_deleted_since(world):

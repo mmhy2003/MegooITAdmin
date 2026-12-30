@@ -487,7 +487,8 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   fix. This starts after 10 quiet minutes, or when the session ends. The agent updates the resolution it followed or
   wrote, or writes a new one, which waits for review. It has only the knowledge base tools then, and at most 8 model
   calls and 5 minutes. Its tokens count towards the session's total and its token budget. A new message from the person
-  stops the write-up, and it comes again later. The platform, not the agent, links the commands that ran.
+  stops the write-up, and it comes again later. The platform, not the agent, links the commands that ran. The entry's
+  page shows them with known secrets and secret-like text replaced, and only the path of a written file.
 - **A resolution that worked.** During a write-up the agent can report with `resolution_worked` that the problem is
   gone. The platform checks the report against its own records. The session must have written the resolution or
   received its text, and a change it made must have succeeded, after it received that text. Each session counts once,

@@ -294,6 +294,9 @@ async def test_tools_list_names_the_read_tools_and_the_server_tools_each_with_a_
         "kb_write",
     }
     assert all(tool.input_schema["type"] == "object" for tool in listed)
+    # An agent learns from the description that a search also finds summaries, and whose.
+    [kb_search] = [tool for tool in listed if tool.name == "kb_search"]
+    assert "the summaries of earlier sessions that the person you work for may read" in kb_search.description
 
 
 async def test_list_secrets_shows_a_staging_person_only_their_servers(vault_world):

@@ -1,7 +1,9 @@
 """The proof behind a resolution, for the people who read the entry: the commands that ran for it, and the sessions in
 which it worked. The gateway stored both from the platform's own records (app.gateway.links). An entry may have more
-readers than a chat, a group or the audit log has, so what a reader may not see there is left out here."""
+readers than a chat, a proposal or the audit log has, so what a reader may not see there is left out here, and a
+command's text is redacted for everyone: a person or an agent may have typed a secret into it."""
 
+import json
 from collections.abc import Sequence
 from uuid import UUID
 
@@ -15,8 +17,10 @@ from app.audit import AuditEvent
 from app.audit.reading import scope
 from app.executor.audit import EXECUTION_FINISHED
 from app.inventory.models import Server, ServerGroup
-from app.kb.models import KbEntryCommand, KbWorked
+from app.kb import redaction
+from app.kb.models import KbEntry, KbEntryCommand, KbWorked
 from app.kb.schemas import CommandOut, WorkedOut
+from app.vault.crypto import VaultError
 
 PROMOTE_AFTER = 2  # the sessions in which a resolution must have worked before it can become a runbook
 
@@ -67,11 +71,13 @@ async def worked(db: AsyncSession, access: Access, entry_id: UUID) -> list[Worke
 
 async def commands(db: AsyncSession, access: Access, entry_id: UUID) -> list[CommandOut]:
     """The commands linked to the entry, in the order they ran, each with the number of the audit event of its end when
-    the reader may see that event."""
+    the reader may see that event. Their texts are redacted as the entry's own is; while the vault door does not
+    answer they are None, so that the entry still opens."""
     query = (
         select(
             Execution.id,
             Execution.server_name,
+            Execution.kind,
             Execution.command,
             Execution.exit_status,
             Execution.error,
@@ -84,12 +90,20 @@ async def commands(db: AsyncSession, access: Access, entry_id: UUID) -> list[Com
         .order_by(Execution.started_at, Execution.id)
     )
     ran = (await db.execute(query)).all()
+    if not ran:
+        return []
     events = await _events(db, access, [row.id for row in ran])
+    group_id = await db.scalar(select(KbEntry.server_group_id).where(KbEntry.id == entry_id))
+    texts: Sequence[str | None]
+    try:
+        texts = await redaction.mask_texts(group_id, [text_of(row.kind, row.command) for row in ran])
+    except VaultError:
+        texts = [None] * len(ran)
     return [
         CommandOut(
             execution_id=row.id,
             server=row.server_name,
-            command=row.command,
+            command=text,
             exit_status=row.exit_status,
             error=row.error,
             timed_out=row.timed_out,
@@ -97,15 +111,18 @@ async def commands(db: AsyncSession, access: Access, entry_id: UUID) -> list[Com
             linked_version=row.linked_version,
             audit_event=events.get(str(row.id)),
         )
-        for row in ran
+        for row, text in zip(ran, texts, strict=True)
     ]
+
+
+def text_of(kind: str, command: str) -> str:
+    """A command as it ran. Of a file write only its path: its text holds the file's."""
+    return json.loads(command)["path"] if kind == "file_write" else command
 
 
 async def _events(db: AsyncSession, access: Access, execution_ids: Sequence[UUID]) -> dict[str, int]:
     """The numbers of the events of the executions' ends that the reader may see, by execution ID as the events hold
     it."""
-    if not execution_ids:
-        return {}
     query = select(AuditEvent.context["execution_id"].astext, AuditEvent.seq).where(
         scope(access),
         AuditEvent.action == EXECUTION_FINISHED,
