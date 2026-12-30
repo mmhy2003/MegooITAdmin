@@ -20,6 +20,7 @@ from sqlalchemy import (
     func,
     literal,
     literal_column,
+    not_,
     or_,
     select,
 )
@@ -27,7 +28,7 @@ from sqlalchemy.dialects.postgresql import REGCONFIG, TSVECTOR, distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.inventory.models import Server
-from app.kb.models import KbEntry, KbEntryServer, KbPassage
+from app.kb.models import SUMMARY, KbEntry, KbEntryServer, KbPassage
 from app.kb.stale import fresh
 from app.kb.terms import Term, searchable
 
@@ -86,13 +87,17 @@ async def keywords(db: AsyncSession, conditions: Sequence[ColumnElement[bool]], 
 
 @dataclass(frozen=True)
 class Scope:
-    """Where to search. Platform entries are always in it, unless the type or the tags leave them out."""
+    """Where to search. Platform entries are always in it, unless the type or the tags leave them out. An interaction
+    summary is in it only for its reader, or for one who reads them all, and only when every group its session touched
+    is."""
 
     groups: frozenset[UUID] | None  # None: every group
     closed: frozenset[UUID] = frozenset()  # never searched, also when in `groups`
     servers: tuple[Server, ...] = ()  # when given: their entries, and their groups' entries that link no server
     type: str | None = None
     tags: tuple[str, ...] = ()
+    reader: UUID | None = None  # whose summaries; None: nobody's
+    reads_all: bool = False  # everyone's summaries
 
 
 @dataclass(frozen=True)
@@ -111,22 +116,46 @@ class Hit:
 
 
 def conditions(scope: Scope) -> list[ColumnElement[bool]]:
+    found = [or_(and_(*_entries(scope)), and_(*_summaries(scope)))]
+    if scope.type is not None:
+        found.append(KbEntry.type == scope.type)
+    if scope.tags:
+        found.append(KbEntry.tags.contains(list(scope.tags)))
+    return found
+
+
+def _linked_to(servers: Sequence[Server]) -> ColumnElement[bool]:
+    ids = [server.id for server in servers]
+    return KbEntry.id.in_(select(KbEntryServer.entry_id).where(KbEntryServer.server_id.in_(ids)))
+
+
+def _entries(scope: Scope) -> list[ColumnElement[bool]]:
+    """Every entry of the scope but the summaries."""
     platform = KbEntry.server_group_id.is_(None)
-    found: list[ColumnElement[bool]] = []
+    found = [KbEntry.type != SUMMARY]
     if scope.groups is not None:
         found.append(or_(platform, KbEntry.server_group_id.in_(scope.groups)))
     if scope.closed:
         found.append(or_(platform, KbEntry.server_group_id.not_in(scope.closed)))
     if scope.servers:
-        linked = select(KbEntryServer.entry_id)
-        to_these = linked.where(KbEntryServer.server_id.in_([server.id for server in scope.servers]))
         groups = {server.server_group_id for server in scope.servers}
-        unlinked = and_(KbEntry.server_group_id.in_(groups), KbEntry.id.not_in(linked))
-        found.append(or_(platform, KbEntry.id.in_(to_these), unlinked))
-    if scope.type is not None:
-        found.append(KbEntry.type == scope.type)
-    if scope.tags:
-        found.append(KbEntry.tags.contains(list(scope.tags)))
+        unlinked = and_(KbEntry.server_group_id.in_(groups), KbEntry.id.not_in(select(KbEntryServer.entry_id)))
+        found.append(or_(platform, _linked_to(scope.servers), unlinked))
+    return found
+
+
+def _summaries(scope: Scope) -> list[ColumnElement[bool]]:
+    """The summaries of the scope. A summary has no group of its own: the groups its session touched count."""
+    found = [KbEntry.type == SUMMARY]
+    if not scope.reads_all:
+        # A summary whose person was deleted has no reader: it must not match a scope without one.
+        found.append(false() if scope.reader is None else KbEntry.reader_user_id == scope.reader)
+    if scope.groups is not None:
+        found.append(KbEntry.touched_group_ids.contained_by(list(scope.groups)))
+    if scope.closed:
+        found.append(not_(KbEntry.touched_group_ids.overlap(list(scope.closed))))
+    if scope.servers:
+        found.append(_linked_to(scope.servers))
     return found
 
 

@@ -26,7 +26,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
 
-ENTRY_TYPES = ("server_profile", "resolution", "runbook", "interaction_summary")
+SUMMARY = "interaction_summary"
+ENTRY_TYPES = ("server_profile", "resolution", "runbook", SUMMARY)
 # "platform" is the state and the author of what no person or agent wrote.
 ENTRY_STATES = ("verified", "unreviewed", "platform")
 AUTHOR_TYPES = ("human", "agent", "platform")

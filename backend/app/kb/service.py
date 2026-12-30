@@ -30,7 +30,7 @@ from app.auth import clock
 from app.auth.models import User
 from app.inventory.models import Server, ServerGroup
 from app.kb import actions, evidence, redaction, search
-from app.kb.models import KbEntry, KbEntryServer, KbVersion
+from app.kb.models import SUMMARY, KbEntry, KbEntryServer, KbVersion
 from app.kb.schemas import (
     MAX_SERVERS,
     EntryDetailOut,
@@ -49,7 +49,6 @@ from app.kb.terms import excerpt, terms_of
 
 PAGE = 100
 WRITABLE_TYPES = ("server_profile", "resolution", "runbook")
-SUMMARY = "interaction_summary"
 PLATFORM_NAME = "MegooITAdmin"  # the author's name on what the platform wrote
 PROFILE_KEY = "kb_entries_profile_server_id_key"
 

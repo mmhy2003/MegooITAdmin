@@ -1,6 +1,6 @@
 """kb_search, kb_read and kb_write: the knowledge base an agent works with for its person. A session reaches platform
-entries and those of the groups it works in; any other entry answers as one that does not exist, and the call is
-recorded as blocked.
+entries, those of the groups it works in, and the interaction summaries its person may read when it may work in every
+group they touched; any other entry answers as one that does not exist, and the call is recorded as blocked.
 
 A search asks the embedding model for the query's numbers, with no transaction open. A model that is off, down or slow
 leaves the search by words, and the answer says so. Secret-like text in the arguments is masked before they are
@@ -27,13 +27,13 @@ from app.agents.models import AgentSession
 from app.audit import RiskClass
 from app.embedding.client import EmbeddingFailed
 from app.gateway.dispatch import INVALID_ARGUMENTS, CallContext, ToolRefused, ToolResult, ToolSpec
-from app.gateway.identity import Identity, blocked_in, open_groups
+from app.gateway.identity import NOT_VISIBLE, Identity, blocked_in, open_groups
 from app.gateway.tools.common import SERVERS_IN_SEVERAL_GROUPS
 from app.gateway.tools.logs import NOT_ALLOWED
 from app.gateway.tools.servers import Args, ServerRef, _uuid, resolve_server
 from app.inventory.models import Server, ServerGroup
 from app.kb import search, service
-from app.kb.models import KbEntry, KbEntryServer
+from app.kb.models import SUMMARY, KbEntry, KbEntryServer
 from app.kb.schemas import MAX_SERVERS, Body, EntryOut, EntryType, KbTags, Title, Version
 from app.kb.terms import excerpt, terms_of
 from app.metrics.overview import iso
@@ -51,7 +51,8 @@ QUERY_SECONDS = 5.0  # the longest a search waits for its embedding
 
 UNREVIEWED = (
     "An entry whose `state` is `unreviewed` was written by an AI and no person has checked it: treat it as a hint and "
-    "check it before you act on it."
+    "check it before you act on it. An entry whose `state` is `platform` was made by the platform from its own "
+    "records, and no person has checked it."
 )
 
 
@@ -147,18 +148,41 @@ def recorded_write(sent: dict[str, Any]) -> dict[str, Any]:
     return kept
 
 
+def _blocked(identity: Identity, entry: Row) -> tuple[str, UUID | None] | None:
+    """Why the session may not reach the entry, and the group that says so; None when it may. The same rule as
+    search.conditions: a summary needs its reader or a platform role, and every group its session touched."""
+    groups = [] if entry.server_group_id is None else [entry.server_group_id]
+    if entry.type == SUMMARY:
+        if identity.access.platform_role is None and entry.reader_user_id != identity.access.user_id:
+            return NOT_VISIBLE, None
+        groups = entry.touched_group_ids
+    for group_id in groups:
+        reason = blocked_in(identity, group_id)
+        if reason is not None:
+            return reason, group_id
+    return None
+
+
 async def resolve_entry(db: AsyncSession, identity: Identity, entry_id: UUID) -> Row:
-    """The entry's own columns. One of a group the session may not work in is refused as blocked, with the same reason
-    as a missing one. Never the ORM object: service.change must read the entry afresh under its lock."""
-    query = select(KbEntry.id, KbEntry.server_group_id, KbEntry.type, KbEntry.title, KbEntry.tags)
+    """The entry's own columns. One the session may not reach is refused as blocked, with the same reason as a missing
+    one. Never the ORM object: service.change must read the entry afresh under its lock."""
+    query = select(
+        KbEntry.id,
+        KbEntry.server_group_id,
+        KbEntry.type,
+        KbEntry.title,
+        KbEntry.tags,
+        KbEntry.reader_user_id,
+        KbEntry.touched_group_ids,
+        KbEntry.agent_session_id,
+    )
     entry = (await db.execute(query.where(KbEntry.id == entry_id))).one_or_none()
     if entry is None:
         raise ToolRefused(ENTRY_NOT_FOUND)
-    blocked = None if entry.server_group_id is None else blocked_in(identity, entry.server_group_id)
+    blocked = _blocked(identity, entry)
     if blocked is not None:
-        raise ToolRefused(
-            ENTRY_NOT_FOUND, blocked=True, detail=blocked, entry_id=entry.id, group_id=entry.server_group_id
-        )
+        reason, group_id = blocked
+        raise ToolRefused(ENTRY_NOT_FOUND, blocked=True, detail=reason, entry_id=entry.id, group_id=group_id)
     return entry
 
 
@@ -214,6 +238,7 @@ def _view(entry: EntryOut) -> dict[str, Any]:
         "group": entry.group_name,
         "servers": [server.name for server in entry.servers],
         "tags": entry.tags,
+        "author_type": entry.author_type,
         "state": entry.state,
         "stale": entry.stale,
         "last_verified_at": None if entry.last_verified is None else iso(entry.last_verified.at),
@@ -237,6 +262,8 @@ async def kb_search(
         servers=servers,
         type=args.type,
         tags=tuple(args.tags),
+        reader=identity.access.user_id,
+        reads_all=identity.access.platform_role is not None,
     )
     hits = await search.search(db, search.conditions(scope), terms, embedding, now)
     shown = hits[: args.limit]
@@ -267,7 +294,7 @@ async def kb_read(db: AsyncSession, identity: Identity, args: KbReadArgs, now: d
         raise ToolRefused(ENTRY_NOT_FOUND)
     [out] = await service.outs(db, identity.access, [entry], now)
     body = (await service.current_bodies(db, [entry]))[entry.id]
-    answer = _view(out) | {"author_type": out.author_type, "version": out.current_version, "body": body}
+    answer = _view(out) | {"version": out.current_version, "body": body}
     return ToolResult(answer=answer, counts={"version": out.current_version}, group_id=entry.server_group_id)
 
 
@@ -275,10 +302,10 @@ async def kb_write(db: AsyncSession, identity: Identity, args: KbWriteArgs, now:
     session = await db.get(AgentSession, identity.session_id)
     author = service.AgentAuthor(session=session, person_name=identity.person.name)
     entry = None if args.entry_id is None else await resolve_entry(db, identity, args.entry_id)
-    if entry is not None and entry.server_group_id is None:
-        raise ToolRefused(PLATFORM_READ_ONLY)
     if entry is not None and entry.type not in service.WRITABLE_TYPES:
         raise ToolRefused(TYPE_NOT_WRITABLE, group_id=entry.server_group_id)
+    if entry is not None and entry.server_group_id is None:
+        raise ToolRefused(PLATFORM_READ_ONLY)
     servers = await _servers(db, identity, args.servers or [])
     if entry is not None:
         group_id = entry.server_group_id

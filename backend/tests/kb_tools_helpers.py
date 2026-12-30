@@ -1,7 +1,7 @@
 """Shared helpers of the knowledge base tools' tests: the gateway served with a small inventory, the vault door as the
 gateway may use it and a stub embedding model, off until model_on(), and entries written as the backend writes them."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -10,7 +10,7 @@ import pytest
 from conftest import owner_session
 from embedding_stub import EmbeddingStub
 from gateway_helpers import Inventory, call, gateway_settings, make_inventory, mcp_client, running
-from kb_helpers import agent_author, draft, person_author, save_as
+from kb_helpers import agent_author, draft, make_summary, person_author, save_as
 from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from vault_door_helpers import GATEWAY_TOKEN, caller_door, vault_app
@@ -48,6 +48,17 @@ class KbWorld:
         use_door(self.backend_door)
         try:
             return (await save_as(author, service.create, group_id, type, draft(**over))).entry
+        finally:
+            use_door(self.gateway_door)
+
+    async def write_summary(self, person: UUID, touched: Iterable[UUID] = (), **over: Any) -> KbEntry:
+        """The interaction summary of a new session of the person, which touched the groups, as the backend writes it.
+        `over` replaces fields of the draft."""
+        async with SessionLocal() as db:
+            user = await db.get(User, person)
+        use_door(self.backend_door)
+        try:
+            return await make_summary(user, touched, **over)
         finally:
             use_door(self.gateway_door)
 

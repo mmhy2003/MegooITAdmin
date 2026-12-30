@@ -311,8 +311,8 @@ async def test_a_secret_in_a_tag_is_refused(kb_world):
 
 
 async def test_an_interaction_summary_is_not_an_agents_to_change(kb_world):
-    entry = await kb_world.write_entry(kb_world.inventory.staging.server_group_id)
-    await as_role("UPDATE kb_entries SET type = 'interaction_summary' WHERE id = :id", {"id": entry.id})
+    inventory = kb_world.inventory
+    entry = await kb_world.write_summary(inventory.owner, [inventory.staging.server_group_id])
 
     await assert_refused(kb_world, "type_not_writable", {**CHANGE, "entry_id": str(entry.id)})
 

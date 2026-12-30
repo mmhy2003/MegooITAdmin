@@ -3,14 +3,15 @@ the words in the body."""
 
 import pytest
 from auth_helpers import add_grant, make_group, make_user
-from kb_helpers import draft, person_author, save_as
-from sqlalchemy import select, true
+from kb_helpers import draft, make_summary, person_author, save_as
+from sqlalchemy import select, true, update
 
 from app.core.db import SessionLocal
 from app.kb import search, service
 from app.kb.models import KbEntry
 from app.kb.service import EntryFilters
 from app.kb.terms import terms_of
+from conftest import owner_session
 
 
 @pytest.fixture
@@ -131,6 +132,20 @@ async def test_an_unseen_groups_entry_is_neither_found_nor_counted(world, clock)
     # For A's Admin alpha is the rarer word. Counting B's entries would make it the common one, and Beta the first.
     assert await titles(world, "alpha beta") == ["Alpha", "Beta"]
     assert set(await titles(world, "alpha", key="b")) == {"Hidden 0", "Hidden 1", "Hidden 2", "Hidden 3"}
+
+
+async def test_a_scope_without_a_reader_leaves_every_summary_out(world):
+    entry = await create(world, "Entry", "The disk was full.")
+    user, _ = await make_user(email="reader@example.com", name="Rea Reader", platform_role=None)
+    await make_summary(user, body="The disk was full.")
+    orphan = await make_summary(user, body="The disk was full.")
+    async with owner_session() as session:  # as after its person was deleted
+        await session.execute(update(KbEntry).where(KbEntry.id == orphan.id).values(reader_user_id=None))
+        await session.commit()
+
+    async with SessionLocal() as db:
+        found = await db.scalars(select(KbEntry.id).where(*search.conditions(search.Scope(groups=None))))
+        assert list(found) == [entry.id]
 
 
 async def test_an_excerpt_shows_where_the_words_are(world):

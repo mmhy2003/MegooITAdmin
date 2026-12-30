@@ -12,9 +12,8 @@ from sqlalchemy import select
 
 from app.access.deps import NOT_FOUND, KbScope
 from app.core.db import DbSession
-from app.kb.models import KbEntry
+from app.kb.models import SUMMARY, KbEntry
 from app.kb.schemas import EntryIn
-from app.kb.service import SUMMARY
 
 
 async def entry_in(body: EntryIn) -> EntryIn:
