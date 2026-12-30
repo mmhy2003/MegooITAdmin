@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 from auth_helpers import add_grant, make_group, make_server, make_user
 from fastapi import HTTPException
-from kb_helpers import agent_author, draft, person_author, save_as
+from kb_helpers import agent_author, draft, make_summary, person_author, save_as
 from sqlalchemy import delete, select
 
 from app.core.db import SessionLocal
@@ -214,6 +214,42 @@ async def test_reading_an_entry_of_an_unseen_group_is_not_found(world):
         assert (await service.read_entry(db, access(world, "admin_b"), platform.id)).id == platform.id
 
 
+async def test_a_summary_is_read_by_its_person_owners_and_auditors(world):
+    a, b = world["a"], world["b"]
+    # The Operator's session touched both groups; the Admins manage one each.
+    summary = await make_summary(
+        world["people"]["operator_a"], [a, b], title="Disk full", server_ids=[world["web"], world["far"]]
+    )
+    await create(world["authors"]["admin_a"], a, title="Entry of A")
+
+    for key in ("operator_a", "owner", "auditor"):
+        assert set(await titles(world, key)) == {"Disk full", "Entry of A"}
+        assert await titles(world, key, q="disk") == ["Disk full"]
+        async with SessionLocal() as db:
+            read = await service.read_entry(db, access(world, key), summary.id)
+            [listed_version] = await service.list_versions(db, access(world, key), summary.id)
+            first = await service.read_version(db, access(world, key), summary.id, 1)
+        assert (read.type, read.state, read.author_type) == ("interaction_summary", "platform", "platform")
+        assert (read.group_id, read.last_verified, read.can_manage) == (None, None, key == "owner")
+        assert [server.name for server in read.servers] == ["far-1", "web-1"]
+        assert (listed_version.number, first.body) == (1, "Port 80 was taken.")
+
+    assert await titles(world, "admin_a") == ["Entry of A"]
+    assert await titles(world, "admin_a", q="disk") == []
+    assert await titles(world, "admin_a", type="interaction_summary") == []
+    assert await titles(world, "admin_a", server=world["web"]) == []
+    assert await titles(world, "admin_b") == []
+    for key in ("admin_a", "admin_b"):
+        async with SessionLocal() as db:
+            for call in (
+                service.read_entry(db, access(world, key), summary.id),
+                service.list_versions(db, access(world, key), summary.id),
+                service.read_version(db, access(world, key), summary.id, 1),
+            ):
+                error = await refused(call)
+                assert (error.status_code, error.detail) == (404, "not_found")
+
+
 async def test_versions_are_listed_newest_first_with_their_state(world, clock):
     created = await as_agent(world, "admin_a", world["a"], server_ids=[world["web"]])
     clock.advance(minutes=5)
@@ -255,8 +291,7 @@ async def test_a_version_is_read_with_its_body(world, clock):
 async def test_the_review_queue(world, clock):
     a, b = world["a"], world["b"]
     stale = await create(world["authors"]["admin_a"], a, title="Stale runbook of A")
-    stale_summary = await as_agent(world, "admin_a", a, "interaction_summary", title="Stale summary of A")
-    await verify(world, "admin_a", stale_summary)
+    old_summary = await make_summary(world["people"]["admin_a"], [a], title="Old summary of A")
     clock.advance(minutes=1)
     stale_platform = await create(world["authors"]["owner"], None, title="Stale platform runbook")
     clock.advance(days=181)
@@ -264,7 +299,7 @@ async def test_the_review_queue(world, clock):
     first = await as_agent(world, "admin_a", a, title="Unreviewed of A")
     clock.advance(minutes=1)
     second = await as_agent(world, "operator_a", a, title="Second unreviewed of A")
-    await as_agent(world, "admin_a", a, "interaction_summary", title="Summary of A")
+    summary = await make_summary(world["people"]["admin_a"], [a], title="Summary of A")
     clock.advance(minutes=1)
     await as_agent(world, "admin_b", b, title="Unreviewed of B")
     clock.advance(minutes=1)
@@ -282,6 +317,8 @@ async def test_the_review_queue(world, clock):
     assert of_a.stale[0].stale
     assert [e.title for e in of_owner.unreviewed] == [platform.title, "Unreviewed of B", second.title, first.title]
     assert [e.title for e in of_owner.stale] == [stale.title, stale_platform.title]
-    assert stale_summary.title not in [e.title for e in of_owner.stale]
+    # A summary never waits for a review, whoever asks.
+    for queue in (of_a, of_owner):
+        assert not {old_summary.id, summary.id} & {e.id for e in queue.unreviewed + queue.stale}
     assert (of_operator.unreviewed, of_operator.stale) == ([], [])
     assert (of_auditor.unreviewed, of_auditor.stale) == ([], [])

@@ -1,5 +1,5 @@
-"""The service's writes: a person's or an agent session's new entry and new version, the link and state rules, the
-redaction of each write and its audit event."""
+"""The service's writes: a person's, an agent session's or the platform's new entry and new version, the link and state
+rules, the redaction of each write and its audit event."""
 
 import asyncio
 import json
@@ -10,7 +10,7 @@ from auth_helpers import add_grant, events, make_group, make_server, make_user
 from conftest import owner_session
 from executor_helpers import stored_secret
 from fastapi import HTTPException
-from kb_helpers import agent_author, draft, entry_server_ids, person_author, save_as
+from kb_helpers import agent_author, draft, entry_server_ids, make_summary, person_author, platform_author, save_as
 from sqlalchemy import select, text
 from vault_door_helpers import refusing_door
 
@@ -18,6 +18,7 @@ from app.core.db import SessionLocal
 from app.kb import service
 from app.kb.actions import KB_ENTRY_CHANGED, KB_ENTRY_CREATED
 from app.kb.models import KbEntry, KbVersion
+from app.kb.service import PlatformAuthor
 from app.vault.door import use_door
 
 GROUP_KEY = "group-wide-value"
@@ -173,24 +174,105 @@ async def test_links_must_fit(world):
     person = await person_author(world["admin"])
     owner, _ = await make_user(email="olga@example.com", name="Olga Owner")
     platform_person = await person_author(owner)
-    agent = await agent_author(world["admin"])
 
     cases = [
         (person, world["group"], "resolution", [world["far"]], "unknown_server"),
         (platform_person, None, "runbook", [world["web"]], "platform_entry_has_servers"),
         (person, world["group"], "server_profile", [], "profile_needs_one_server"),
         (person, world["group"], "server_profile", [world["web"], world["db"]], "profile_needs_one_server"),
-        (person, world["group"], "interaction_summary", [], "type_not_writable"),
     ]
     for author, group, entry_type, servers, reason in cases:
         error = await refused(save_as(author, service.create, group, entry_type, draft(server_ids=servers)))
         assert (error.status_code, error.detail) == (422, reason)
     assert await kb_counts() == (0, 0)
 
-    summary = await save_as(
-        agent, service.create, world["group"], "interaction_summary", draft(server_ids=[world["web"]])
-    )
-    assert summary.entry.type == "interaction_summary"
+
+async def test_only_the_platform_writes_a_summary(world):
+    owner, _ = await make_user(email="olga@example.com", name="Olga Owner")
+    for author, group in (
+        (await person_author(world["admin"]), world["group"]),
+        (await agent_author(world["admin"]), world["group"]),
+        (await person_author(owner), None),
+        (await agent_author(owner), None),
+    ):
+        error = await refused(save_as(author, service.create, group, "interaction_summary", draft()))
+        assert (error.status_code, error.detail) == (422, "type_not_writable")
+    assert await kb_counts() == (0, 0)
+
+    platform = await platform_author(world["admin"], [world["group"]])
+    # The servers may be of several groups: a summary has none of its own.
+    servers = [world["web"], world["far"]]
+    saved = await save_as(platform, service.create, None, "interaction_summary", draft(server_ids=servers))
+
+    stored = await entry(saved.entry.id)
+    assert (stored.type, stored.state, stored.server_group_id) == ("interaction_summary", "platform", None)
+    assert (stored.agent_session_id, stored.reader_user_id) == (platform.session.id, world["admin"].id)
+    assert stored.touched_group_ids == [world["group"]]
+    assert (stored.last_verified_at, stored.last_verified_version) == (None, None)
+    assert await entry_server_ids(stored.id) == set(servers)
+
+
+async def test_a_summary_is_not_changed_verified_or_restored(world):
+    owner, _ = await make_user(email="olga@example.com", name="Olga Owner")
+    person = await person_author(owner)
+    summary = await make_summary(world["admin"], [world["group"]])
+
+    for author, write, *args in (
+        (person, service.change, summary.id, draft(body="Better."), 1),
+        (await agent_author(world["admin"]), service.change, summary.id, draft(body="Better."), 1),
+        (await platform_author(world["admin"]), service.change, summary.id, draft(body="Better."), 1),
+        (person, service.verify, summary.id, 1),
+        (person, service.restore, summary.id, 1, 1),
+    ):
+        error = await refused(save_as(author, write, *args))
+        assert (error.status_code, error.detail) == (422, "type_not_writable")
+    stored = await entry(summary.id)
+    assert (stored.current_version, stored.state) == (1, "platform")
+    assert (await version(summary.id, 1)).verified_at is None
+
+
+async def test_an_empty_platform_version_is_not_verified_or_restored(world):
+    person = await person_author(world["admin"])
+    empty = draft(title="web-1", body="", tags=[], server_ids=[world["web"]])
+    created = (await save_as(PlatformAuthor(), service.create, world["group"], "server_profile", empty)).entry
+    assert (await version(created.id, 1)).body == ""
+
+    error = await refused(save_as(person, service.verify, created.id, 1))
+    assert (error.status_code, error.detail) == (422, "nothing_written")
+    assert ((await entry(created.id)).state, (await version(created.id, 1)).verified_at) == ("platform", None)
+
+    # A person writes the notes; the empty version is still nothing to go back to.
+    await save_as(person, service.change, created.id, draft(body="Runs nginx.", server_ids=[world["web"]]), 1)
+    error = await refused(save_as(person, service.restore, created.id, 1, 2))
+    assert (error.status_code, error.detail) == (422, "nothing_written")
+    stored = await entry(created.id)
+    assert (stored.current_version, stored.state) == (2, "verified")
+
+
+async def test_the_platform_masks_and_its_version_has_no_author_id(world):
+    platform = await platform_author(world["admin"], [world["group"]])
+    body = f"Asked about {GROUP_KEY}, password=hunter2hunter2"
+
+    saved = await save_as(platform, service.create, None, "interaction_summary", draft(body=body))
+
+    first = await version(saved.entry.id, 1)
+    assert first.body == "Asked about [REDACTED:GROUP_KEY], password=[SECRET-LIKE]"
+    assert (first.redacted, first.masked) == (1, 1)
+    assert (first.author_type, first.author_name) == ("platform", "MegooITAdmin")
+    assert (first.author_user_id, first.agent_session_id) == (None, None)
+    assert (first.verified_at, first.verified_by_id, first.verified_by_name) == (None, None, None)
+
+    [event] = await events(KB_ENTRY_CREATED)
+    assert (event.actor_type, event.actor_id, event.actor_name) == ("system", None, "backend")
+    assert event.on_behalf_of_id is None
+    assert event.context == {"agent_session_id": str(platform.session.id)}
+    assert event.change["verified"] == {"before": None, "after": False}
+
+    # Without a session, as for a server profile, the event names the group only.
+    profile = draft(title="web-1", body="", tags=[], server_ids=[world["web"]])
+    await save_as(PlatformAuthor(), service.create, world["group"], "server_profile", profile)
+    event = (await events(KB_ENTRY_CREATED))[-1]
+    assert (event.actor_name, event.context) == ("backend", {"server_group_id": str(world["group"])})
 
 
 async def test_a_change_keeps_its_links_in_the_entrys_group(world):

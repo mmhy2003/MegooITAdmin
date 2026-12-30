@@ -1,6 +1,8 @@
-"""The knowledge base's entries (PRD §11): each write is a new version, made by a person or by an agent session on
-behalf of its person. Every write is redacted and scanned before it is stored, a person's version is verified by its
-author and an agent's waits for an Admin, and the write's audit event is recorded in the same transaction.
+"""The knowledge base's entries (PRD §11): each write is a new version, made by a person, by an agent session on
+behalf of its person, or by the platform itself. Every write is redacted and scanned before it is stored, a person's
+version is verified by its author, an agent's waits for an Admin and the platform's is neither, and the write's audit
+event is recorded in the same transaction. An interaction summary is written by the platform once, and read by the
+people who may read its session's chat.
 
 Authors are not rights-checked here: the routes' guards do that for persons, and the gateway's tool for agents
 (MITA-59). Nothing here needs an HTTP request, and nothing logs or records a title before redaction, a body or a tag
@@ -14,7 +16,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import ColumnElement, exists, func, or_, select, true, tuple_
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select, true, tuple_
 from sqlalchemy import delete as delete_rows
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -47,6 +49,8 @@ from app.kb.terms import excerpt, terms_of
 
 PAGE = 100
 WRITABLE_TYPES = ("server_profile", "resolution", "runbook")
+SUMMARY = "interaction_summary"
+PLATFORM_NAME = "MegooITAdmin"  # the author's name on what the platform wrote
 PROFILE_KEY = "kb_entries_profile_server_id_key"
 
 
@@ -63,7 +67,15 @@ class AgentAuthor:
     person_name: str
 
 
-Author = PersonAuthor | AgentAuthor
+@dataclass(frozen=True)
+class PlatformAuthor:
+    """The platform, writing from its own records: about an agent session, or about none."""
+
+    session: AgentSession | None = None
+    touched_group_ids: tuple[UUID, ...] = ()  # the groups the session worked in
+
+
+Author = PersonAuthor | AgentAuthor | PlatformAuthor
 
 
 @dataclass(frozen=True)
@@ -81,11 +93,16 @@ class Saved:
 
 
 async def create(db: AsyncSession, author: Author, group_id: UUID | None, type: str, draft: Draft) -> Saved:
-    """A new entry of the group (a platform entry when None) with its version 1."""
-    if isinstance(author, PersonAuthor) and type not in WRITABLE_TYPES:
-        raise HTTPException(422, "type_not_writable")
+    """A new entry of the group (a platform entry when None) with its version 1. Only the platform writes an
+    interaction summary, which has no group and names its session, the session's person and the touched groups."""
+    if type not in WRITABLE_TYPES and not isinstance(author, PlatformAuthor):
+        raise _type_not_writable()
     entry = KbEntry(id=uuid4(), server_group_id=group_id, type=type, current_version=0)
-    draft = replace(draft, server_ids=await _links(db, entry, draft.server_ids))
+    if type == SUMMARY:
+        entry.server_group_id = None
+        entry.agent_session_id, entry.reader_user_id = author.session.id, author.session.user_id
+        entry.touched_group_ids = list(author.touched_group_ids)
+    draft = replace(draft, server_ids=await _links(db, author, entry, draft.server_ids))
     saved, version = await _save(db, author, entry, draft)
     await record(db, _event(actions.KB_ENTRY_CREATED, author, entry, changes({}, _fields(entry, version))))
     return saved
@@ -93,10 +110,10 @@ async def create(db: AsyncSession, author: Author, group_id: UUID | None, type: 
 
 async def change(db: AsyncSession, author: Author, entry_id: UUID, draft: Draft, base_version: int) -> Saved:
     """A new version of the entry, made from its version `base_version`, which must still be the current one."""
-    entry = await _locked(db, entry_id)
+    entry = await _locked_writable(db, entry_id)
     if base_version != entry.current_version:
         raise HTTPException(409, "version_conflict")
-    draft = replace(draft, server_ids=await _links(db, entry, draft.server_ids))
+    draft = replace(draft, server_ids=await _links(db, author, entry, draft.server_ids))
     before = _fields(entry, await db.get(KbVersion, (entry.id, entry.current_version)))
     saved, version = await _save(db, author, entry, draft)
     await record(db, _event(actions.KB_ENTRY_CHANGED, author, entry, changes(before, _fields(entry, version))))
@@ -105,11 +122,14 @@ async def change(db: AsyncSession, author: Author, entry_id: UUID, draft: Draft,
 
 async def verify(db: AsyncSession, person: PersonAuthor, entry_id: UUID, version: int) -> KbEntry:
     """The person states that the entry's version `version`, which must still be the current one, is correct. Verify
-    again moves the last-verified date and who verified; nothing else changes."""
-    entry = await _locked(db, entry_id)
+    again moves the last-verified date and who verified; nothing else changes. An empty version, which only the
+    platform writes, has nothing to verify."""
+    entry = await _locked_writable(db, entry_id)
     if version != entry.current_version:
         raise HTTPException(409, "version_conflict")
     current = await db.get(KbVersion, (entry.id, version))
+    if not current.body:
+        raise HTTPException(422, "nothing_written")
     now = clock.now()
     before = entry.last_verified_at
     # Only the verified_* columns: the API role may update no other column of a version.
@@ -124,16 +144,18 @@ async def verify(db: AsyncSession, person: PersonAuthor, entry_id: UUID, version
 
 async def restore(db: AsyncSession, person: PersonAuthor, entry_id: UUID, version: int, base_version: int) -> Saved:
     """A new version with the title, body and tags of the entry's version `version`, saved as the person's own with the
-    entry's current links. The servers stored in the old version are not used."""
-    entry = await _locked(db, entry_id)
+    entry's current links. The servers stored in the old version are not used, and an empty version is refused."""
+    entry = await _locked_writable(db, entry_id)
     if version == entry.current_version or base_version != entry.current_version:
         raise HTTPException(409, "version_conflict")
     old = await db.get(KbVersion, (entry.id, version))
     if old is None:
         raise HTTPException(404, NOT_FOUND)
+    if not old.body:
+        raise HTTPException(422, "nothing_written")
     links = list(await db.scalars(select(KbEntryServer.server_id).where(KbEntryServer.entry_id == entry.id)))
     # A profile whose server was deleted or moved has no link left, and is restored without one, like any save of it.
-    links = await _links(db, entry, links)
+    links = await _links(db, person, entry, links)
     draft = Draft(title=old.title, body=old.body, tags=list(old.tags), server_ids=links)
     before = _fields(entry, await db.get(KbVersion, (entry.id, entry.current_version)))
     saved, restored = await _save(db, person, entry, draft, restored_from=version)
@@ -172,16 +194,29 @@ async def _locked(db: AsyncSession, entry_id: UUID) -> KbEntry:
     return entry
 
 
-async def _links(db: AsyncSession, entry: KbEntry, ids: list[UUID]) -> list[UUID]:
-    """The servers to link, once each in the order sent, checked against the entry's group and type. A new server
-    profile links one server, which no other entry may have as its profile; a change of a profile links one or none,
-    as a profile whose server was moved or deleted is a normal entry of its group."""
+def _type_not_writable() -> HTTPException:
+    return HTTPException(422, "type_not_writable")
+
+
+async def _locked_writable(db: AsyncSession, entry_id: UUID) -> KbEntry:
+    """The entry, locked until the commit. An interaction summary answers 422: it stays as the platform wrote it."""
+    entry = await _locked(db, entry_id)
+    if entry.type not in WRITABLE_TYPES:
+        raise _type_not_writable()
+    return entry
+
+
+async def _links(db: AsyncSession, author: Author, entry: KbEntry, ids: list[UUID]) -> list[UUID]:
+    """The servers to link, once each in the order sent, checked against the entry's group and type. The platform's
+    are not checked against the group: a summary has none, and links the servers of its session. A new server profile
+    links one server, which no other entry may have as its profile; a change of a profile links one or none, as a
+    profile whose server was moved or deleted is a normal entry of its group."""
     wanted = list(dict.fromkeys(ids))
     if len(wanted) > MAX_SERVERS:
         raise HTTPException(422, "too_many_servers")
-    if wanted and entry.server_group_id is None:
-        raise HTTPException(422, "platform_entry_has_servers")
-    if wanted:
+    if wanted and not isinstance(author, PlatformAuthor):
+        if entry.server_group_id is None:
+            raise HTTPException(422, "platform_entry_has_servers")
         query = select(func.count()).where(Server.id.in_(wanted), Server.server_group_id == entry.server_group_id)
         if await db.scalar(query) != len(wanted):
             raise HTTPException(422, "unknown_server")
@@ -209,9 +244,9 @@ async def _save(
 ) -> tuple[Saved, KbVersion]:
     """Redacts and scans the draft (its links already checked), refuses an unclosed evidence fence, then stores the
     entry's next version and copies it, with its links, to the entry. A new entry is inserted here."""
-    is_agent = isinstance(author, AgentAuthor)
+    mask = not isinstance(author, PersonAuthor)  # only a person can be asked to take a secret out
     try:
-        cleaned = await redaction.clean(entry.server_group_id, draft.title, draft.body, draft.tags, mask=is_agent)
+        cleaned = await redaction.clean(entry.server_group_id, draft.title, draft.body, draft.tags, mask=mask)
     except redaction.SecretLike as refused:
         findings = [{"field": p.field, "kind": p.kind, "start": p.start, "end": p.end} for p in refused.places]
         detail = {"reason": "secret_like", "title": refused.title, "body": refused.body, "findings": findings}
@@ -238,12 +273,17 @@ async def _save(
         restored_from=restored_from,
         created_at=now,
     )
-    if is_agent:
+    if isinstance(author, PlatformAuthor):
+        state = "platform"
+        version.author_type, version.author_name = "platform", PLATFORM_NAME
+    elif isinstance(author, AgentAuthor):
+        state = "unreviewed"
         version.author_type = "agent"
         version.author_user_id = author.session.user_id
         version.agent_session_id = author.session.id
         version.author_name = author.session.profile_name
     else:
+        state = "verified"
         version.author_type = "human"
         version.author_user_id = version.verified_by_id = author.user.id
         version.author_name = version.verified_by_name = author.user.name
@@ -252,7 +292,7 @@ async def _save(
 
     entry.title, entry.tags = cleaned.title, cleaned.tags
     entry.current_version = number
-    entry.state = "unreviewed" if is_agent else "verified"
+    entry.state = state
     entry.search = search.vector_of(cleaned.title, cleaned.tags, cleaned.body)
     entry.updated_at = now
     if entry.type == "server_profile":
@@ -282,9 +322,13 @@ async def _flush_profile(db: AsyncSession, entry: KbEntry) -> None:
         raise _profile_exists(existing) from None
 
 
-def can_read(access: Access, group_id: UUID | None) -> bool:
-    """Everyone signed in reads a platform entry; a group's entry is read by those who see the group."""
-    return group_id is None or access.sees(group_id)
+def can_read(access: Access, entry: KbEntry) -> bool:
+    """Everyone signed in reads a platform entry; a group's entry is read by those who see the group. An interaction
+    summary is read as its session's chat: by the session's person, Owners and Auditors. The same rule as
+    _readable()."""
+    if entry.type == SUMMARY:
+        return access.platform_role is not None or entry.reader_user_id == access.user_id
+    return entry.server_group_id is None or access.sees(entry.server_group_id)
 
 
 def can_manage(access: Access, group_id: UUID | None) -> bool:
@@ -303,11 +347,15 @@ class EntryFilters:
 
 
 def _readable(access: Access) -> ColumnElement[bool]:
-    """The entries the person reads: every one when they see every group, else platform entries and their groups'."""
+    """The entries the person reads: every one when they see every group, else platform entries, their groups' and
+    the summaries of their own sessions. The same rule as can_read()."""
     visible = access.visible_group_ids()
     if visible is None:
         return true()
-    return or_(KbEntry.server_group_id.is_(None), KbEntry.server_group_id.in_(visible))
+    return or_(
+        and_(KbEntry.type != SUMMARY, or_(KbEntry.server_group_id.is_(None), KbEntry.server_group_id.in_(visible))),
+        and_(KbEntry.type == SUMMARY, KbEntry.reader_user_id == access.user_id),
+    )
 
 
 def _named(q: str) -> ColumnElement[bool]:
@@ -387,7 +435,7 @@ async def review_queue(db: AsyncSession, access: Access) -> ReviewOut:
             return ReviewOut(unreviewed=[], stale=[])
         managed = KbEntry.server_group_id.in_(groups)
     now = clock.now()
-    queued = select(KbEntry).where(managed, KbEntry.type != "interaction_summary")
+    queued = select(KbEntry).where(managed, KbEntry.type != SUMMARY)
     unreviewed = await db.scalars(
         queued.where(KbEntry.state == "unreviewed").order_by(KbEntry.updated_at.desc(), KbEntry.id)
     )
@@ -428,7 +476,7 @@ async def read_version(db: AsyncSession, access: Access, entry_id: UUID, number:
 
 async def _readable_entry(db: AsyncSession, access: Access, entry_id: UUID) -> KbEntry:
     entry = await db.get(KbEntry, entry_id)
-    if entry is None or not can_read(access, entry.server_group_id):
+    if entry is None or not can_read(access, entry):
         raise HTTPException(404, NOT_FOUND)
     return entry
 
@@ -559,11 +607,15 @@ def _event(action: str, author: Author, entry: KbEntry, change: dict[str, Any] |
         actor = Actor.human(author.user.id, author.user.name)
         return Event(action=action, actor=actor, target=target, context=context, source=author.source, change=change)
     session = author.session
+    if session is not None:
+        context["agent_session_id"] = str(session.id)
+    if isinstance(author, PlatformAuthor):
+        return Event(action=action, actor=Actor.system("backend"), target=target, context=context, change=change)
     return Event(
         action=action,
         actor=Actor.agent(session.id, session.profile_name, session.model or ""),
         on_behalf_of=Person(id=str(session.user_id), name=author.person_name),
         target=target,
-        context=context | {"agent_session_id": str(session.id)},
+        context=context,
         change=change,
     )

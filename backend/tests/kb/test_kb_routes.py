@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from auth_helpers import add_grant, events, make_group, make_server, make_user
 from executor_helpers import stored_secret
-from kb_helpers import agent_author, draft, person_author, save_as
+from kb_helpers import agent_author, draft, make_summary, person_author, save_as
 from secrets_helpers import person
 from vault_door_helpers import refusing_door
 
@@ -144,6 +144,43 @@ async def test_reads_as_each_role(api, clock, world, role):
     assert read["can_manage"] is (role in ("owner", "admin"))
     assert [version["number"] for version in versions] == [2, 1]
     assert (first["number"], first["body"], first["author_type"]) == (1, "Port 80 was taken.", "human")
+
+
+async def test_a_summary_answers_404_to_a_group_admin_and_only_an_owner_deletes_it(api, clock, world):
+    async with as_role(api, clock, world, "operator") as (user, reader):
+        summary = await make_summary(user, [world["group"]], server_ids=[world["web"]])
+        entry = f"/api/kb/entries/{summary.id}"
+        reads = [entry, f"{entry}/versions", f"{entry}/versions/1"]
+        own = [await reader.get(path) for path in reads]
+        own_delete = await reader.delete(entry)
+    async with as_role(api, clock, world, "admin") as (_, admin):
+        hidden = [await admin.get(path) for path in reads]
+        hidden.append(await admin.delete(entry))
+        listed = await admin.get("/api/kb/entries", params={"type": "interaction_summary"})
+    async with as_role(api, clock, world, "auditor") as (_, auditor):
+        audited = [await auditor.get(path) for path in reads]
+        audited_delete = await auditor.delete(entry)
+
+    assert [answer.status_code for answer in own + audited] == [200] * 6
+    assert (own[0].json()["state"], own[0].json()["can_manage"]) == ("platform", False)
+    for answer in (*hidden, own_delete, audited_delete):
+        assert (answer.status_code, answer.json()) == (404, {"detail": "not_found"})
+    assert listed.json() == {"items": [], "has_more": False}
+    denied = [(event.result_detail["required"], event.actor_name) for event in await events(ACCESS_DENIED)]
+    assert denied == [
+        ("kb_manager", "operator"),
+        *[("kb_reader", "admin")] * 3,
+        ("kb_manager", "admin"),
+        ("kb_manager", "auditor"),
+    ]
+
+    async with as_role(api, clock, world, "owner") as (_, owner):
+        assert [(await owner.get(path)).status_code for path in reads] == [200] * 3
+        change = await owner.put(entry, json=changed(1))
+        deleted = await owner.delete(entry)
+        gone = await owner.get(entry)
+    assert (change.status_code, change.json()) == (422, {"detail": "type_not_writable"})
+    assert (deleted.status_code, gone.status_code) == (204, 404)
 
 
 async def test_a_missing_entry_or_version_answers_404(api, clock, world):
