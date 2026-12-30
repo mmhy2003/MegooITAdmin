@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.changed import write_up_owed
 from app.agents.models import PROPOSAL_TOOLS, AgentMessage, AgentSession, AgentWriteUp, ToolCall
+from app.agents.sessions_service import TITLE_LENGTH
 from app.agents.worker.store import read_totals
 from app.approvals.models import Approval, Execution
 from app.audit import AuditChainBusy
@@ -105,11 +106,19 @@ async def _write(sessions: async_sessionmaker[AsyncSession], session_id: UUID) -
             return False
         record = await _record(db, session)
         server_ids, group_ids = await _touched(db, session_id)
-        draft = Draft(session.title or UNTITLED, layout(record), [], server_ids[:MAX_SERVERS])
+        draft = Draft(_title(session, record), layout(record), [], server_ids[:MAX_SERVERS])
         session.summary_state = "written"  # before the entry, whose event holds the audit chain until the commit
         await service.create(db, PlatformAuthor(session, group_ids), None, SUMMARY, draft)
         await db.commit()
     return True
+
+
+def _title(session: AgentSession, record: Record) -> str:
+    """The session's title, made again from its first message after redaction: its own was folded and cut before one,
+    so it may hold a part of a secret that no redaction recognises."""
+    if session.title is None or not record.asked:
+        return session.title or UNTITLED
+    return " ".join(record.asked[0].split())[:TITLE_LENGTH] or UNTITLED
 
 
 async def _record(db: AsyncSession, session: AgentSession) -> Record:

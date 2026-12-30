@@ -815,6 +815,50 @@ async def test_the_gateway_role_cannot_read_a_command_its_output_or_a_write_ups_
     assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
 
 
+async def test_the_gateway_role_reads_how_an_execution_ended():
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {GATEWAY_ROLE}"))
+        await session.execute(text("SELECT id, exit_status FROM executions"))
+        await session.rollback()
+
+
+# Each statement touches no row: only the privilege can refuse it.
+@pytest.mark.parametrize(
+    ("role", "sql"),
+    [
+        (GATEWAY_ROLE, "UPDATE kb_worked SET evidence = 'x' WHERE false"),
+        (GATEWAY_ROLE, "DELETE FROM kb_worked WHERE false"),
+        (GATEWAY_ROLE, "UPDATE kb_entry_commands SET linked_version = 1 WHERE false"),
+        (GATEWAY_ROLE, "DELETE FROM kb_entry_commands WHERE false"),
+        (AGENT_ROLE, "SELECT id FROM kb_entries"),
+        (AGENT_ROLE, "SELECT entry_id FROM kb_worked"),
+        (AGENT_ROLE, "SELECT id FROM executions"),
+        (
+            API_ROLE,
+            "INSERT INTO kb_worked (entry_id, session_id, version, evidence, server_name, group_name)"
+            " SELECT gen_random_uuid(), gen_random_uuid(), 1, 'x', 'x', 'x' WHERE false",
+        ),
+    ],
+    ids=[
+        "gateway-change-worked",
+        "gateway-delete-worked",
+        "gateway-change-link",
+        "gateway-delete-link",
+        "agent-entries",
+        "agent-worked",
+        "agent-executions",
+        "api-insert-worked",
+    ],
+)
+async def test_no_role_takes_back_a_resolutions_proof_or_reads_or_writes_more_of_it(role: str, sql: str):
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {role}"))
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(text(sql))
+        await session.rollback()
+    assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
 async def test_the_agent_role_reads_eight_columns_of_a_tool_call():
     async with owner_session() as session:
         await session.execute(text(f"SET LOCAL ROLE {AGENT_ROLE}"))

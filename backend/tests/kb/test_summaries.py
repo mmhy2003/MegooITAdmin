@@ -460,7 +460,8 @@ async def test_more_servers_than_an_entry_links_still_leave_a_summary(world, mon
 async def test_one_bad_session_does_not_stop_the_others(world, monkeypatch, caplog):
     """Nor when there are as many bad ones as a pass writes, all older than the good one."""
     monkeypatch.setattr(summaries, "BATCH", 1)
-    bad = await ended(world, title="x" * 201, ago=timedelta(minutes=5))
+    monkeypatch.setattr(summaries, "TITLE_LENGTH", 201)  # one more than an entry's title may have
+    bad = await ended(world, ("user", {"text": "x" * 201}), ago=timedelta(minutes=5))
     broken = await ended(world, ago=timedelta(minutes=4))
     good = await ended(world)
     record = summaries._record

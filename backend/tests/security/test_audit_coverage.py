@@ -1,5 +1,10 @@
-"""Every state-changing route declares the audit events it records, so the guard can roll back one that does not."""
+"""Every state-changing route declares the audit events it records, so the guard can roll back one that does not. The
+events of the knowledge loop that no route records are named with the test that covers each."""
 
+import ast
+from pathlib import Path
+
+import pytest
 from fastapi import APIRouter, FastAPI, WebSocket
 from gateway_helpers import gateway_settings
 from launcher_helpers import FakeRuntime, launcher_settings
@@ -9,11 +14,13 @@ from starlette.routing import Route, WebSocketRoute
 from test_socket_coverage import SOCKETS
 from vault_door_helpers import vault_settings
 
+from app.agents import actions as agent_actions
 from app.audit import audited
 from app.core.config import get_settings
 from app.executor.main import create_app as create_executor_app
 from app.executor.vault_door import create_vault_app
 from app.gateway.main import create_app as create_gateway_app
+from app.kb import actions as kb_actions
 from app.launcher.door import create_app as create_launcher_app
 from app.main import create_app
 from app.relay.main import create_app as create_relay_app
@@ -27,6 +34,19 @@ EXEMPT: dict[str, str] = {
     "POST /api/alerts/seen": "it moves the person's own read mark, which is not a change of the platform",
     "POST /api/proposals/{proposal_id}/viewed": (
         "it records approval.viewed itself, once; a repeat rightly records nothing"
+    ),
+}
+
+TESTS = Path(__file__).resolve().parents[1]
+# An action that the worker, the gateway or a loop of the backend records in its own transaction, so that no route
+# declares it, with the test that reads the event back from the audit log.
+WITHOUT_A_ROUTE: dict[str, tuple[str, str]] = {
+    agent_actions.AGENT_SESSION_WRITE_UP_ENDED: (
+        "agents/test_write_ups.py", "test_a_write_up_writes_a_resolution_and_reports_it_worked",
+    ),
+    kb_actions.KB_ENTRY_WORKED: ("gateway/test_resolution_worked.py", "test_no_event_holds_the_evidence"),
+    kb_actions.KB_ENTRY_FACTS_CHANGED: (
+        "kb/test_facts.py", "test_a_monitored_server_gets_a_profile_with_facts_and_empty_notes",
     ),
 }
 
@@ -288,6 +308,45 @@ def test_the_agent_session_end_route_declares_its_event():
         for method in route.methods
     }
     assert declared[("POST", "/api/agent-sessions/{session_id}/end")] == {"agent_session.ended"}
+
+
+def _reads_the_event(file: str, test: str, action: str) -> bool:
+    """Whether the test, or a function of its file that it calls, asks events() for the action, by its name or by its
+    constant."""
+    constants = {
+        name for module in (agent_actions, kb_actions) for name, value in vars(module).items() if value == action
+    }
+    tree = ast.parse((TESTS / file).read_text(), filename=file)
+    functions = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    if test not in functions:
+        return False
+    calls = [node for node in ast.walk(functions[test]) if isinstance(node, ast.Call)]
+    called = {node.func.id for node in calls if isinstance(node.func, ast.Name)}
+    calls += [
+        node for name in called & set(functions) for node in ast.walk(functions[name]) if isinstance(node, ast.Call)
+    ]
+    for node in calls:
+        if isinstance(node.func, ast.Name) and node.func.id == "events" and node.args:
+            asked = node.args[0]
+            if isinstance(asked, ast.Constant) and asked.value == action:
+                return True
+            if isinstance(asked, ast.Attribute) and asked.attr in constants:
+                return True
+            if isinstance(asked, ast.Name) and asked.id in constants:
+                return True
+    return False
+
+
+@pytest.mark.parametrize("action", WITHOUT_A_ROUTE)
+def test_an_event_without_a_route_is_read_by_the_test_named_for_it(action):
+    file, test = WITHOUT_A_ROUTE[action]
+    assert _reads_the_event(file, test, action), f"{file}::{test} does not read {action} back"
+    assert not _reads_the_event(file, "test_that_is_gone", action)
+
+
+def test_no_route_declares_an_event_named_as_without_one():
+    declared = frozenset().union(*(declared_actions(route) for route in api_routes(create_app())))
+    assert not declared & set(WITHOUT_A_ROUTE)
 
 
 def sample_app() -> FastAPI:
