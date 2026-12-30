@@ -57,7 +57,10 @@ Run these before any merge:
   `IMAGE_RELAY_DATABASE_URL` too.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start, and `APPROVAL_SWEEPER=false`, so the sweeper that marks undecided approvals past their time expired
-  does not start either; the tests of each call `sweep()` themselves.
+  does not start either; the tests of each call `sweep()` themselves. They set `KB_SUMMARIES=false` and
+  `KB_FACTS=false` too, so the two knowledge base loops do not start: the one that writes a summary of each ended agent
+  session and the one that keeps the servers' facts fresh. Tests call `summaries.run_pass()` and `facts.run_pass()`
+  (`app/kb/`) themselves.
   Under `-n` each worker past gw0 starts its own copy of the test set (`test-1` … `test-7` in `megoocolab.toml`),
   so 8 workers at most: a larger `-n` stops before any test. Whole files go to one worker. A focused run of one or
   a few files goes without `-n`. Nobody starts a `test-K` set by hand; one left held by a killed run is removed
@@ -84,7 +87,12 @@ Run these before any merge:
   session whose model lists the servers and proposes `uptime` on the fake server, approves it, and waits for the
   transcript's output and reply. The knowledge base's done-when
   (`test_an_agent_finds_entries_by_code_and_by_meaning_and_writes_one`) has an agent find one entry by its error code
-  and one by meaning, read it and write a third, which waits for review. The worker holds `GATEWAY_SESSION_KEY`,
+  and one by meaning, read it and write a third, which waits for review. In the staged incident the stub also uses the
+  knowledge base. It follows a resolution it was given and skips the search for the file. It calls `kb_search` first
+  when its prompt holds the rules of an ACP agent. When the platform asks for a write-up, it writes a resolution, or
+  keeps the one it followed, and calls `resolution_worked`. The stub finds these cases by sentences of the product's
+  own texts, and `tests/test_model_stub.py` pins them: change the text in `app/agents/replay.py` or
+  `app/agents/write_up_request.py` and the stub's sentence together. The worker holds `GATEWAY_SESSION_KEY`,
   `GATEWAY_URL` and its own role (`POSTGRES_AGENT_PASSWORD`), and its other settings (`AGENT_MAX_TURNS`,
   `AGENT_MODEL_TIMEOUT_SECONDS`, `AGENT_SESSION_IDLE_HOURS`, `AGENT_HEARTBEAT_FILE`) keep their defaults.
   The stack set also adds `docker-compose.sandboxes.yml` (the launcher and the model relay) and
@@ -116,10 +124,16 @@ Run these before any merge:
   LiteLLM agent and for each of the four ACP agents. The served model stub plays the incident policy
   (`backend/tests/incident.py`, mounted beside it) when a person's message carries alert evidence; the
   dev and e2e stacks get the same stub. An Operator sends the alert, the group's Admin approves each proposal, an
-  Auditor follows the chain, and every run must show 3 proposals, 4 approvals and 4 executions. The run ends with the
-  record "Staged fault by agent, against the model stub": one row per agent (solved, proposals, approvals, executions,
-  model calls, tokens in and out, seconds), printed at the end of pytest's output, written to
-  `backend/staged-fault-record.md` (ignored by git) and shown in the CI `stack` job's summary. Its tokens are the stub's
+  Auditor follows the chain, and every run must show 3 proposals, 4 approvals and 4 executions. An ACP agent must call
+  `kb_search` before its first proposal. `test_a_staged_fault_that_comes_back_takes_fewer_steps` stages the fault
+  twice more for the LiteLLM agent. The first session ends in between and leaves a resolution, which the second
+  session is given. The second run must need fewer proposals and fewer model calls.
+  `test_an_acp_agent_searches_first_and_writes_its_resolution` checks the search and the write-up of an ACP agent,
+  with the test agent. The run ends with the record "Staged fault by agent, against the model stub": one row per
+  agent, and one for each time the fault came to the LiteLLM agent, `litellm, first time` and `litellm, second time`
+  (solved, proposals, approvals, executions, model calls, tokens in and out, seconds), printed at the end of pytest's
+  output, written to `backend/staged-fault-record.md` (ignored by git) and shown in the CI `stack` job's summary. Its
+  tokens are the stub's
   11 and 7 per answer: a count of model calls, not a cost. Run it alone, from `backend/`, with `megoocolab-runner
   services run stack -- uv run pytest -m stack -k staged_fault`. Each run keeps `fault-lab` busy with 75 idle processes
   started before the runaway and 75 after it, so the process list's runaway row sits in the middle of a long answer:
@@ -167,8 +181,12 @@ Run these before any merge:
   agent secret, a reply), and evidence sent through the API, a secret-like message and the session socket's messages
   (the agent secret in the evidence, a `ghp_` token in a refused message, a streamed reply). It also has an agent write
   an entry that holds an agent secret and a token with `kb_write` and find it with `kb_search`, while the gateway's loop
-  prepares it: neither reaches the embedding model, whose key goes only into the Authorization header. It also asks
-  every opening the collector, the logs worker, the gateway and the agent worker may not ask. It then finds no form of
+  prepares it: neither reaches the embedding model, whose key goes only into the Authorization header. It also plants
+  canaries in the knowledge loop. A secret typed in a session is in no interaction summary, not even a part of it in
+  the title. One in a container's name is in no server's facts. One in the evidence that a resolution worked is stored
+  redacted. The text of an entry given to an agent is in no log, event or answer of the chat's API. The words of every
+  entry's search vector are one of its places to look. It also asks every opening the collector, the logs worker, the
+  gateway and the agent worker may not ask. It then finds no form of
   any canary in any table, audit event, log record, API answer, vault door refusal, prompt sent to an agent's model,
   transcript row, session socket message, Valkey key or message, and no file in the old SSH key folder; the provider key
   reaches the model only in the Authorization header, and through the model relay it leaves the relay only towards
@@ -198,14 +216,19 @@ Run these before any merge:
   row, event or log, the five server tools' answers, approvals and events included; the gateway's role cannot read
   `secret_values`, `agent_messages` or people's credentials, and cannot insert an execution or decide an approval;
   and a hidden server answers as a missing one, and so does a server of a group whose rule closes it to the
-  session's agent profile, for every tool that names a server, with no canary in its event. The database-privilege
-  suite also checks that the agent worker's role cannot read a provider key, a tool call, an approval, a secret value,
-  a vault key or the platform's SSH key, nor change or delete a transcript row. It covers the model relay's role
+  session's agent profile, for every tool that names a server, with no canary in its event. It also checks the purposes
+  of a session token: an agent's token opens the agent's tools, the platform's only `recall`, and a write-up's only
+  `kb_search`, `kb_read`, `kb_write` and `resolution_worked`. Any other tool answers `unknown_tool`, a token whose
+  purpose was changed is refused, and an agent's own token stays refused on an ended session while its write-up runs.
+  The database-privilege suite also checks that the agent worker's role cannot read a provider key, a tool call, an
+  approval, a secret value, a vault key or the platform's SSH key, nor change or delete a transcript row. It covers
+  the model relay's role
   `megooitadmin_relay` too: it reads only the columns a relayed request needs and writes only audit events and the
   usage count. For ACP turns the worker reads six columns of `tool_calls` (`id`, `session_id`, `tool`, `arguments`,
-  `state`, `created_at`) and the usage count; the gateway reads three columns of `agent_messages` (`session_id`,
-  `role`, `created_at`) and the profile's `max_commands`; the relay writes the usage count and reads the profile's
-  `token_budget`. The suite checks what stays denied: approvals, `tool_calls.detail`, `agent_messages.content` and
+  `state`, `created_at`) and the usage count, and for write-ups two more (`risk_class`, `finished_at`); the gateway
+  reads three columns of `agent_messages` (`session_id`, `role`, `created_at`) and the profile's `max_commands`; the
+  relay writes the usage count and reads the profile's `token_budget`. The suite checks what stays denied: approvals,
+  `tool_calls.detail`, `agent_messages.content` and
   the profile's other columns.
   The canary suite also runs an ACP turn: the provider key leaves the relay only towards the provider, and the
   agent session's token and its relay token are in no row, event or log.
