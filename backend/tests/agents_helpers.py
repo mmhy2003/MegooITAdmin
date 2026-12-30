@@ -116,9 +116,10 @@ async def make_write_up(
     finished_at: datetime | None = None,
     entry_id: UUID | None = None,
     reason: str | None = None,
+    **usage: int,
 ) -> UUID:
     """Inserts a write-up of the agent session as the owner and returns its ID. It started now unless told, and one
-    that is not running finished when it started unless told."""
+    that is not running finished when it started unless told. `usage` sets its tokens and cost."""
     write_up_id = uuid4()
     started_at = started_at or datetime.now(UTC)
     if state != "running":
@@ -134,6 +135,7 @@ async def make_write_up(
                 started_at=started_at,
                 finished_at=finished_at,
                 entry_id=entry_id,
+                **usage,
             )
         )
         await session.commit()

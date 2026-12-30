@@ -13,7 +13,9 @@ watch: before each row, and every watch_seconds, it reads the gateway's tool cal
 tool row is linked to the gateway's record of its call (acp_watch.match), and each agent row carries the growth of the
 usage count since the session's last agent row; cost stays empty. No agent report counts a limit: the gateway counts the
 commands and the relay the tokens. A reached token budget ends the turn when the prompt ends, so the reply that went
-past it is kept. The turn's session token and relay token are removed from all it yields.
+past it is kept. The one exception is a turn with its own cap on model calls: the relay counts no calls per turn, so the
+driver counts the agent rows, and ends the turn once the calls of the last one it may have are answered. The turn's
+session token and relay token are removed from all it yields.
 
 Nothing here logs a message, an answer, the instructions or a token: one info line per turn end names the session, the
 outcome and the reason."""
@@ -143,6 +145,8 @@ class AcpDriver:
         watch = await Watch.start(self._sessions, session_id)
         budget = TurnBudget(timeout_seconds=profile.timeout_seconds, token_budget=None, tokens_used=0)
         linked: set[UUID] = set()
+        said = 0  # the agent rows so far
+        unanswered: set[str] | None = None  # the last agent row's calls with no tool row yet; None when it had no call
         updates: asyncio.Queue[Update] = asyncio.Queue()
         client = AcpClient(sandbox, updates.put_nowait)
         prompting: asyncio.Task[str] | None = None
@@ -154,6 +158,7 @@ class AcpDriver:
 
         async def rows(events: list) -> AsyncIterator[TurnEvent]:
             """The events with the watch read again before the first row: tokens on agent rows, links on tool rows."""
+            nonlocal said, unanswered
             refreshed = False
             for event in events:
                 if isinstance(event, AgentWriting):
@@ -163,17 +168,23 @@ class AcpDriver:
                     await refresh()
                     refreshed = True
                 if isinstance(event, AgentSaid):
+                    said += 1
+                    unanswered = {call.id for call in event.tool_calls} or None
                     yield given.give(event, watch.usage)
                 elif isinstance(event, ToolAnswered):
                     row_id = watch.link(event.tool, assembler.arguments(event.call_id))
                     if row_id is not None:
                         linked.add(row_id)
+                    if unanswered is not None:
+                        unanswered.discard(event.call_id)
                     yield replace(event, tool_call_id=row_id)
 
         def reached(*, settled: bool, answering: bool = False) -> TurnEnded | None:
             """The first limit the watch and the clock show reached, in the order token budget, command limit,
-            timeout. The command limit waits until the agent has reported each of the turn's proposals, so the
-            gateway's refusal is in the transcript before the note, unless `settled`: the agent went quiet or ended.
+            timeout, the turn's own cap on model calls. The command limit waits until the agent has reported each of
+            the turn's proposals, so the gateway's refusal is in the transcript before the note, unless `settled`: the
+            agent went quiet or ended. The cap waits for the answers to the last agent row's calls; a row without calls
+            is the reply, and ends the turn by itself.
             The token budget waits for the prompt's end while the agent is `answering`: the relay counts an answer
             before its last bytes, so the agent may still be writing the reply it brought, and the relay refuses the
             agent's next model call."""
@@ -185,6 +196,8 @@ class AcpDriver:
                     return _ended(turn, "limit_reached", "max_commands")
             if budget.timed_out():
                 return _ended(turn, "limit_reached", "timeout")
+            if turn.max_model_calls is not None and said >= turn.max_model_calls and unanswered == set():
+                return _ended(turn, "limit_reached", "model_calls")
             return None
 
         try:

@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from agents_helpers import ASK, make_session, transcript_of
+from agents_helpers import ASK, make_session, make_write_up, transcript_of
 from auth_helpers import events
 from conftest import owner_session
 from gateway_helpers import make_person
@@ -14,7 +14,7 @@ from sqlalchemy import text
 
 from app.agents import actions
 from app.agents.driver import SandboxEnded, SandboxStarted
-from app.agents.models import AgentProfile, AgentSessionUsage
+from app.agents.models import AgentMessage, AgentProfile, AgentSessionUsage
 from app.agents.worker import store
 
 
@@ -101,6 +101,32 @@ async def test_read_usage_is_zero_without_a_row_and_the_row_otherwise(clean_auth
 
     async with worker_sessions() as db:
         assert await store.read_usage(db, session_id) == (120, 45)
+
+
+async def test_read_totals_counts_the_write_ups_too(clean_auth, worker_sessions):
+    user_id = await make_person("ada@example.com")
+    session_id = await make_session(user_id, None, ASK, backend="acp")
+    other_id = await make_session(user_id, None, ASK, backend="acp")
+    async with owner_session() as session:
+        reply = {"text": "Fixed.", "tool_calls": []}
+        session.add(
+            AgentMessage(
+                session_id=session_id,
+                role="assistant",
+                content=reply,
+                input_tokens=100,
+                output_tokens=20,
+                cost_microusd=300,
+            )
+        )
+        await session.commit()
+    # The same numbers as the message's: rows that look alike each count.
+    await make_write_up(session_id, "done", input_tokens=100, output_tokens=20, cost_microusd=300)
+    await make_write_up(session_id, "failed", input_tokens=7, output_tokens=5)
+    await make_write_up(other_id, "done", input_tokens=1000, output_tokens=1000, cost_microusd=1000)
+
+    async with worker_sessions() as db:
+        assert await store.read_totals(db, session_id) == (207, 45, 600)
 
 
 async def test_a_sandbox_event_is_audited_without_a_row(clean_auth, worker_sessions):

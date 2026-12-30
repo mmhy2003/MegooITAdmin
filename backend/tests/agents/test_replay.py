@@ -1,6 +1,8 @@
 """The replay: the ACP rules with the profile's instructions, and a first prompt that gives a new ACP session the
 earlier transcript as text before the person's new message."""
 
+import pytest
+
 from app.agents.prompt import NOT_RUN, asked, evidence_block, wrap
 from app.agents.replay import ACP_RULES, first_prompt, instructions
 
@@ -27,6 +29,30 @@ def test_the_instructions_say_to_search_the_knowledge_base_first():
 
 def test_a_first_message_is_sent_alone():
     assert first_prompt([(1, "user", {"text": "Hi"})]) == "Hi"
+
+
+def test_the_platforms_request_is_sent_alone_too():
+    assert first_prompt([(1, "user", {"text": "Write it down", "from_platform": True})]) == "Write it down"
+
+
+@pytest.mark.parametrize(
+    ("new", "label"),
+    [
+        ({"text": "Go on"}, "The person's new message:"),
+        ({"text": "Go on", "from_platform": True}, "The platform's request:"),
+    ],
+    ids=["person", "platform"],
+)
+def test_the_label_says_who_the_new_message_is_from(new, label):
+    rows = [
+        (1, "user", {"text": "Look"}),
+        (2, "assistant", {"text": "Done.", "tool_calls": []}),
+        (3, "user", new),
+    ]
+
+    assert first_prompt(rows) == (
+        "<earlier-conversation>\nPerson:\nLook\n\nYou:\nDone.\n</earlier-conversation>\n\n" + label + "\nGo on"
+    )
 
 
 def test_evidence_goes_with_its_message():

@@ -6,6 +6,7 @@ the turn with its note; rows already yielded stay, and a group of calls without 
 import asyncio
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -48,8 +49,8 @@ async def _turn(session_id, profile_id):
     return await acp_turn(session_id, profile_id, transcript)
 
 
-async def _run(driver, session_id, profile_id) -> list[TurnEvent]:
-    turn = await _turn(session_id, profile_id)
+async def _run(driver, session_id, profile_id, max_model_calls: int | None = None) -> list[TurnEvent]:
+    turn = replace(await _turn(session_id, profile_id), max_model_calls=max_model_calls)
     return [event async for event in driver.run_turn(turn)]
 
 
@@ -177,11 +178,12 @@ async def test_the_timeout_ends_the_turn_and_closes_the_sandbox(world):
 
 async def test_a_pending_proposal_stops_the_clock(world):
     world.stub.script = [proposing("hostname"), {"text": "It ran."}]
-    session_id, profile_id = await _owed(world, timeout_seconds=2)
+    # The wait is longer than the limit; the limit leaves room for a loaded host, where the rest takes over 2 s.
+    session_id, profile_id = await _owed(world, timeout_seconds=5)
 
     async def approving_late():
         row = await pending()
-        await asyncio.sleep(4)
+        await asyncio.sleep(7)
         await approve(row.id, world.inventory.owner)
 
     deciding = asyncio.create_task(approving_late())
@@ -204,6 +206,47 @@ async def test_max_turn_requests_is_the_model_calls_limit(world):
     assert said.tool_calls == (ToolCallAsked("c1", "Bash", {"command": "ls"}),)
     assert ended == SandboxEnded("test", ended.exit_code, "model_calls")
     assert note == TurnEnded("limit_reached", "model_calls")
+
+
+async def test_an_acp_turn_with_its_own_cap_stops_once_the_calls_are_answered(world):
+    session_id, profile_id = await _owed(world)
+    agent = ScriptedAgent(
+        [
+            ("tool", "c1", "Bash", {"command": "ls"}),
+            ("done", "c1", "README.md", False),
+            ("tool", "c2", "Bash", {"command": "pwd"}),
+            ("tool", "c3", "Bash", {"command": "id"}),
+            ("done", "c2", "/home/agent", False),
+            ("sleep", 0.3),  # longer than a watch: the cap waits for c3 there too
+            ("done", "c3", "agent", False),
+            ("sleep", 5),
+            ("say", "One call too many."),
+        ]
+    )
+
+    events = await _run(
+        world.driver(sandboxes=_scripted(agent), watch_seconds=0.1), session_id, profile_id, max_model_calls=2
+    )
+
+    _, first, _, second, *answered, ended, note = _rows(events)
+    assert [call.id for call in first.tool_calls] == ["c1"]
+    assert [call.id for call in second.tool_calls] == ["c2", "c3"]
+    assert [(event.call_id, event.answer) for event in answered] == [("c2", "/home/agent"), ("c3", "agent")]
+    assert ended == SandboxEnded("test", ended.exit_code, "model_calls")
+    assert note == TurnEnded("limit_reached", "model_calls")
+
+
+async def test_an_acp_turn_that_replies_at_its_cap_ends_without_a_note(world):
+    session_id, profile_id = await _owed(world)
+    agent = ScriptedAgent(
+        [("tool", "c1", "Bash", {"command": "ls"}), ("done", "c1", "README.md", False), ("say", "One file.")]
+    )
+
+    events = await _run(world.driver(sandboxes=_scripted(agent)), session_id, profile_id, max_model_calls=2)
+
+    *_, replied, ended = _rows(events)
+    assert (replied.text, replied.tool_calls) == ("One file.", ())
+    assert ended == SandboxEnded("test", ended.exit_code, "closed")
 
 
 @pytest.mark.parametrize(

@@ -21,6 +21,7 @@ from app.agents.models import (
     AgentProfile,
     AgentSession,
     AgentSessionUsage,
+    AgentWriteUp,
     ToolCall,
 )
 from app.agents.transcript import totals
@@ -106,11 +107,13 @@ async def read_transcript(db: AsyncSession, session_id: UUID) -> tuple[tuple[int
 
 
 async def read_totals(db: AsyncSession, session_id: UUID) -> tuple[int, int, int | None]:
-    """The session's input and output tokens so far, and their cost: None when no row has one."""
-    query = select(AgentMessage.input_tokens, AgentMessage.output_tokens, AgentMessage.cost_microusd).where(
-        AgentMessage.session_id == session_id
+    """The input and output tokens of the session's messages and write-ups so far, and their cost: None when no row
+    has one."""
+    messages, write_ups = (
+        select(table.input_tokens, table.output_tokens, table.cost_microusd).where(table.session_id == session_id)
+        for table in (AgentMessage, AgentWriteUp)
     )
-    return totals((await db.execute(query)).all())
+    return totals((await db.execute(messages.union_all(write_ups))).all())
 
 
 @dataclass(frozen=True)

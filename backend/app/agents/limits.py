@@ -1,4 +1,4 @@
-"""The budget of one turn: the profile's active time and the session's tokens, plus a fixed cap on model calls. The
+"""The budget of one turn: the profile's active time and the session's tokens, plus a cap on model calls. The
 command limit is the gateway's. The time a proposal waits for a person is not active time: the ACP driver stops the
 clock while the gateway holds a pending proposal of the session."""
 
@@ -17,6 +17,7 @@ class TurnBudget:
         timeout_seconds: int | None,
         token_budget: int | None,
         tokens_used: int,
+        model_calls: int = MODEL_CALLS_PER_TURN,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._timeout = timeout_seconds
@@ -26,6 +27,7 @@ class TurnBudget:
         self._started = clock()
         self._waited = 0.0
         self._wait_started: float | None = None
+        self._max_model_calls = model_calls
         self._model_calls = 0
 
     def remaining_seconds(self) -> float | None:
@@ -58,8 +60,8 @@ class TurnBudget:
             self._wait_started = None
 
     def take_model_call(self) -> str | None:
-        """Gives "model_calls" once the turn has made MODEL_CALLS_PER_TURN calls; else None, and the call is counted."""
-        if self._model_calls >= MODEL_CALLS_PER_TURN:
+        """Gives "model_calls" once the turn has made as many calls as it may; else None, and the call is counted."""
+        if self._model_calls >= self._max_model_calls:
             return "model_calls"
         self._model_calls += 1
         return None

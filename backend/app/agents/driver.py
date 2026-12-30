@@ -49,6 +49,7 @@ class Turn:
     session_token: str
     tokens_used: int  # the session's input + output tokens so far
     model_timeout: float
+    max_model_calls: int | None = None  # None: MODEL_CALLS_PER_TURN of limits.py
 
 
 @dataclass(frozen=True)

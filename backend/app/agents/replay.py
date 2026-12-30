@@ -1,9 +1,10 @@
 """The replay: the instructions and the first prompt of an ACP session.
 
 Each turn of an ACP session runs in its own sandbox, so the agent remembers nothing of earlier turns. A replay gives
-the new ACP session the earlier transcript as text in its first prompt, then the person's new message. Tool results
-and evidence are wrapped as untrusted data under their nonces, as prompt.py does for the model API, and a tool call
-with no result gets the "not run" stand-in. Pure: no I/O."""
+the new ACP session the earlier transcript as text in its first prompt, then the person's new message, or the
+platform's request for a write-up under a label of its own. Tool results and evidence are wrapped as untrusted data
+under their nonces, as prompt.py does for the model API, and a tool call with no result gets the "not run" stand-in.
+Pure: no I/O."""
 
 import json
 from collections.abc import Sequence
@@ -59,9 +60,12 @@ def first_prompt(transcript: Sequence[tuple[int, str, Any]]) -> str:
                 blocks.append(f"You called {call['name']} with {arguments}\n{answer}")
         elif role == "tool" and content["call_id"] not in called:
             blocks.append(prompt.wrap(content["tool"], content["nonce"], content.get("answer")))
+    label = "The platform's request:" if new.get("from_platform") else "The person's new message:"
     return (
         "<earlier-conversation>\n"
         + "\n\n".join(blocks)
-        + "\n</earlier-conversation>\n\nThe person's new message:\n"
+        + "\n</earlier-conversation>\n\n"
+        + label
+        + "\n"
         + prompt.asked(new)
     )
