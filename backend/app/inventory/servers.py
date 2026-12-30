@@ -29,6 +29,7 @@ from app.inventory.server_schemas import (
     ServerOut,
     ServerPatch,
 )
+from app.kb import facts
 from app.kb.models import KbEntry, KbEntryServer
 from app.ssh import hostkeys
 from app.vault.server_grants import release_server
@@ -291,10 +292,12 @@ async def update_server(
         server.host_key = server.host_key_pinned_at = server.host_key_changed_at = None
         server.host_key_offered = server.host_key_offered_at = None
     # A move takes the server out of its old group's secrets; the trigger of migration 0020 is the backstop. It also
-    # leaves the old group's entries: a profile of it stays there without a server. server.moved records it all.
-    secret_events = []
+    # leaves the old group's entries: a profile with notes stays there without a server and its facts, and an automatic
+    # one that nobody wrote in goes, with an event of its own.
+    left_events = []
     if target is not group:
-        secret_events = await release_server(db, request, user, server, group_secrets_only=True)
+        left_events = await release_server(db, request, user, server, group_secrets_only=True)
+        left_events += await facts.leave(db, server.id)
         await db.execute(delete(KbEntryServer).where(KbEntryServer.server_id == server.id))
         await db.execute(update(KbEntry).where(KbEntry.profile_server_id == server.id).values(profile_server_id=None))
     for field, value in after.items():
@@ -313,7 +316,7 @@ async def update_server(
     # record() last: it holds the audit chain lock until the commit.
     if changed is not None:
         await record(db, _event(request, user, actions.SERVER_CHANGED, server, change=changed))
-    for each in secret_events:
+    for each in left_events:
         await record(db, each)
     if moved is not None:
         detail = {"from_group_id": str(group.id), "to_group_id": str(target.id)}
@@ -324,8 +327,8 @@ async def update_server(
 
 
 async def delete_server(db: AsyncSession, request: Request, user: User, server_id: UUID) -> None:
-    """Deletes the server; its tags go with it in the database. The event keeps every field it had and the
-    fingerprint of its pinned host key."""
+    """Deletes the server; its tags go with it in the database, and so does its profile when nobody wrote notes in it.
+    The event keeps every field it had and the fingerprint of its pinned host key."""
     server = await db.scalar(select(Server).where(Server.id == server_id).with_for_update())
     if server is None:
         raise HTTPException(404, "not_found")
@@ -336,6 +339,7 @@ async def delete_server(db: AsyncSession, request: Request, user: User, server_i
     event = _event(request, user, actions.SERVER_DELETED, server, change=change)
     events = await delete_rules_of(db, request, user, server_id=server.id)
     events += await release_server(db, request, user, server, group_secrets_only=False)
+    events += await facts.leave(db, server.id)
     await db.delete(server)
     await db.flush()
     # record() last: it holds the audit chain lock until the commit.

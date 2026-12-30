@@ -80,6 +80,21 @@ class VerificationOut(BaseModel):
     version: int
 
 
+class FactLine(BaseModel):
+    label: str
+    value: str
+
+
+class FactsOut(BaseModel):
+    """What the platform knows of a profile's server. `at` is when the server last told it, `refreshed_at` when the
+    platform last looked."""
+
+    lines: list[FactLine]
+    at: datetime
+    refreshed_at: datetime
+    out_of_date: bool
+
+
 class EntryOut(BaseModel):
     id: UUID
     group_id: UUID | None
@@ -90,6 +105,7 @@ class EntryOut(BaseModel):
     servers: list[ServerRef]
     state: EntryState
     stale: bool
+    facts_out_of_date: bool  # false for an entry without facts
     last_verified: VerificationOut | None
     current_version: int
     author_type: AuthorType
@@ -103,6 +119,7 @@ class EntryOut(BaseModel):
 
 class EntryDetailOut(EntryOut):
     body: str
+    facts: FactsOut | None
 
 
 class SavedOut(EntryDetailOut):

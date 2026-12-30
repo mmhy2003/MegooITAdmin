@@ -1,21 +1,38 @@
 """Authors and saves for the knowledge base's tests: a person, an agent session or the platform writes through the
-service in an app session of its own, committed like a request's."""
+service in an app session of its own, committed like a request's. And servers the collector has read, for the facts of
+their profiles."""
 
 from collections.abc import Iterable
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
 from agents_helpers import make_session
+from auth_helpers import make_server
+from conftest import owner_session
 from sqlalchemy import select
 
 from app.access.deps import access_of
 from app.access.permissions import Access
 from app.agents.models import AgentSession
 from app.auth.models import User
+from app.checks.models import ServerCheck
 from app.core.db import SessionLocal
+from app.inventory.models import Server, ServerStatus
 from app.kb import service
 from app.kb.models import KbEntry, KbEntryServer
 from app.kb.service import AgentAuthor, Draft, PersonAuthor, PlatformAuthor
+
+GIB = 1024**3
+SEEN = datetime(2026, 12, 30, 9, 0, tzinfo=UTC)
+SYSTEM = {
+    "os": "Debian GNU/Linux 12 (bookworm)",
+    "kernel": "6.8.0-149-generic",
+    "cpus": 4,
+    "memory_bytes": 16 * GIB,
+    "disks": [{"mount": "/", "size_bytes": 100 * GIB}],
+    "ports": [22, 443],
+}
 
 
 async def person_author(user: User, access: Access | None = None) -> PersonAuthor:
@@ -64,3 +81,25 @@ async def entry_server_ids(entry_id: UUID) -> set[UUID]:
     """The servers the entry links now."""
     async with SessionLocal() as db:
         return set(await db.scalars(select(KbEntryServer.server_id).where(KbEntryServer.entry_id == entry_id)))
+
+
+async def monitored(group_id: UUID, name: str, *, os: str = "linux", state: str = "reachable") -> Server:
+    """A server the collector has a status and a good `system` check of."""
+    server = await make_server(group_id, name, os=os)
+    reason = {"reachable": None, "unreachable": "unreachable", "not_monitored": "host_key_not_pinned"}[state]
+    async with owner_session() as db:
+        db.add(ServerStatus(server_id=server.id, state=state, reason=reason))
+        await db.commit()
+    await checked(server.id)
+    return server
+
+
+async def checked(server_id: UUID, at: datetime = SEEN, **over: Any) -> None:
+    """The server's `system` check answered at `at`. `over` replaces fields of what it told."""
+    async with owner_session() as db:
+        await db.merge(
+            ServerCheck(
+                server_id=server_id, kind="system", status="ok", checked_at=at, data=SYSTEM | over, data_at=at
+            )
+        )
+        await db.commit()

@@ -3,19 +3,20 @@ the group reads them. Each refusal answers its detail, and no 422 echoes what wa
 
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from auth_helpers import add_grant, events, make_group, make_server, make_user
 from executor_helpers import stored_secret
-from kb_helpers import agent_author, draft, make_summary, person_author, save_as
+from kb_helpers import SEEN, agent_author, checked, draft, make_summary, monitored, person_author, save_as
 from secrets_helpers import person
 from vault_door_helpers import refusing_door
 
 from app.access.actions import ACCESS_DENIED
-from app.kb import service
+from app.kb import facts, service
 from app.kb.actions import KB_ENTRY_CHANGED, KB_ENTRY_CREATED, KB_ENTRY_DELETED, KB_ENTRY_RESTORED, KB_ENTRY_VERIFIED
-from app.kb.schemas import SavedOut
+from app.kb.schemas import EntryOut, SavedOut
 from app.kb.terms import excerpt
 from app.vault.door import use_door
 
@@ -330,3 +331,51 @@ async def test_a_save_answers_the_markers_written(api, clock, world):
     )
     assert (saved["state"], saved["author_name"], saved["can_manage"]) == ("verified", "admin", True)
     assert (change.status_code, change.json()["markers"], change.json()["current_version"]) == (200, [], 3)
+
+
+async def test_a_profile_answers_its_facts_as_lines(api, clock, world):
+    async with as_role(api, clock, world, "operator") as (_, operator):
+        await monitored(world["group"], "app-1")
+        assert await facts.run_pass() == 1
+        [listed] = (await operator.get("/api/kb/entries", params={"type": "server_profile"})).json()["items"]
+        profile = (await operator.get(f"/api/kb/entries/{listed['id']}")).json()
+        resolution = (await operator.get(f"/api/kb/entries/{world['entry']}")).json()
+
+    assert (profile["title"], profile["body"], profile["state"]) == ("app-1", "", "platform")
+    shown = profile["facts"]
+    assert set(shown) == {"lines", "at", "refreshed_at", "out_of_date"}
+    assert shown["lines"][:2] == [
+        {"label": "OS", "value": "Debian GNU/Linux 12 (bookworm)"},
+        {"label": "Kernel", "value": "6.8.0-149-generic"},
+    ]
+    assert datetime.fromisoformat(shown["at"]) == SEEN
+    assert datetime.fromisoformat(shown["refreshed_at"]).tzinfo is not None
+    assert "facts" not in listed
+    assert (resolution["facts"], resolution["facts_out_of_date"]) == (None, False)
+
+
+@pytest.mark.parametrize(("seconds", "out_of_date"), [(0, False), (1, True)])
+async def test_facts_are_out_of_date_more_than_three_days_after_the_server_told_them(
+    api, clock, world, seconds, out_of_date
+):
+    async with as_role(api, clock, world, "operator") as (_, operator):
+        server = await monitored(world["group"], "app-1")
+        await checked(server.id, clock.now - timedelta(days=3, seconds=seconds))
+        await facts.run_pass()
+        [listed] = (await operator.get("/api/kb/entries", params={"type": "server_profile"})).json()["items"]
+        profile = (await operator.get(f"/api/kb/entries/{listed['id']}")).json()
+
+    assert listed["facts_out_of_date"] is profile["facts_out_of_date"] is out_of_date
+    assert profile["facts"]["out_of_date"] is out_of_date
+
+
+async def test_verifying_a_profile_answers_the_entry_without_its_notes_and_facts(api, clock, world):
+    async with as_role(api, clock, world, "admin") as (_, admin):
+        server = await monitored(world["group"], "app-1")
+        new = new_entry(world["group"], type="server_profile", server_ids=[str(server.id)])
+        profile = (await admin.post("/api/kb/entries", json=new)).json()
+        await facts.run_pass()
+        verified = await admin.post(f"/api/kb/entries/{profile['id']}/verify", json={"version": 1})
+
+    assert verified.status_code == 200, verified.text
+    assert set(verified.json()) == set(EntryOut.model_fields)

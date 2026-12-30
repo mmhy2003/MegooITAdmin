@@ -13,6 +13,7 @@ from approvals_helpers import as_role
 from auth_helpers import audit_rows, events
 from conftest import owner_session
 from gateway_helpers import TEST_KEY, make_agent_session, make_person
+from kb_helpers import SEEN, checked
 from kb_tools_helpers import (  # noqa: F401  (kb_world is a fixture)
     EMBEDDING_KEY,
     KbWorld,
@@ -26,12 +27,14 @@ from vault_door_helpers import refusing_door
 from app.agents.models import ToolCall
 from app.core.db_roles import GATEWAY_ROLE
 from app.gateway import tokens
+from app.kb import facts
 from app.kb.models import KbEntry
+from app.metrics.overview import iso
 from app.vault.door import use_door
 
 VIEW = {
     "id", "title", "type", "group", "servers", "tags", "author_type", "state", "stale", "last_verified_at",
-    "updated_at",
+    "updated_at", "facts_as_of",
 }  # fmt: skip
 TOKEN = "ghp_" + "aB3dE6gH9jK2" * 3  # a token's shape, and nobody's
 MASKED = "[SECRET-LIKE]"
@@ -143,6 +146,7 @@ async def test_a_result_has_exactly_these_fields(kb_world):
         "author_type": "human",
         "state": "verified",
         "stale": True,
+        "facts_as_of": None,
     }
     assert ours["last_verified_at"].startswith("2025-01-02T03:04:05")
     assert ours["updated_at"] is not None
@@ -325,9 +329,10 @@ async def test_kb_read_gives_the_whole_entry(kb_world):
     )
 
     assert not is_error
-    assert set(answer) == VIEW | {"version", "body"}
+    assert set(answer) == VIEW | {"version", "body", "facts"}
     assert {name: answer[name] for name in VIEW} == {name: found[name] for name in VIEW}
     assert (answer["author_type"], answer["version"], answer["body"]) == ("agent", 1, body)
+    assert (answer["facts_as_of"], answer["facts"]) == (None, None)
     row = (await tool_calls())[-1]
     assert (row.state, row.arguments, row.risk_class) == ("run", {"entry_id": str(entry.id)}, "platform_read")
     event = (await events("tool_call.run"))[-1]
@@ -338,6 +343,54 @@ async def test_kb_read_gives_the_whole_entry(kb_world):
         "version": 1,
         "truncated": False,
     }
+
+
+async def facts_read(world: KbWorld) -> None:
+    """The collector read web-1, and the backend's pass stored its facts."""
+    await checked(world.inventory.staging.id)
+    use_door(world.backend_door)
+    try:
+        assert await facts.run_pass() == 1
+    finally:
+        use_door(world.gateway_door)
+
+
+async def test_a_profile_is_found_and_read_by_its_facts(kb_world):
+    await facts_read(kb_world)
+    token = kb_world.inventory.operator_token
+
+    [found] = (await search(kb_world, "6.8.0-149-generic", token=token))["results"]
+    is_error, read = await kb_world.call(token, "kb_read", {"entry_id": found["id"]})
+
+    assert (found["title"], found["state"], found["matched_by"]) == ("web-1", "platform", ["words"])
+    assert "Kernel: 6.8.0-149-generic" in found["excerpt"]
+    assert not is_error
+    assert found["facts_as_of"] == read["facts_as_of"] == iso(SEEN)
+    assert read["body"] == ""
+    assert read["facts"][:2] == ["OS: Debian GNU/Linux 12 (bookworm)", "Kernel: 6.8.0-149-generic"]
+
+
+async def test_an_excerpt_shows_the_notes_unless_only_the_facts_hold_the_words(kb_world):
+    staging = kb_world.inventory.staging
+    await kb_world.write_entry(
+        staging.server_group_id,
+        type="server_profile",
+        title="The shop",
+        body="No space left on the disk. Runs bookworm.",
+        server_ids=[staging.id],
+    )
+    await facts_read(kb_world)
+    await model_on(kb_world.stub)
+    await kb_world.fill()
+
+    async def shown(query: str) -> tuple[list[str], str]:
+        [result] = (await search(kb_world, query))["results"]
+        return result["matched_by"], result["excerpt"]
+
+    notes = "No space left on the disk. Runs bookworm."
+    assert (await shown("bookworm"))[1] == notes  # in both
+    assert await shown("storage is full") == (["meaning"], notes)  # in neither
+    assert "Kernel: 6.8.0-149-generic" in (await shown("6.8.0-149-generic"))[1]
 
 
 async def test_everyone_reads_a_platform_entry(kb_world):

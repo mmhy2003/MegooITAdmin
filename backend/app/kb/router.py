@@ -37,6 +37,8 @@ router = APIRouter(prefix="/kb", tags=["knowledge base"], route_class=NoInputRou
 reader = Depends(require_kb_reader(scope=scope_of_entry))
 manager = Depends(require_kb_manager(scope=scope_of_entry))
 
+DETAIL_ALONE = set(EntryDetailOut.model_fields) - set(EntryOut.model_fields)
+
 
 def author_of(request: Request, user: User, access: Access) -> service.PersonAuthor:
     return service.PersonAuthor(user=user, access=access, source=source_of(request, auth_method="password", mfa=True))
@@ -107,7 +109,7 @@ async def verify_entry(
 ) -> EntryOut:
     await service.verify(db, author_of(request, user, access), entry_id, body.version)
     detail = await service.read_entry(db, access, entry_id)
-    return EntryOut(**detail.model_dump(exclude={"body"}))
+    return EntryOut(**detail.model_dump(exclude=DETAIL_ALONE))
 
 
 @router.post("/entries/{entry_id}/restore", dependencies=[manager, audited(actions.KB_ENTRY_RESTORED)])

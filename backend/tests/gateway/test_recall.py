@@ -139,6 +139,15 @@ async def test_a_profile_gives_only_what_it_has(kb_world):
     ]
 
 
+async def test_a_profile_never_gives_the_facts_of_a_server_it_let_go(kb_world):
+    was, now = [await staging_server(kb_world, f"app-{n}") for n in (1, 2)]
+    await write_facts(await write_profile(kb_world, now, "Runs the shop."), was, "OS: Debian 13")
+
+    [entry] = await recall(kb_world, "hello", servers=["app-2"])
+
+    assert entry["text"] == "Notes:\nRuns the shop."
+
+
 async def test_hello_gives_nothing(kb_world):
     await write_fix(kb_world, "Hello", body="Hello, please check the server.")
     await model_on(kb_world.stub)

@@ -1,12 +1,18 @@
 """A server that moves to another group or is deleted leaves its entries: its links go, and a server profile left
-without its server stays in its group as a normal entry."""
+without its server stays in its group as a normal entry, without the facts. One whose notes nobody wrote goes with its
+server, and the next pass over the facts gives a moved server a new one."""
+
+from uuid import UUID
 
 import pytest
-from auth_helpers import make_group, make_server, signed_in
-from kb_helpers import draft, entry_server_ids, person_author, save_as
+from approvals_helpers import as_role
+from auth_helpers import events, make_group, make_server, signed_in
+from kb_helpers import draft, entry_server_ids, monitored, person_author, save_as
+from sqlalchemy import select
 
 from app.core.db import SessionLocal
-from app.kb import service
+from app.kb import facts, service
+from app.kb.actions import KB_ENTRY_DELETED
 from app.kb.models import KbEntry
 
 OWNER = "owner@example.com"
@@ -104,3 +110,95 @@ async def test_a_profile_still_names_one_server_when_created_and_at_most_one_whe
     )
     assert (changed.status_code, changed.json()["detail"]) == (422, "profile_needs_one_server")
     assert (await stored(world["profile"])).current_version == 1
+
+
+async def profile_of(server_id) -> KbEntry | None:
+    async with SessionLocal() as db:
+        return await db.scalar(select(KbEntry).where(KbEntry.profile_server_id == server_id))
+
+
+async def leave(world, server_id, how: str) -> None:
+    """Moves the server to group B, or deletes it."""
+    server = f"/api/servers/{server_id}"
+    if how == "moved":
+        response = await world["client"].patch(server, json={"group_id": str(world["b"])})
+    else:
+        response = await world["client"].delete(server)
+    assert response.is_success, response.text
+
+
+async def found(world, word: str) -> list[str]:
+    answer = (await world["client"].get("/api/kb/entries", params={"q": word})).json()
+    return [item["id"] for item in answer["items"]]
+
+
+async def with_notes(world, name: str) -> tuple[UUID, dict]:
+    """A monitored server of group A with facts, and its automatic profile in which the Owner wrote notes."""
+    server = await monitored(world["a"], name)
+    assert await facts.run_pass() == 1
+    profile = await profile_of(server.id)
+    notes = {"title": name, "body": "Restart nginx last.", "server_ids": [str(server.id)], "base_version": 1}
+    saved = await world["client"].put(f"/api/kb/entries/{profile.id}", json=notes)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["facts"] is not None
+    return server.id, saved.json()
+
+
+async def test_a_moved_server_leaves_its_notes_and_takes_no_facts(world):
+    server_id, before = await with_notes(world, "app-01")
+
+    await leave(world, server_id, "moved")
+
+    after = await read(world["client"], before["id"])
+    assert (after["body"], after["facts"], after["servers"]) == ("Restart nginx last.", None, [])
+    kept = ("group_id", "state", "current_version", "updated_at", "last_verified")
+    assert {name: after[name] for name in kept} == {name: before[name] for name in kept}
+    assert await as_role("SELECT count(*) FROM kb_facts") == 0
+    assert await events(KB_ENTRY_DELETED) == []
+
+    assert await facts.run_pass() == 1
+    new = await read(world["client"], (await profile_of(server_id)).id)
+    assert new["id"] != before["id"]
+    assert (new["group_id"], new["body"], new["state"]) == (str(world["b"]), "", "platform")
+    assert new["facts"]["lines"] == before["facts"]["lines"]
+
+
+@pytest.mark.parametrize("how", ["moved", "deleted"])
+async def test_the_old_profile_is_no_longer_found_by_its_facts(world, how):
+    server_id, profile = await with_notes(world, "app-01")
+    assert await found(world, "bookworm") == await found(world, "restart") == [profile["id"]]
+
+    await leave(world, server_id, how)
+
+    assert await found(world, "bookworm") == []
+    assert await found(world, "restart") == [profile["id"]]
+
+
+@pytest.mark.parametrize("how", ["moved", "deleted"])
+async def test_an_empty_automatic_profile_goes_with_its_server(world, how):
+    server = await monitored(world["a"], "app-01")
+    assert await facts.run_pass() == 1
+    old = await profile_of(server.id)
+
+    await leave(world, server.id, how)
+
+    assert await stored(old.id) is None
+    [deleted] = await events(KB_ENTRY_DELETED)
+    assert (deleted.actor_type, deleted.actor_name) == ("system", "backend")
+    assert (deleted.target_id, deleted.target_name) == (str(old.id), "app-01")
+    assert deleted.context["server_group_id"] == str(world["a"])
+    assert deleted.change["servers"] == {"before": ["app-01"], "after": None}
+    assert await facts.run_pass() == (1 if how == "moved" else 0)
+    new = await profile_of(server.id)
+    assert (None if new is None else new.server_group_id) == (world["b"] if how == "moved" else None)
+
+
+async def test_a_moved_server_takes_its_facts_off_an_entry_that_let_it_go(world):
+    server_id, profile = await with_notes(world, "app-01")
+    unlinked = {"title": "app-01", "body": "Restart nginx last.", "server_ids": [], "base_version": 2}
+    assert (await world["client"].put(f"/api/kb/entries/{profile['id']}", json=unlinked)).status_code == 200
+
+    await leave(world, server_id, "moved")
+
+    assert await as_role("SELECT count(*) FROM kb_facts") == 0
+    assert (await stored(profile["id"])).server_group_id == world["a"]

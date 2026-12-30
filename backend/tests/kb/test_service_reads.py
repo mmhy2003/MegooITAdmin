@@ -1,18 +1,19 @@
 """The service's reads: the entries a person may read, the list's filters and pages, an entry and its versions, the
 stale rule, who may manage an entry, and the review queue of the groups a person manages."""
 
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from auth_helpers import add_grant, make_group, make_server, make_user
 from fastapi import HTTPException
-from kb_helpers import agent_author, draft, make_summary, person_author, save_as
-from sqlalchemy import delete, select
+from kb_helpers import SEEN, agent_author, draft, make_summary, monitored, person_author, save_as
+from sqlalchemy import delete, event, select
 
-from app.core.db import SessionLocal
+from app.core.db import SessionLocal, engine
 from app.inventory.models import Server
-from app.kb import service
+from app.kb import facts, service
 from app.kb import stale as stale_rule
 from app.kb.models import KbEntry
 from app.kb.service import EntryFilters
@@ -330,3 +331,58 @@ async def test_the_review_queue(world, clock):
         assert not {old_summary.id, summary.id} & {e.id for e in queue.unreviewed + queue.stale}
     assert (of_operator.unreviewed, of_operator.stale) == ([], [])
     assert (of_auditor.unreviewed, of_auditor.stale) == ([], [])
+
+
+@contextmanager
+def queries():
+    """The statements the app's engine runs inside the block."""
+    ran: list[str] = []
+
+    def keep(connection, cursor, statement, *_):
+        ran.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", keep)
+    try:
+        yield ran
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", keep)
+
+
+async def test_the_list_flags_old_facts_with_one_query_for_them_all(world, clock):
+    await monitored(world["a"], "app-1")
+    await facts.run_pass()
+    clock.now = SEEN + timedelta(days=4)
+    with queries() as of_one:
+        [profile] = (await listed(world, "owner")).items
+    await monitored(world["a"], "app-2")
+    await facts.run_pass()
+    for n in range(3):
+        await create(world["authors"]["admin_a"], world["a"], title=f"Runbook {n}")
+
+    with queries() as of_five:
+        flags = {item.title: item.facts_out_of_date for item in (await listed(world, "owner")).items}
+
+    assert profile.facts_out_of_date
+    assert flags == {"app-1": True, "app-2": True, "Runbook 0": False, "Runbook 1": False, "Runbook 2": False}
+    assert len(of_one) == len(of_five)
+    assert len([query for query in of_five if "kb_facts" in query]) == 1
+
+
+async def test_a_profile_never_shows_the_facts_of_a_server_it_let_go(world, clock):
+    """They stay on the old entry until the next pass, also when it is another server's profile now."""
+    app = await monitored(world["a"], "app-1")
+    admin = world["authors"]["admin_a"]
+    profile = await create(admin, world["a"], "server_profile", server_ids=[app.id])
+    await facts.run_pass()
+    clock.now = SEEN + timedelta(days=4)
+
+    async def shown() -> tuple[bool, bool]:
+        async with SessionLocal() as db:
+            read = await service.read_entry(db, access(world, "admin_a"), profile.id)
+        return read.facts is not None, read.facts_out_of_date
+
+    assert await shown() == (True, True)
+    await save_as(admin, service.change, profile.id, draft(server_ids=[world["db"]]), 1)
+    assert await shown() == (False, False)
+    await save_as(admin, service.change, profile.id, draft(), 2)
+    assert await shown() == (False, False)

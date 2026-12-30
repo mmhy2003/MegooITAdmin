@@ -4,8 +4,7 @@ changed."""
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
-from typing import Any
+from datetime import datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -13,28 +12,18 @@ from approvals_helpers import as_role
 from auth_helpers import add_grant, events, make_group, make_server, make_user
 from conftest import owner_session
 from executor_helpers import stored_secret
-from kb_helpers import draft, entry_server_ids, person_author, save_as
+from kb_helpers import SEEN, checked, draft, entry_server_ids, monitored, person_author, save_as
 from sqlalchemy import func, select
 from vault_door_helpers import refusing_door
 
 from app.checks.models import Container, ServerCheck
 from app.core.db import SessionLocal
-from app.inventory.models import Server, ServerStatus
+from app.inventory.models import ServerStatus
 from app.kb import facts, loops, service
 from app.kb.actions import KB_ENTRY_CREATED, KB_ENTRY_FACTS_CHANGED
 from app.kb.models import KbEntry, KbFacts, KbVersion
 from app.vault.door import VaultDoor, use_door
 
-GIB = 1024**3
-SEEN = datetime(2026, 12, 30, 9, 0, tzinfo=UTC)
-SYSTEM = {
-    "os": "Debian GNU/Linux 12 (bookworm)",
-    "kernel": "6.8.0-149-generic",
-    "cpus": 4,
-    "memory_bytes": 16 * GIB,
-    "disks": [{"mount": "/", "size_bytes": 100 * GIB}],
-    "ports": [22, 443],
-}
 SYSTEM_LABELS = ["OS", "Kernel", "CPUs", "Memory", "Disks", "Listening TCP ports"]
 KEY = "correct-horse-battery"
 TOKEN = "ghp_" + "aB3dE6gH9jK2" * 3  # a token's shape, and nobody's
@@ -47,28 +36,6 @@ async def world(vault_door):
     ada, _ = await make_user(email="ada@example.com", name="Ada Admin", platform_role=None)
     await add_grant(ada.id, group.id, "admin")
     return {"group": group.id, "web": await monitored(group.id, "web-01"), "ada": ada}
-
-
-async def monitored(group_id: UUID, name: str, *, os: str = "linux", state: str = "reachable") -> Server:
-    """A server the collector has a status and a good `system` check of."""
-    server = await make_server(group_id, name, os=os)
-    reason = {"reachable": None, "unreachable": "unreachable", "not_monitored": "host_key_not_pinned"}[state]
-    async with owner_session() as db:
-        db.add(ServerStatus(server_id=server.id, state=state, reason=reason))
-        await db.commit()
-    await checked(server.id)
-    return server
-
-
-async def checked(server_id: UUID, at: datetime = SEEN, **over: Any) -> None:
-    """The server's `system` check answered at `at`. `over` replaces fields of what it told."""
-    async with owner_session() as db:
-        await db.merge(
-            ServerCheck(
-                server_id=server_id, kind="system", status="ok", checked_at=at, data=SYSTEM | over, data_at=at
-            )
-        )
-        await db.commit()
 
 
 async def runs(server_id: UUID, name: str, image: str = "nginx:1.27") -> None:

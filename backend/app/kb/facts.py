@@ -1,6 +1,7 @@
 """The servers' facts: every monitored Linux server has a server profile, whose facts the platform keeps fresh from
 the collector's stored checks. A loop looks for servers whose facts are old. It gives a server without a profile one
-with empty notes, and never changes an entry's notes, version, state or date.
+with empty notes, and never changes an entry's notes, version, state or date. A server that moves to another group or is
+deleted leaves its profile without the facts.
 
 Facts are what a server told, so they are redacted against the group's secrets, and their secret-like text masked,
 before they are stored. The vault door is asked only when they changed. While it does not answer, nothing is stored and
@@ -165,6 +166,22 @@ def _event(entry: KbEntry, labels: Sequence[str]) -> Event:
         context={"server_group_id": str(entry.server_group_id)},
         change={"labels": list(labels)},
     )
+
+
+async def leave(db: AsyncSession, server_id: UUID) -> list[Event]:
+    """Takes the facts off the profile of a server that moves to another group or is deleted; the caller holds the
+    server's row and has not removed its links yet. A profile the platform made and nobody wrote notes in is deleted;
+    any other keeps its notes and is no longer found by the facts. Gives the events for the caller to record last."""
+    await db.execute(delete(KbFacts).where(KbFacts.server_id == server_id))
+    entry = await db.scalar(select(KbEntry).where(KbEntry.profile_server_id == server_id).with_for_update())
+    if entry is None:
+        return []
+    body = (await service.current_bodies(db, [entry]))[entry.id]
+    if entry.state == "platform" and not body:
+        return [await service.remove(db, PlatformAuthor(), entry)]
+    entry.search = search.vector_of(entry.title, entry.tags, body)
+    await db.flush()
+    return []
 
 
 class FactsLoop:

@@ -6,10 +6,13 @@ import pytest
 from alerts_helpers import alerts_of, make_rule
 from auth_helpers import actions, add_grant, events, make_group, make_server, signed_in
 from conftest import owner_session
+from kb_helpers import monitored
 from sqlalchemy import func, select, update
 
 from app.alerts.models import Alert, AlertRule
 from app.inventory.models import Server, ServerStatus, ServerTag
+from app.kb import facts
+from app.kb.models import KbEntry, KbFacts
 from app.ssh import hostkeys
 
 OWNER = "owner@example.com"
@@ -126,6 +129,22 @@ async def test_removing_a_server_removes_its_monitoring_state(api, clock):
             select(func.count()).select_from(ServerStatus).where(ServerStatus.server_id == server.id)
         )
     assert left == 0
+
+
+async def test_removing_a_server_removes_its_automatic_profile_and_facts(api, clock):
+    staging = await make_group("staging")
+    server = await monitored(staging.id, "db-01")
+    assert await facts.run_pass() == 1
+
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        response = await owner.delete(f"/api/servers/{server.id}")
+
+    assert response.status_code == 204, response.text
+    async with owner_session() as session:
+        for table in (KbEntry, KbFacts):
+            assert await session.scalar(select(func.count()).select_from(table)) == 0
+    recorded = [action for action in await actions() if action in ("kb_entry.deleted", "server.deleted")]
+    assert recorded == ["kb_entry.deleted", "server.deleted"]
 
 
 async def test_a_server_without_role_or_tags_records_no_role(api, clock):

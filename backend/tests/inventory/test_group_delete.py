@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from alerts_helpers import make_rule
 from auth_helpers import actions, add_grant, events, make_group, make_server, make_user, sign_in
-from kb_helpers import draft, person_author, save_as
+from kb_helpers import draft, monitored, person_author, save_as
 from sqlalchemy import func, select
 from vault_helpers import make_secret
 
@@ -13,6 +13,7 @@ from app.access.permissions import GRANT_FIELDS, Permission
 from app.auth.models import User
 from app.core.db import SessionLocal
 from app.inventory.models import Server, ServerGroup
+from app.kb import facts
 from app.kb import service as kb_service
 from conftest import owner_session
 
@@ -164,6 +165,19 @@ async def test_a_group_with_kb_entries_cannot_be_deleted(api, clock, vault_door)
     assert (response.status_code, response.json()) == (409, {"detail": "group_has_kb_entries"})
     assert await group_exists(staging.id)
     assert await group_events() == []
+
+
+async def test_a_group_whose_deleted_server_had_an_automatic_profile_can_be_deleted(api, clock):
+    await owner(api, clock)
+    staging = await make_group("staging")
+    server = await monitored(staging.id, "web-01")
+    assert await facts.run_pass() == 1
+    assert (await api.delete(f"/api/servers/{server.id}")).status_code == 204
+
+    response = await api.delete(f"/api/server-groups/{staging.id}")
+
+    assert response.status_code == 204, response.text
+    assert not await group_exists(staging.id)
 
 
 async def test_only_an_owner_deletes(api, clock):

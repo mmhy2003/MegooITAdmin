@@ -146,7 +146,7 @@ async def recall(
     profiles = [entry for entry in profiles if (entry.id, entry.current_version) not in given]
     entries = [*profiles, *resolutions]
     bodies = await service.current_bodies(db, entries)
-    facts = await service.facts_of(db, [entry.id for entry in profiles])
+    facts = await service.current_facts(db, profiles)
     found = []
     for out in await service.outs(db, identity.access, entries, now):
         text = bodies[out.id]

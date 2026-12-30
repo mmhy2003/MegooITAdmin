@@ -38,13 +38,15 @@ from app.kb.schemas import (
     EntryOut,
     EntryPageOut,
     ExcerptPiece,
+    FactLine,
+    FactsOut,
     ReviewOut,
     ServerRef,
     VerificationOut,
     VersionDetailOut,
     VersionOut,
 )
-from app.kb.stale import is_stale, stale
+from app.kb.stale import facts_out_of_date, is_stale, stale
 from app.kb.terms import excerpt, terms_of
 
 PAGE = 100
@@ -164,7 +166,11 @@ async def restore(db: AsyncSession, person: PersonAuthor, entry_id: UUID, versio
 
 async def delete(db: AsyncSession, person: PersonAuthor, entry_id: UUID) -> None:
     """Deletes the entry; its versions and links go with it."""
-    entry = await _locked(db, entry_id)
+    await record(db, await remove(db, person, await _locked(db, entry_id)))
+
+
+async def remove(db: AsyncSession, author: Author, entry: KbEntry) -> Event:
+    """Deletes the entry, which the caller has locked, and gives its event for the caller to record last."""
     servers = await db.scalars(
         select(Server.name)
         .join(KbEntryServer, KbEntryServer.server_id == Server.id)
@@ -182,7 +188,7 @@ async def delete(db: AsyncSession, person: PersonAuthor, entry_id: UUID) -> None
     }
     await db.delete(entry)
     await db.flush()
-    await record(db, _event(actions.KB_ENTRY_DELETED, person, entry, changes(before, {})))
+    return _event(actions.KB_ENTRY_DELETED, author, entry, changes(before, {}))
 
 
 async def _locked(db: AsyncSession, entry_id: UUID) -> KbEntry:
@@ -436,10 +442,18 @@ def has_notes() -> ColumnElement[bool]:
 
 
 async def facts_of(db: AsyncSession, entry_ids: Sequence[UUID]) -> dict[UUID, KbFacts]:
-    """The facts of the server profiles that have some, by entry ID."""
+    """The facts stored with the server profiles that have some, by entry ID. They may be of a server that the entry
+    was about before: current_facts() leaves those out."""
     if not entry_ids:
         return {}
     return {facts.entry_id: facts for facts in await db.scalars(select(KbFacts).where(KbFacts.entry_id.in_(entry_ids)))}
+
+
+async def current_facts(db: AsyncSession, entries: Sequence[KbEntry]) -> dict[UUID, KbFacts]:
+    """The facts of the servers the entries are profiles of now, by entry ID."""
+    stored = await facts_of(db, [entry.id for entry in entries])
+    about = {entry.id: entry.profile_server_id for entry in entries}
+    return {entry_id: facts for entry_id, facts in stored.items() if facts.server_id == about[entry_id]}
 
 
 async def review_queue(db: AsyncSession, access: Access) -> ReviewOut:
@@ -465,11 +479,24 @@ async def review_queue(db: AsyncSession, access: Access) -> ReviewOut:
 
 
 async def read_entry(db: AsyncSession, access: Access, entry_id: UUID) -> EntryDetailOut:
-    """The entry with its current body. One the person may not read answers 404, as a missing one."""
+    """The entry with its current body, and a profile's facts. One the person may not read answers 404, as a missing
+    one."""
     entry = await _readable_entry(db, access, entry_id)
-    [out] = await outs(db, access, [entry], clock.now())
+    now = clock.now()
+    [out] = await outs(db, access, [entry], now)
     current = await db.get(KbVersion, (entry.id, entry.current_version))
-    return EntryDetailOut(**out.model_dump(), body=current.body)
+    facts = (await current_facts(db, [entry])).get(entry.id)
+    shown = None if facts is None else _facts_out(facts, now)
+    return EntryDetailOut(**out.model_dump(), body=current.body, facts=shown)
+
+
+def _facts_out(facts: KbFacts, now: datetime) -> FactsOut:
+    return FactsOut(
+        lines=[FactLine(label=label, value=value) for label, value in facts.data["lines"]],
+        at=facts.data_at,
+        refreshed_at=facts.refreshed_at,
+        out_of_date=facts_out_of_date(facts.data_at, now),
+    )
 
 
 async def list_versions(db: AsyncSession, access: Access, entry_id: UUID) -> list[VersionOut]:
@@ -527,7 +554,7 @@ def _version_fields(version: KbVersion, existing: set[str]) -> dict[str, Any]:
 
 
 async def outs(db: AsyncSession, access: Access, entries: list[KbEntry], now: datetime) -> list[EntryOut]:
-    """The entries' answers, in their order, with what each needs read in three queries for them all."""
+    """The entries' answers, in their order, with what each needs read in four queries for them all."""
     if not entries:
         return []
     ids = [entry.id for entry in entries]
@@ -549,6 +576,7 @@ async def outs(db: AsyncSession, access: Access, entries: list[KbEntry], now: da
     )
     for entry_id, server_id, name in linked:
         servers[entry_id].append(ServerRef(id=server_id, name=name))
+    facts = await current_facts(db, entries)
     return [
         _out(
             entry,
@@ -556,6 +584,7 @@ async def outs(db: AsyncSession, access: Access, entries: list[KbEntry], now: da
             servers[entry.id],
             versions[(entry.id, entry.current_version)],
             versions.get((entry.id, entry.last_verified_version)),
+            facts.get(entry.id),
             access,
             now,
         )
@@ -569,6 +598,7 @@ def _out(
     servers: list[ServerRef],
     author_version: KbVersion,
     verified_version: KbVersion | None,
+    facts: KbFacts | None,
     access: Access,
     now: datetime,
 ) -> EntryOut:
@@ -591,6 +621,7 @@ def _out(
         servers=servers,
         state=entry.state,
         stale=is_stale(entry, now),
+        facts_out_of_date=facts is not None and facts_out_of_date(facts.data_at, now),
         last_verified=last_verified,
         current_version=entry.current_version,
         author_type=author_version.author_type,
