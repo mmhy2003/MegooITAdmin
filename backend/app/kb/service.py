@@ -20,6 +20,7 @@ from sqlalchemy import ColumnElement, and_, exists, func, or_, select, true, tup
 from sqlalchemy import delete as delete_rows
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.access.deps import NOT_FOUND
 from app.access.permissions import Access, GroupRole
@@ -29,8 +30,8 @@ from app.audit.search import escape
 from app.auth import clock
 from app.auth.models import User
 from app.inventory.models import Server, ServerGroup
-from app.kb import actions, evidence, redaction, search
-from app.kb.models import SUMMARY, KbEntry, KbEntryServer, KbFacts, KbVersion
+from app.kb import actions, evidence, proof, redaction, search
+from app.kb.models import SUMMARY, KbEntry, KbEntryServer, KbFacts, KbVersion, KbWorked
 from app.kb.schemas import (
     MAX_SERVERS,
     EntryDetailOut,
@@ -42,6 +43,7 @@ from app.kb.schemas import (
     FactsOut,
     ReviewOut,
     ServerRef,
+    SessionRef,
     VerificationOut,
     VersionDetailOut,
     VersionOut,
@@ -457,14 +459,15 @@ async def current_facts(db: AsyncSession, entries: Sequence[KbEntry]) -> dict[UU
 
 
 async def review_queue(db: AsyncSession, access: Access) -> ReviewOut:
-    """The unreviewed entries (newest first) and the stale ones (oldest verification first) of the groups the person
-    manages, and platform entries for an Owner. Interaction summaries never wait here."""
+    """The unreviewed entries (newest first), the stale ones (oldest verification first) and the resolutions ready to
+    be promoted (the most often worked first) of the groups the person manages, and platform entries for an Owner.
+    Interaction summaries never wait here."""
     if access.is_owner:
         managed: ColumnElement[bool] = true()
     else:
         groups = [group_id for group_id, grant in access.groups.items() if grant.role == GroupRole.ADMIN]
         if not groups:
-            return ReviewOut(unreviewed=[], stale=[])
+            return ReviewOut(unreviewed=[], stale=[], ready_to_promote=[])
         managed = KbEntry.server_group_id.in_(groups)
     now = clock.now()
     queued = select(KbEntry).where(managed, KbEntry.type != SUMMARY)
@@ -472,22 +475,43 @@ async def review_queue(db: AsyncSession, access: Access) -> ReviewOut:
         queued.where(KbEntry.state == "unreviewed").order_by(KbEntry.updated_at.desc(), KbEntry.id)
     )
     outdated = await db.scalars(queued.where(stale(now)).order_by(KbEntry.last_verified_at, KbEntry.id))
+    times = func.count().label("times")
+    often = (
+        select(KbWorked.entry_id, times).group_by(KbWorked.entry_id).having(times >= proof.PROMOTE_AFTER).subquery()
+    )
+    made = aliased(KbEntry)
+    ready = await db.scalars(
+        queued.join(often, often.c.entry_id == KbEntry.id)
+        .where(KbEntry.type == "resolution", ~exists().where(made.promoted_from_id == KbEntry.id))
+        .order_by(often.c.times.desc(), KbEntry.updated_at.desc(), KbEntry.id)
+    )
     return ReviewOut(
         unreviewed=await outs(db, access, list(unreviewed), now),
         stale=await outs(db, access, list(outdated), now),
+        ready_to_promote=await outs(db, access, list(ready), now),
     )
 
 
 async def read_entry(db: AsyncSession, access: Access, entry_id: UUID) -> EntryDetailOut:
-    """The entry with its current body, and a profile's facts. One the person may not read answers 404, as a missing
-    one."""
+    """The entry with its current body, a profile's facts, the proof behind a resolution and a summary's session. One
+    the person may not read answers 404, as a missing one."""
     entry = await _readable_entry(db, access, entry_id)
     now = clock.now()
     [out] = await outs(db, access, [entry], now)
     current = await db.get(KbVersion, (entry.id, entry.current_version))
     facts = (await current_facts(db, [entry])).get(entry.id)
     shown = None if facts is None else _facts_out(facts, now)
-    return EntryDetailOut(**out.model_dump(), body=current.body, facts=shown)
+    session = None if entry.agent_session_id is None else await db.get(AgentSession, entry.agent_session_id)
+    return EntryDetailOut(
+        **out.model_dump(),
+        body=current.body,
+        facts=shown,
+        worked=await proof.worked(db, access, entry.id),
+        commands=await proof.commands(db, access, entry.id),
+        agent_session=None
+        if session is None
+        else SessionRef(id=session.id, title=session.title, ended_at=session.ended_at),
+    )
 
 
 def _facts_out(facts: KbFacts, now: datetime) -> FactsOut:
@@ -554,7 +578,7 @@ def _version_fields(version: KbVersion, existing: set[str]) -> dict[str, Any]:
 
 
 async def outs(db: AsyncSession, access: Access, entries: list[KbEntry], now: datetime) -> list[EntryOut]:
-    """The entries' answers, in their order, with what each needs read in four queries for them all."""
+    """The entries' answers, in their order, with what each needs read in five queries for them all."""
     if not entries:
         return []
     ids = [entry.id for entry in entries]
@@ -577,6 +601,7 @@ async def outs(db: AsyncSession, access: Access, entries: list[KbEntry], now: da
     for entry_id, server_id, name in linked:
         servers[entry_id].append(ServerRef(id=server_id, name=name))
     facts = await current_facts(db, entries)
+    worked = await proof.counts(db, ids)
     return [
         _out(
             entry,
@@ -585,6 +610,7 @@ async def outs(db: AsyncSession, access: Access, entries: list[KbEntry], now: da
             versions[(entry.id, entry.current_version)],
             versions.get((entry.id, entry.last_verified_version)),
             facts.get(entry.id),
+            worked.get(entry.id, 0),
             access,
             now,
         )
@@ -599,6 +625,7 @@ def _out(
     author_version: KbVersion,
     verified_version: KbVersion | None,
     facts: KbFacts | None,
+    worked_count: int,
     access: Access,
     now: datetime,
 ) -> EntryOut:
@@ -622,6 +649,7 @@ def _out(
         state=entry.state,
         stale=is_stale(entry, now),
         facts_out_of_date=facts is not None and facts_out_of_date(facts.data_at, now),
+        worked_count=worked_count,
         last_verified=last_verified,
         current_version=entry.current_version,
         author_type=author_version.author_type,

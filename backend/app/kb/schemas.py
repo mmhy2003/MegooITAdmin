@@ -95,6 +95,42 @@ class FactsOut(BaseModel):
     out_of_date: bool
 
 
+class WorkedOut(BaseModel):
+    """A session in which a resolution solved the problem. What the reader may not see is None: the server and its
+    group, and the session's ID."""
+
+    at: datetime
+    version: int
+    evidence: str
+    server: str | None
+    group: str | None
+    profile_name: str
+    agent_session_id: UUID | None
+
+
+class CommandOut(BaseModel):
+    """A command that ran for a resolution. `linked_version` is the entry's version when it was linked, `audit_event`
+    the number of the event of its end, None when the reader may not see that event."""
+
+    execution_id: UUID
+    server: str
+    command: str
+    exit_status: int | None
+    error: str | None
+    timed_out: bool | None
+    finished_at: datetime | None
+    linked_version: int
+    audit_event: int | None
+
+
+class SessionRef(BaseModel):
+    """The agent session an interaction summary is about."""
+
+    id: UUID
+    title: str | None
+    ended_at: datetime | None
+
+
 class EntryOut(BaseModel):
     id: UUID
     group_id: UUID | None
@@ -106,6 +142,7 @@ class EntryOut(BaseModel):
     state: EntryState
     stale: bool
     facts_out_of_date: bool  # false for an entry without facts
+    worked_count: int  # the sessions in which a resolution worked
     last_verified: VerificationOut | None
     current_version: int
     author_type: AuthorType
@@ -120,6 +157,9 @@ class EntryOut(BaseModel):
 class EntryDetailOut(EntryOut):
     body: str
     facts: FactsOut | None
+    worked: list[WorkedOut]  # newest first
+    commands: list[CommandOut]  # in the order they ran
+    agent_session: SessionRef | None  # of an interaction summary
 
 
 class SavedOut(EntryDetailOut):
@@ -164,3 +204,4 @@ class EntryPageOut(BaseModel):
 class ReviewOut(BaseModel):
     unreviewed: list[EntryOut]
     stale: list[EntryOut]
+    ready_to_promote: list[EntryOut]

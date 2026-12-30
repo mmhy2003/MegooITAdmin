@@ -7,9 +7,22 @@ from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from approvals_helpers import as_role as as_owner
 from auth_helpers import add_grant, events, make_group, make_server, make_user
 from executor_helpers import stored_secret
-from kb_helpers import SEEN, agent_author, checked, draft, make_summary, monitored, person_author, save_as
+from kb_helpers import (
+    SEEN,
+    agent_author,
+    checked,
+    draft,
+    link_commands,
+    make_summary,
+    make_worked,
+    monitored,
+    person_author,
+    ran,
+    save_as,
+)
 from secrets_helpers import person
 from vault_door_helpers import refusing_door
 
@@ -41,7 +54,15 @@ async def world(api, clock):
         await person_author(author), service.create, group.id, "resolution", draft(server_ids=[web.id])
     )
     await save_as(await agent_author(author), service.change, created.entry.id, draft(body="Port 80 was free."), 1)
-    return {"group": group.id, "web": web.id, "db": db1.id, "other": other.id, "far": far.id, "entry": created.entry.id}
+    return {
+        "group": group.id,
+        "server": web,
+        "web": web.id,
+        "db": db1.id,
+        "other": other.id,
+        "far": far.id,
+        "entry": created.entry.id,
+    }
 
 
 @asynccontextmanager
@@ -203,7 +224,8 @@ async def test_the_list_and_the_queue_filter_themselves(api, clock, world):
 
     assert [item["id"] for item in listed.json()["items"]] == [str(world["entry"])]
     assert [item["id"] for item in queue.json()["unreviewed"]] == [str(world["entry"])]
-    assert (hidden.json(), empty.json()) == ({"items": [], "has_more": False}, {"unreviewed": [], "stale": []})
+    assert hidden.json() == {"items": [], "has_more": False}
+    assert empty.json() == {"unreviewed": [], "stale": [], "ready_to_promote": []}
 
 
 async def test_a_search_answers_where_the_words_are(api, clock, world):
@@ -352,6 +374,61 @@ async def test_a_profile_answers_its_facts_as_lines(api, clock, world):
     assert datetime.fromisoformat(shown["refreshed_at"]).tzinfo is not None
     assert "facts" not in listed
     assert (resolution["facts"], resolution["facts_out_of_date"]) == (None, False)
+
+
+async def test_an_entry_answers_how_often_it_worked_and_the_commands_behind_it(api, clock, world):
+    async with as_role(api, clock, world, "admin") as (user, admin):
+        path = f"/api/kb/entries/{world['entry']}"
+        before = (await admin.get(path)).json()
+        session = (await agent_author(user)).session
+        execution_id, event = await ran(user, session.id, world["server"], "nginx -t")
+        await link_commands(world["entry"], execution_id, version=2)
+        await make_worked(world["entry"], session.id, world["server"], version=2)
+        [listed] = (await admin.get("/api/kb/entries")).json()["items"]
+        read = (await admin.get(path)).json()
+        verified = (await admin.post(f"{path}/verify", json={"version": 2})).json()
+
+    assert (before["worked_count"], before["worked"], before["commands"]) == (0, [], [])
+    assert before["agent_session"] is None
+    assert listed["worked_count"] == read["worked_count"] == verified["worked_count"] == 1
+    for entry in (listed, verified):
+        assert not {"worked", "commands", "agent_session"} & set(entry)
+    [worked] = read["worked"]
+    assert datetime.fromisoformat(worked.pop("at")).tzinfo is not None
+    assert worked == {
+        "version": 2,
+        "evidence": "The page answers 200 again.",
+        "server": "web-1",
+        "group": "kb routes",
+        "profile_name": "probe",
+        "agent_session_id": str(session.id),
+    }
+    [command] = read["commands"]
+    assert datetime.fromisoformat(command.pop("finished_at")).tzinfo is not None
+    assert command == {
+        "execution_id": str(execution_id),
+        "server": "web-1",
+        "command": "nginx -t",
+        "exit_status": 0,
+        "error": None,
+        "timed_out": False,
+        "linked_version": 2,
+        "audit_event": event.seq,
+    }
+
+
+async def test_a_summary_names_its_session(api, clock, world):
+    async with as_role(api, clock, world, "operator") as (user, reader):
+        summary = await make_summary(user, [world["group"]])
+        ended_at = await as_owner(
+            "UPDATE agent_sessions SET ended_at = now() WHERE id = :id RETURNING ended_at",
+            {"id": summary.agent_session_id},
+        )
+        read = (await reader.get(f"/api/kb/entries/{summary.id}")).json()
+
+    session = read["agent_session"]
+    assert datetime.fromisoformat(session.pop("ended_at")) == ended_at
+    assert session == {"id": str(summary.agent_session_id), "title": "How are the servers?"}
 
 
 @pytest.mark.parametrize(("seconds", "out_of_date"), [(0, False), (1, True)])

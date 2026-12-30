@@ -1,5 +1,5 @@
 """The service's review writes: an Admin verifies an entry's current version, restores an older one as a new version,
-and deletes an entry with its versions and links."""
+and deletes an entry with its versions and links. And the resolutions that worked twice wait for one to promote them."""
 
 import json
 
@@ -7,7 +7,7 @@ import pytest
 from auth_helpers import add_grant, events, make_group, make_server, make_user
 from conftest import owner_session
 from fastapi import HTTPException
-from kb_helpers import agent_author, draft, entry_server_ids, person_author, save_as
+from kb_helpers import agent_author, draft, entry_server_ids, make_worked, person_author, save_as
 from sqlalchemy import text
 
 from app.core.db import SessionLocal
@@ -24,7 +24,7 @@ async def world(vault_door, clock):
     db1 = await make_server(group.id, "db-1")
     admin, _ = await make_user(email="ada@example.com", name="Ada Admin", platform_role=None)
     await add_grant(admin.id, group.id, "admin")
-    return {"group": group.id, "web": web.id, "db": db1.id, "admin": admin}
+    return {"group": group.id, "server": web, "web": web.id, "db": db1.id, "admin": admin}
 
 
 async def version(entry_id, number) -> KbVersion:
@@ -269,3 +269,59 @@ async def test_a_review_write_of_a_missing_entry_is_not_found(world):
     ):
         error = await refused(call)
         assert (error.status_code, error.detail) == (404, "not_found")
+
+
+async def works(world, entry_id, times: int) -> None:
+    """The entry worked in so many new sessions of the Admin."""
+    for _ in range(times):
+        await make_worked(entry_id, (await agent_author(world["admin"])).session.id, world["server"])
+
+
+async def ready(user) -> list[tuple[str, int]]:
+    """The titles and counts of what waits for the person to promote it."""
+    access = (await person_author(user)).access
+    async with SessionLocal() as db:
+        queue = await service.review_queue(db, access)
+    return [(waiting.title, waiting.worked_count) for waiting in queue.ready_to_promote]
+
+
+async def test_a_resolution_that_worked_twice_waits_to_be_promoted(world, clock):
+    person = await person_author(world["admin"])
+
+    async def resolution(author, title, group_id=world["group"], type="resolution"):
+        clock.advance(minutes=1)
+        return (await save_as(author, service.create, group_id, type, draft(title=title))).entry.id
+
+    unreviewed = await resolution(await agent_author(world["admin"]), "Unreviewed")
+    await works(world, unreviewed, 1)
+    assert await ready(world["admin"]) == []  # once is not enough
+
+    await works(world, unreviewed, 1)
+    verified = await resolution(person, "Verified")
+    await works(world, verified, 2)
+    often = await resolution(person, "Worked most often")
+    await works(world, often, 3)
+    newest = await resolution(person, "Newest")
+    promoted = await resolution(person, "Has a runbook")
+    await works(world, promoted, 2)
+    runbook = await resolution(person, "The runbook", type="runbook")
+    await works(world, newest, 2)
+    async with owner_session() as db:
+        (await db.get(KbEntry, runbook)).promoted_from_id = promoted
+        await db.commit()
+
+    owner, _ = await make_user(email="olive@example.com", name="Olive Owner", platform_role="owner")
+    auditor, _ = await make_user(email="aud@example.com", name="Aud Auditor", platform_role="auditor")
+    operator, _ = await make_user(email="otto@example.com", name="Otto Operator", platform_role=None)
+    await add_grant(operator.id, world["group"], "operator")
+    other_admin, _ = await make_user(email="bea@example.com", name="Bea Admin", platform_role=None)
+    await add_grant(other_admin.id, (await make_group("kb elsewhere")).id, "admin")
+    platform = await resolution(await person_author(owner), "Of the platform", group_id=None)
+    await works(world, platform, 2)
+
+    # The most often worked first, then the newest updated.
+    waiting = [("Worked most often", 3), ("Newest", 2), ("Verified", 2), ("Unreviewed", 2)]
+    assert await ready(world["admin"]) == waiting
+    assert await ready(owner) == [waiting[0], ("Of the platform", 2), *waiting[1:]]
+    for person_without in (auditor, operator, other_admin):
+        assert await ready(person_without) == []
