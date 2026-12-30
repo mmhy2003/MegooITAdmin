@@ -1,4 +1,4 @@
-from app.kb.terms import EXCERPT, MAX_TERMS, excerpt, searchable, terms_of
+from app.kb.terms import EXCERPT, MAX_TERMS, excerpt, is_code, searchable, terms_of
 
 
 def text_of(pieces):
@@ -26,6 +26,12 @@ def test_a_term_counts_once_and_only_punctuation_gives_none():
 
 def test_at_most_32_terms():
     assert len(terms_of(" ".join(f"w{n}" for n in range(50)))) == MAX_TERMS == 32
+
+
+def test_a_bare_number_is_no_code():
+    assert {term.text: is_code(term) for term in terms_of("ORA-12541 ENOSPC 90 10.0.0.5 disk")} == {
+        "ora 12541": True, "enospc": True, "90": False, "10 0 0 5": False, "disk": False,
+    }
 
 
 def test_words_of_other_scripts_are_kept():
