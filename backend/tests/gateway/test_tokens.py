@@ -1,5 +1,7 @@
-"""A session token: an agent session's ID signed with the gateway's key."""
+"""A session token: an agent session's ID, and its purpose when it is not the agent's, signed with the gateway's key."""
 
+import hashlib
+import hmac
 from uuid import UUID, uuid4
 
 import pytest
@@ -15,11 +17,34 @@ def _settings(key):
     return Settings(database_url=URL, gateway_session_key=key)
 
 
-def test_a_made_token_gives_its_session_back():
+@pytest.mark.parametrize("purpose", tokens.PURPOSES)
+def test_a_made_token_gives_its_session_and_purpose_back(purpose):
     session_id = uuid4()
-    token = tokens.make(KEY, session_id)
+    token = tokens.make(KEY, session_id, purpose)
     assert token.startswith(f"{session_id}.")
-    assert tokens.session_of(KEY, token) == session_id
+    assert tokens.read(KEY, token) == (session_id, purpose)
+
+
+def test_an_agents_token_keeps_the_form_it_had_before_purposes():
+    session_id = uuid4()
+    mac = hmac.new(KEY.encode(), b"megooitadmin.gateway.session.v1:" + str(session_id).encode(), hashlib.sha256)
+    assert tokens.make(KEY, session_id) == tokens.make(KEY, session_id, "agent") == f"{session_id}.{mac.hexdigest()}"
+
+
+def test_a_purpose_cannot_be_changed():
+    token = tokens.make(KEY, uuid4(), "platform")
+    session_id, _, mac = token.split(".")
+    assert tokens.read(KEY, token.replace("platform", "write_up")) is None
+    assert tokens.read(KEY, f"{session_id}.{mac}") is None
+
+
+def _signed(left: str) -> str:
+    return f"{left}.{hmac.new(KEY.encode(), tokens.PREFIX + left.encode(), hashlib.sha256).hexdigest()}"
+
+
+@pytest.mark.parametrize("purpose", ["agent", "admin", ""])
+def test_a_named_purpose_that_no_token_has_is_refused_though_signed(purpose):
+    assert tokens.read(KEY, _signed(f"{uuid4()}.{purpose}")) is None
 
 
 def _bad_tokens():
@@ -44,7 +69,7 @@ BAD_TOKENS = _bad_tokens()
 
 @pytest.mark.parametrize("case", list(BAD_TOKENS))
 def test_a_bad_token_gives_no_session(case):
-    assert tokens.session_of(KEY, BAD_TOKENS[case]) is None
+    assert tokens.read(KEY, BAD_TOKENS[case]) is None
 
 
 @pytest.mark.parametrize("key", [None, "", "k" * 31])

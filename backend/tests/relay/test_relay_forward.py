@@ -11,7 +11,7 @@ from uuid import UUID
 
 import httpx
 import pytest
-from agents_helpers import make_profile, make_session
+from agents_helpers import make_profile, make_session, make_write_up
 from approvals_helpers import as_role
 from auth_helpers import audit_rows, events
 from gateway_helpers import make_agent_session, make_person, running
@@ -166,6 +166,28 @@ async def test_an_ended_session_is_refused(setup, relay_sessions, executor_sessi
     token = tokens.make(KEY, await make_agent_session(await make_person("ended@example.com"), ended=True))
 
     assert await refused(relay_sessions, executor_sessions, bearer(token)) == (403, {"error": "session_ended"})
+
+
+async def test_an_ended_session_is_served_while_its_write_up_runs(setup, relay_sessions, executor_sessions):
+    await as_role(
+        "UPDATE agent_sessions SET ended_at = now() WHERE id = :id RETURNING id", {"id": setup.session_id}
+    )
+    await make_write_up(setup.session_id, "failed")
+    await make_write_up(await make_agent_session(await make_person("other@example.com")))  # another session's
+
+    ended = (403, {"error": "session_ended"})
+    assert await refused(relay_sessions, executor_sessions, bearer(setup.token)) == ended
+    write_up_id = await make_write_up(setup.session_id)
+    async with relay(relay_sessions, executor_sessions) as client:
+        served = await client.post("/chat/completions", content=BODY, headers=bearer(setup.token))
+    await as_role(
+        "UPDATE agent_write_ups SET state = 'done', finished_at = now() WHERE id = :id RETURNING id",
+        {"id": write_up_id},
+    )
+
+    assert served.status_code == 200
+    assert await refused(relay_sessions, executor_sessions, bearer(setup.token)) == ended
+    assert len(setup.upstream.received) == 1
 
 
 async def test_a_disabled_person_is_refused(setup, relay_sessions, executor_sessions):

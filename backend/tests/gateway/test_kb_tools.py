@@ -110,7 +110,8 @@ async def test_a_model_in_trouble_leaves_the_search_by_words(kb_world, monkeypat
     if trouble == "down":
         kb_world.stub.status = 500
     elif trouble == "slow":
-        monkeypatch.setattr("app.gateway.tools.kb.QUERY_SECONDS", 0.2)
+        # Long enough to open the key and send the request, which takes 0.3 s in a new process.
+        monkeypatch.setattr("app.gateway.tools.kb.QUERY_SECONDS", 1)
         kb_world.stub.delay = 3
     else:
         use_door(refusing_door())

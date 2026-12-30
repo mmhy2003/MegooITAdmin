@@ -1,7 +1,7 @@
 """From a checked relay token to what the relay serves: the session's profile, its API base and when its key last
 changed. It also reads the profile's token budget and the session's usage count. It is read again at every request, so
-an ended session, a disabled person or a changed profile applies to the next one. Only the columns the relay's role may
-select are read, never a whole row."""
+an ended session, a disabled person or a changed profile applies to the next one. An ended session is still served
+while its write-up runs. Only the columns the relay's role may select are read, never a whole row."""
 
 from dataclasses import dataclass
 from datetime import datetime
@@ -10,7 +10,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.models import AgentProfile, AgentSession
+from app.agents.models import AgentProfile, AgentSession, AgentWriteUp
 from app.auth.models import User
 from app.relay import usage_count
 
@@ -52,7 +52,11 @@ async def served(db: AsyncSession, session_id: UUID) -> Served:
     if session is None:
         raise Refused(INVALID_TOKEN, 401)
     if session.ended_at is not None:
-        raise Refused(SESSION_ENDED, 403)
+        running = select(AgentWriteUp.session_id).where(
+            AgentWriteUp.session_id == session_id, AgentWriteUp.state == "running"
+        )
+        if await db.scalar(running) is None:
+            raise Refused(SESSION_ENDED, 403)
     disabled_at = await db.scalar(select(User.disabled_at).where(User.id == session.user_id))
     if disabled_at is not None:
         raise Refused(PERSON_DISABLED, 403)
