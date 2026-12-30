@@ -59,6 +59,8 @@ const STALE = entry("e-3", "Postgres profile", {
   last_verified: { at: "2026-01-10T00:00:00Z", by_name: "Ada", version: 1 },
 });
 
+const READY = entry("e-4", "Swap fills at night", { state: "verified", worked_count: 2 });
+
 let review: KbReview;
 let replace: ReturnType<typeof vi.fn>;
 
@@ -71,17 +73,21 @@ function mockApi() {
     if (path.startsWith("/kb/entries?") || path === "/kb/entries") return { items: [], has_more: false };
     const verify = /^\/kb\/entries\/([^/]+)\/verify$/.exec(path);
     if (verify) {
+      const at = { at: "2026-11-06T00:00:00Z", by_name: "Mona", version: 1 };
       review = {
         unreviewed: review.unreviewed.filter((e) => e.id !== verify[1]),
         stale: review.stale.filter((e) => e.id !== verify[1]),
-        ready_to_promote: [],
+        ready_to_promote: review.ready_to_promote.map((e) =>
+          e.id === verify[1] ? { ...e, state: "verified", last_verified: at } : e,
+        ),
       };
       return { ...FIRST, state: "verified" };
     }
     const read = /^\/kb\/entries\/([^/]+)$/.exec(path);
     if (read && init?.method === undefined) {
-      const found = [FIRST, SECOND, STALE].find((e) => e.id === read[1])!;
-      return { ...found, body: `Body of ${found.title}` };
+      const known = [...review.unreviewed, ...review.stale, ...review.ready_to_promote, FIRST, SECOND, STALE];
+      const found = known.find((e) => e.id === read[1])!;
+      return { ...found, body: `Body of ${found.title}`, promoted_to: null };
     }
     throw new Error(`unexpected ${path}`);
   });
@@ -176,6 +182,66 @@ describe("ReviewQueue", () => {
     expect(within(tab).getByText("2")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: new RegExp(SECOND.title) })).toHaveAttribute("aria-current", "true");
     expect(await within(pane()).findByRole("heading", { name: SECOND.title })).toBeInTheDocument();
+  });
+
+  it("lists the resolutions ready to promote last, and offers to promote the selected one", async () => {
+    review = { ...review, ready_to_promote: [READY] };
+    const user = userEvent.setup();
+    render(<KbPage />);
+
+    const ready = await screen.findByRole("list", { name: "Ready to promote" });
+    expect(screen.getAllByRole("list").map((list) => list.getAttribute("aria-label"))).toEqual([
+      "Unreviewed",
+      "Verified long ago",
+      "Ready to promote",
+    ]);
+    await user.click(within(ready).getByRole("button", { name: new RegExp(READY.title) }));
+    expect(replace).toHaveBeenLastCalledWith("/knowledge-base?view=review&entry=e-4", { scroll: false });
+    expect(await within(pane()).findByRole("link", { name: "Promote to runbook" })).toHaveAttribute(
+      "href",
+      "/knowledge-base/new?from=e-4",
+    );
+    expect(within(pane()).getByRole("button", { name: "Verify again" })).toBeInTheDocument();
+  });
+
+  it("shows an entry of two lists once, in the first", async () => {
+    const both = { ...FIRST, worked_count: 2 };
+    review = { unreviewed: [both, SECOND], stale: [STALE], ready_to_promote: [both, READY] };
+    render(<KbPage />);
+
+    const ready = await screen.findByRole("list", { name: "Ready to promote" });
+    expect(within(ready).getAllByRole("button")).toHaveLength(1);
+    expect(within(ready).getByRole("button")).toHaveTextContent(READY.title);
+    const unreviewed = screen.getByRole("list", { name: "Unreviewed" });
+    expect(within(unreviewed).getByRole("button", { name: new RegExp(FIRST.title) })).toBeInTheDocument();
+    const tab = screen.getByRole("tab", { name: /Review queue/ });
+    expect(within(tab).getByText("4")).toBeInTheDocument();
+  });
+
+  it("is not empty with only a resolution ready to promote", async () => {
+    review = { unreviewed: [], stale: [], ready_to_promote: [READY] };
+    render(<KbPage />);
+
+    expect(await screen.findByRole("button", { name: new RegExp(READY.title) })).toHaveAttribute(
+      "aria-current",
+      "true",
+    );
+    expect(screen.queryByText("Nothing waits for review.")).toBeNull();
+  });
+
+  it("reads an entry again that stays in the queue once verified, as it is ready to promote", async () => {
+    const both = { ...FIRST, worked_count: 2 };
+    review = { unreviewed: [both], stale: [], ready_to_promote: [both] };
+    const user = userEvent.setup();
+    render(<KbPage />);
+
+    await screen.findByRole("list", { name: "Unreviewed" });
+    await user.click(await within(pane()).findByRole("button", { name: "Verify" }));
+
+    expect(await screen.findByRole("list", { name: "Ready to promote" })).toBeInTheDocument();
+    expect(await within(pane()).findByRole("button", { name: "Verify again" })).toBeInTheDocument();
+    expect(within(pane()).queryByText("UNREVIEWED")).toBeNull();
+    expect(within(pane()).getByRole("link", { name: "Promote to runbook" })).toBeInTheDocument();
   });
 
   it("says when nothing waits for review", async () => {

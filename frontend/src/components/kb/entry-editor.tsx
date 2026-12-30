@@ -18,6 +18,7 @@ import type { ServerGroup } from "@/lib/access";
 import { ApiError, apiFetch } from "@/lib/api";
 import type { Finding } from "@/lib/assistant/api";
 import { FINDING_LABELS, maskedPreview, replaceFinding } from "@/lib/assistant/findings";
+import { messageFor } from "@/lib/auth/messages";
 import {
   changeEntry,
   createEntry,
@@ -28,11 +29,11 @@ import {
   type SecretLikeRefusal,
 } from "@/lib/kb/api";
 import { wrapEvidence } from "@/lib/kb/evidence";
-import { TYPE_LABELS } from "@/lib/kb/format";
+import { readyToPromote, TYPE_LABELS } from "@/lib/kb/format";
 import { addTag, type Server } from "@/lib/servers";
 import { cn } from "@/lib/utils";
 
-/** A person writes these types; interaction summaries are written by agents only. */
+/** A person writes these types; interaction summaries are written by the platform only. */
 const WRITABLE_TYPES: EntryType[] = ["server_profile", "resolution", "runbook"];
 /** A Select item cannot hold "", so the platform has its own value. */
 const PLATFORM = "platform";
@@ -51,9 +52,19 @@ const MESSAGES: Record<string, string> = {
   evidence_unclosed: "A server output block is never closed.",
   too_long: "With the markers written in, the title or the text is too long. Shorten it, then save again.",
   redaction_unavailable: "The vault could not check this text. Nothing was saved; try again.",
+  already_promoted: "This resolution already has a runbook.",
+  not_ready_to_promote: "This resolution has not worked twice yet.",
+  not_a_resolution: "Only a resolution can be promoted.",
 };
 
-type Context = { me: Me; groups: ServerGroup[]; servers: Server[]; entry: KbEntryDetail | null };
+/** `entry` is the one being changed, and `source` the resolution a new runbook is made from. */
+type Context = {
+  me: Me;
+  groups: ServerGroup[];
+  servers: Server[];
+  entry: KbEntryDetail | null;
+  source: KbEntryDetail | null;
+};
 type Place = SecretLikeRefusal["findings"][number];
 /** Why the last save was refused; the conflict and the existing profile carry a link. */
 type Refusal =
@@ -74,6 +85,14 @@ function refusalOf(e: unknown): Refusal {
   if (!(e instanceof ApiError)) return { kind: "message", text: "Something went wrong. Try again." };
   if (e.detail === "version_conflict") return { kind: "conflict" };
   return { kind: "message", text: MESSAGES[e.detail] ?? e.detail };
+}
+
+/** Why no runbook can be made from this entry, in the order the API checks; null when one can. */
+function notReady(source: KbEntryDetail): string | null {
+  if (readyToPromote(source)) return null;
+  if (!source.can_manage) return messageFor("forbidden");
+  if (source.type !== "resolution") return MESSAGES.not_a_resolution;
+  return source.promoted_to === null ? MESSAGES.not_ready_to_promote : MESSAGES.already_promoted;
 }
 
 /** The text with every place of one field replaced by the marker, from the last to the first. */
@@ -97,9 +116,10 @@ function Field({ id, label, children }: { id: string; label: string; children: R
 
 /**
  * The editor of an entry: without `entryId` it creates one, with it it changes the entry from its current version.
+ * With `promoteFrom` it creates a runbook, filled from that resolution, which stays as it is.
  * A save refused as secret-like takes the redacted texts, lists the places and offers Mask them.
  */
-export function EntryEditor({ entryId }: { entryId?: string }) {
+export function EntryEditor({ entryId, promoteFrom }: { entryId?: string; promoteFrom?: string }) {
   const router = useRouter();
   const [context, setContext] = useState<Context | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -119,21 +139,23 @@ export function EntryEditor({ entryId }: { entryId?: string }) {
   const selection = useRef({ start: 0, end: 0 });
 
   useEffect(() => {
+    const filledFrom = entryId ?? promoteFrom;
     Promise.all([
       apiFetch<Me>("/auth/me"),
       apiFetch<ServerGroup[]>("/server-groups"),
       apiFetch<Server[]>("/servers"),
-      entryId === undefined ? Promise.resolve(null) : getEntry(entryId),
+      filledFrom === undefined ? Promise.resolve(null) : getEntry(filledFrom),
     ]).then(
-      ([me, groups, servers, entry]) => {
-        setContext({ me, groups, servers, entry });
-        if (entry !== null) {
-          setTitle(entry.title);
-          setType(entry.type);
-          setGroup(entry.group_id ?? PLATFORM);
-          setServerNames(entry.servers.filter((s) => s.id !== null).map((s) => s.name));
-          setTags(entry.tags);
-          setBody(entry.body);
+      ([me, groups, servers, filled]) => {
+        const promoting = entryId === undefined;
+        setContext({ me, groups, servers, entry: promoting ? null : filled, source: promoting ? filled : null });
+        if (filled !== null) {
+          setTitle(filled.title);
+          setType(promoting ? "runbook" : filled.type);
+          setGroup(filled.group_id ?? PLATFORM);
+          setServerNames(filled.servers.filter((s) => s.id !== null).map((s) => s.name));
+          setTags(filled.tags);
+          setBody(filled.body);
         } else {
           const managed = groups.find((g) => g.can_manage);
           setGroup(managed?.id ?? PLATFORM);
@@ -144,20 +166,36 @@ export function EntryEditor({ entryId }: { entryId?: string }) {
         else setLoadError("Something went wrong. Try again.");
       },
     );
-  }, [entryId]);
+  }, [entryId, promoteFrom]);
 
   if (loadError !== null) return <Alert variant="destructive">{loadError}</Alert>;
   if (context === null) return <Skeleton className="h-96 w-full" />;
+
+  const { source } = context;
+  const refused = source && notReady(source);
+  if (source && refused) {
+    return (
+      <Card>
+        <CardContent className="space-y-4">
+          <p>{refused}</p>
+          <Button variant="outline" asChild>
+            <Link href={`/knowledge-base/${source.id}`}>Back to the entry</Link>
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
 
   const creating = context.entry === null;
   const owner = context.me.user.platform_role === "owner";
   const groupChoices = context.groups.filter((g) => g.can_manage);
   const groupServers = context.servers.filter((s) => s.group_id === group);
-  const cancelHref = context.entry ? `/knowledge-base/${context.entry.id}` : "/knowledge-base";
+  const filled = context.entry ?? source;
+  const cancelHref = filled ? `/knowledge-base/${filled.id}` : "/knowledge-base";
 
   function idsOf(names: string[]): string[] {
     const known = new Map<string, string>();
-    for (const s of context?.entry?.servers ?? []) if (s.id !== null) known.set(s.name, s.id);
+    for (const s of filled?.servers ?? []) if (s.id !== null) known.set(s.name, s.id);
     for (const s of groupServers) known.set(s.name, s.id);
     return names.flatMap((name) => known.get(name) ?? []);
   }
@@ -216,7 +254,12 @@ export function EntryEditor({ entryId }: { entryId?: string }) {
     try {
       const answer = context?.entry
         ? await changeEntry(context.entry.id, { ...draft, base_version: context.entry.current_version })
-        : await createEntry({ group_id: group === PLATFORM ? null : group, type, ...draft });
+        : await createEntry({
+            group_id: group === PLATFORM ? null : group,
+            type,
+            ...draft,
+            ...(source && { promoted_from: source.id }),
+          });
       // The entry's page says what the save wrote: this editor is gone once it opens.
       const notice = new URLSearchParams({ saved: String(answer.current_version) });
       for (const name of answer.markers) notice.append("marker", name);
@@ -239,6 +282,15 @@ export function EntryEditor({ entryId }: { entryId?: string }) {
     <Card>
       <CardContent className="space-y-6">
         <h2 className="text-xl font-semibold tracking-tight">{creating ? "New entry" : "Edit entry"}</h2>
+        {source && (
+          <p className="text-sm text-muted-foreground">
+            A new runbook from the resolution{" "}
+            <Link href={`/knowledge-base/${source.id}`} className="text-cyan-ink underline underline-offset-4">
+              {source.title}
+            </Link>
+            . The resolution stays as it is.
+          </p>
+        )}
         {refusal && (
           <Alert variant="destructive">
             {refusal.kind === "message" && refusal.text}
@@ -271,7 +323,7 @@ export function EntryEditor({ entryId }: { entryId?: string }) {
           {creating && (
             <div className="space-y-2">
               <Label>Type</Label>
-              <Select value={type} onValueChange={(t) => setType(t as EntryType)}>
+              <Select value={type} disabled={source !== null} onValueChange={(t) => setType(t as EntryType)}>
                 <SelectTrigger aria-label="Type" className="w-full">
                   <SelectValue />
                 </SelectTrigger>

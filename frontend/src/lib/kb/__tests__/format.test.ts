@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ENTRY_TYPES } from "@/lib/kb/api";
-import { badgesOf, dateLabel, groupLabel, TYPE_LABELS } from "@/lib/kb/format";
+import { ENTRY_TYPES, type KbEntryDetail } from "@/lib/kb/api";
+import { badgesOf, dateLabel, groupLabel, readyToPromote, TYPE_LABELS } from "@/lib/kb/format";
 
 describe("TYPE_LABELS", () => {
   it("name the four types", () => {
@@ -70,6 +70,24 @@ describe("groupLabel", () => {
 
   it("says Platform for any other entry without a group", () => {
     expect(groupLabel({ type: "runbook", group_name: null })).toBe("Platform");
+  });
+});
+
+describe("readyToPromote", () => {
+  const READY = { type: "resolution", worked_count: 2, can_manage: true, promoted_to: null } as KbEntryDetail;
+
+  it("takes a resolution that worked twice, for a person who manages it", () => {
+    expect(readyToPromote(READY)).toBe(true);
+    expect(readyToPromote({ ...READY, worked_count: 5 })).toBe(true);
+  });
+
+  it.each<[string, Partial<KbEntryDetail>]>([
+    ["that worked once", { worked_count: 1 }],
+    ["the person does not manage", { can_manage: false }],
+    ["of another type", { type: "runbook" }],
+    ["that has a runbook", { promoted_to: { id: "e2", title: "Restart nginx" } }],
+  ])("leaves an entry %s", (_, over) => {
+    expect(readyToPromote({ ...READY, ...over })).toBe(false);
   });
 });
 

@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { EntryFilters } from "@/components/kb/entry-filters";
 import { EntryTable } from "@/components/kb/entry-table";
-import { ReviewQueue } from "@/components/kb/review-queue";
+import { ReviewQueue, rowsOf } from "@/components/kb/review-queue";
 import type { Me } from "@/components/profile/profile-page";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -51,7 +51,7 @@ export function KbPage() {
   const key = queryOf("entries", filters);
   const [context, setContext] = useState<Context | null>(null);
   const [entries, setEntries] = useState<Entries | null>(null);
-  // The review queue, read for a person who may verify; its length is the tab's count.
+  // The review queue, read for a person who may verify; the number of its rows is the tab's count.
   const [review, setReview] = useState<KbReview | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Each read of the entries takes a number; an answer is applied only while its read is still the latest.
@@ -119,7 +119,7 @@ export function KbPage() {
   const view = viewOf(params.get("view"), canManage);
   const tabs: { view: KbView; label: string }[] = [{ view: "entries", label: "Entries" }];
   if (canManage) tabs.push({ view: "review", label: "Review queue" });
-  const queued = review === null ? null : review.unreviewed.length + review.stale.length;
+  const queued = review === null ? null : rowsOf(review).length;
 
   return (
     <div className="space-y-6">

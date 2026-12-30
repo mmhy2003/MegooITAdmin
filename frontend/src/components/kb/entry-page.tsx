@@ -1,6 +1,6 @@
 "use client";
 
-import { BadgeCheck, Ellipsis, Pencil, Trash2 } from "lucide-react";
+import { BadgeCheck, BookUp, Ellipsis, Pencil, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -24,7 +24,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api";
 import { type EntryRef, getEntry, type KbEntryDetail, verifyEntry } from "@/lib/kb/api";
-import { dateLabel, groupLabel, TYPE_LABELS } from "@/lib/kb/format";
+import { dateLabel, groupLabel, readyToPromote, TYPE_LABELS } from "@/lib/kb/format";
 import { cn } from "@/lib/utils";
 
 type Tab = "read" | "history";
@@ -170,7 +170,8 @@ function ReadColumn({ entry }: { entry: KbEntryDetail }) {
 
 /**
  * An entry's page: its title and state, Read (the entry beside the side panel) and History. People who manage the
- * entry get Edit, Verify while it is unreviewed, and Delete in a menu. Nobody edits an interaction summary.
+ * entry get Edit, Verify while it is unreviewed, Promote to runbook once a resolution worked twice, and Delete in a
+ * menu. Nobody edits an interaction summary.
  */
 export function EntryPage({ entryId }: { entryId: string }) {
   const router = useRouter();
@@ -271,6 +272,14 @@ export function EntryPage({ entryId }: { entryId: string }) {
                   <Button disabled={verifying} onClick={() => void verify(entry)}>
                     <BadgeCheck aria-hidden />
                     Verify
+                  </Button>
+                )}
+                {readyToPromote(entry) && (
+                  <Button variant="outline" asChild>
+                    <Link href={`/knowledge-base/new?from=${entry.id}`}>
+                      <BookUp aria-hidden />
+                      Promote to runbook
+                    </Link>
                   </Button>
                 )}
                 <DropdownMenu>

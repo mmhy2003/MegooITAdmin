@@ -179,6 +179,21 @@ describe("ReviewPane", () => {
     expect(posts()).toEqual([["/kb/entries/e1/verify", { version: 2 }]]);
   });
 
+  it("offers to promote a resolution that worked twice, beside Verify", async () => {
+    mockApi(detail({ worked_count: 2 }));
+    const { unmount } = render(<ReviewPane entryId="e1" onDone={onDone} />);
+
+    const promote = await screen.findByRole("link", { name: "Promote to runbook" });
+    expect(promote).toHaveAttribute("href", "/knowledge-base/new?from=e1");
+    expect(promote.previousElementSibling).toBe(screen.getByRole("button", { name: "Verify" }));
+    unmount();
+
+    mockApi(detail({ worked_count: 1 }));
+    render(<ReviewPane entryId="e1" onDone={onDone} />);
+    await screen.findByRole("button", { name: "Verify" });
+    expect(screen.queryByRole("link", { name: "Promote to runbook" })).toBeNull();
+  });
+
   it("says the entry changed when a verify meets a newer version", async () => {
     mockApi(detail());
     const answer = vi.mocked(apiFetch).getMockImplementation()!;

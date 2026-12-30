@@ -382,6 +382,28 @@ describe("EntryPage", () => {
     expect(screen.queryByRole("table")).toBeNull();
   });
 
+  it("offers a manager to promote a resolution that worked twice", async () => {
+    mockApi({ ...ENTRY, worked_count: 2 });
+    render(<EntryPage entryId="e1" />);
+
+    expect(await screen.findByRole("link", { name: "Promote to runbook" })).toHaveAttribute(
+      "href",
+      "/knowledge-base/new?from=e1",
+    );
+  });
+
+  it.each<[string, Partial<KbEntryDetail>]>([
+    ["that worked once", { worked_count: 1 }],
+    ["to a reader", { can_manage: false }],
+    ["that has a runbook", { promoted_to: { id: "e2", title: "Restart nginx" } }],
+  ])("offers no promotion of a resolution %s", async (_, over) => {
+    mockApi({ ...ENTRY, worked_count: 2, ...over });
+    render(<EntryPage entryId="e1" />);
+
+    await screen.findByRole("heading", { name: ENTRY.title });
+    expect(screen.queryByRole("link", { name: "Promote to runbook" })).toBeNull();
+  });
+
   it("says an entry that is missing does not exist", async () => {
     vi.mocked(apiFetch).mockRejectedValue(new ApiError(404, "not_found"));
     render(<EntryPage entryId="e1" />);

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { useRouter } from "next/navigation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import NewEntryRoute from "@/app/(app)/knowledge-base/new/page";
 import { EntryEditor } from "@/components/kb/entry-editor";
 import type { Me } from "@/components/profile/profile-page";
 import { switchesFor, type ServerGroup } from "@/lib/access";
@@ -57,14 +58,19 @@ const ENTRY: KbEntryDetail = {
   promoted_to: null,
 };
 
+/** A resolution that worked twice, so it can become a runbook. */
+const READY: KbEntryDetail = { ...ENTRY, worked_count: 2 };
+
 let push: ReturnType<typeof vi.fn>;
 
-function mockApi({ who = me(null), save }: { who?: Me; save?: (body: unknown) => unknown } = {}) {
+type Answers = { who?: Me; entry?: KbEntryDetail; save?: (body: unknown) => unknown };
+
+function mockApi({ who = me(null), entry = ENTRY, save }: Answers = {}) {
   vi.mocked(apiFetch).mockImplementation(async (path: string, options?: { method?: string; body?: unknown }) => {
     if (path === "/auth/me") return who;
     if (path === "/server-groups") return [STAGING, PROD];
     if (path === "/servers") return [WEB, DB];
-    if (path === "/kb/entries/e1" && options?.method === undefined) return ENTRY;
+    if (path === "/kb/entries/e1" && options?.method === undefined) return entry;
     if (save && (path === "/kb/entries" || path === "/kb/entries/e1")) return save(options?.body);
     throw new Error(`unexpected ${path}`);
   });
@@ -320,5 +326,122 @@ describe("EntryEditor", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText(message)).toBeInTheDocument();
+  });
+});
+
+describe("EntryEditor, promoting a resolution", () => {
+  it("opens a new runbook filled from the resolution", async () => {
+    mockApi({ entry: READY });
+    render(<EntryEditor promoteFrom="e1" />);
+
+    expect(await screen.findByRole("textbox", { name: "Title" })).toHaveValue(READY.title);
+    expect(screen.getByRole("heading", { name: "New entry" })).toBeInTheDocument();
+    expect(text()).toHaveValue(READY.body);
+    expect(screen.getByRole("combobox", { name: "Group" })).toHaveTextContent("staging");
+    expect(screen.getByRole("button", { name: "Remove server web-01" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Remove tag nginx" })).toBeInTheDocument();
+    const source = screen.getByRole("link", { name: READY.title });
+    expect(source).toHaveAttribute("href", "/knowledge-base/e1");
+    expect(source.parentElement).toHaveTextContent(
+      `A new runbook from the resolution ${READY.title}. The resolution stays as it is.`,
+    );
+    expect(screen.getByRole("link", { name: "Cancel" })).toHaveAttribute("href", "/knowledge-base/e1");
+  });
+
+  it("keeps the type a runbook", async () => {
+    mockApi({ entry: READY });
+    render(<EntryEditor promoteFrom="e1" />);
+
+    const type = await screen.findByRole("combobox", { name: "Type" });
+    expect(type).toHaveTextContent("Runbook");
+    expect(type).toBeDisabled();
+  });
+
+  it("fills in a platform resolution for an Owner, without servers", async () => {
+    mockApi({ who: me("owner"), entry: { ...READY, group_id: null, group_name: null, servers: [] } });
+    render(<EntryEditor promoteFrom="e1" />);
+
+    expect(await screen.findByRole("combobox", { name: "Group" })).toHaveTextContent("Platform");
+    expect(screen.queryByRole("combobox", { name: "Linked servers" })).toBeNull();
+  });
+
+  it("creates the runbook from the resolution and opens it", async () => {
+    mockApi({ entry: READY, save: () => saved({ id: "e9", type: "runbook", current_version: 1 }) });
+    const user = userEvent.setup();
+    render(<EntryEditor promoteFrom="e1" />);
+
+    const title = await screen.findByRole("textbox", { name: "Title" });
+    fireEvent.change(title, { target: { value: "Restart nginx" } });
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/knowledge-base/e9?saved=1"));
+    expect(saves()).toEqual([
+      {
+        path: "/kb/entries",
+        method: "POST",
+        body: {
+          group_id: STAGING.id,
+          type: "runbook",
+          title: "Restart nginx",
+          body: READY.body,
+          tags: ["nginx"],
+          server_ids: [WEB.id],
+          promoted_from: "e1",
+        },
+      },
+    ]);
+  });
+
+  it.each([
+    ["already_promoted", 409, "This resolution already has a runbook."],
+    ["not_ready_to_promote", 409, "This resolution has not worked twice yet."],
+    ["not_a_resolution", 422, "Only a resolution can be promoted."],
+  ])("says why the runbook was refused: %s", async (detail, status, message) => {
+    mockApi({
+      entry: READY,
+      save: () => {
+        throw new ApiError(status, detail, { detail });
+      },
+    });
+    const user = userEvent.setup();
+    render(<EntryEditor promoteFrom="e1" />);
+
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(text()).toHaveValue(READY.body);
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Partial<KbEntryDetail>, string]>([
+    ["worked once", { worked_count: 1 }, "This resolution has not worked twice yet."],
+    ["has a runbook", { promoted_to: { id: "e2", title: "Fix" } }, "This resolution already has a runbook."],
+    ["is a runbook", { type: "runbook" }, "Only a resolution can be promoted."],
+    ["the person does not manage", { can_manage: false }, "You do not have the rights to do this."],
+  ])("shows no form for an entry that %s", async (_, over, message) => {
+    mockApi({ entry: { ...READY, ...over } });
+    render(<EntryEditor promoteFrom="e1" />);
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to the entry" })).toHaveAttribute("href", "/knowledge-base/e1");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("is opened by the address of a new entry when it names one resolution", async () => {
+    mockApi({ entry: READY });
+    const open = async (query: { from?: string | string[] }) =>
+      render(await NewEntryRoute({ searchParams: Promise.resolve(query) }));
+
+    const { unmount } = await open({ from: "e1" });
+    expect(await screen.findByRole("textbox", { name: "Title" })).toHaveValue(READY.title);
+    unmount();
+
+    for (const query of [{}, { from: ["e1", "e2"] }]) {
+      const plain = await open(query);
+      expect(await screen.findByRole("textbox", { name: "Title" })).toHaveValue("");
+      expect(screen.getByRole("combobox", { name: "Type" })).toBeEnabled();
+      plain.unmount();
+    }
   });
 });
