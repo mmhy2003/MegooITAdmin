@@ -1,7 +1,8 @@
 """One write-up, as the worker's role, against the real gateway and a scripted model: the platform asks the agent of a
 session that changed something for a resolution, and keeps how that ended in a row of its own, with its audit event.
 The transcript stays as it is. A session that is not due, or whose turn lock is held, is left alone; without a model to
-ask the write-up is skipped."""
+ask the write-up is skipped. The loop's passes find the due sessions, run two at most, stop one for a person's message
+and try again one that failed or that a restart cut."""
 
 import asyncio
 import re
@@ -30,6 +31,7 @@ from gateway_helpers import TEST_KEY, make_person
 from kb_tools_helpers import kb_world  # noqa: F401  (a fixture)
 from model_stub import ModelStub, Seen, chat_seen
 from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 from vault_door_helpers import AGENT_TOKEN, GATEWAY_TOKEN, caller_door, refusing_door, vault_app
 
 from app.agents import actions
@@ -37,6 +39,7 @@ from app.agents.driver import AgentSaid, SandboxEnded, SandboxStarted, ToolCallA
 from app.agents.models import AgentWriteUp
 from app.agents.worker import store, write_ups
 from app.agents.worker.lock import LOCK_CLASS
+from app.agents.worker.runner import Runner
 from app.agents.worker.write_ups import WriteUps
 from app.agents.write_up_request import REQUEST
 from app.core.config import get_settings
@@ -574,3 +577,315 @@ async def test_the_session_is_told_when_it_begins_and_ends(world):
     await world.write_ups(live=Told()).write_up(session_id)
 
     assert told == [(session_id, ["running"]), (session_id, ["nothing_written"])]
+
+
+async def finished(writer: WriteUps) -> None:
+    """The write-ups that run here have ended."""
+    async with asyncio.timeout(20):
+        while writer.running:
+            await asyncio.sleep(0.02)
+
+
+async def passed(writer: WriteUps) -> None:
+    """One pass, and the write-ups it started have ended."""
+    await writer.run_pass()
+    await finished(writer)
+
+
+async def states_of(session_id: UUID) -> list[tuple[str, str | None, int]]:
+    return [(row.state, row.reason, row.attempt) for row in await rows_of(session_id)]
+
+
+async def spent(session_id: UUID) -> None:
+    """The session's running write-up has had an answer of its model."""
+    async with asyncio.timeout(10):
+        while not [row for row in await rows_of(session_id) if row.state == "running" and row.input_tokens]:
+            await asyncio.sleep(0.02)
+
+
+async def failed_ago(session_id: UUID, minutes: int) -> None:
+    await as_role(
+        "UPDATE agent_write_ups SET finished_at = now() - make_interval(mins => :minutes) WHERE session_id = :id",
+        {"id": session_id, "minutes": minutes},
+    )
+
+
+async def test_a_quiet_session_is_written_up_and_a_busy_one_waits(world):
+    driver = Playing([SAID])
+    writer = world.write_ups(drivers=lambda backend: driver)
+    session_id = await due(world)
+
+    await age(session_id, 9)
+    await passed(writer)
+    assert await rows_of(session_id) == []
+
+    await age(session_id, 11)
+    await passed(writer)
+    assert await states_of(session_id) == [("nothing_written", None, 1)]
+
+    await passed(writer)
+    assert len(await rows_of(session_id)) == 1
+
+
+async def test_an_ended_session_does_not_wait(world):
+    session_id = await due(world)
+    await age(session_id, 0)
+    await as_role("UPDATE agent_sessions SET ended_at = now() WHERE id = :id", {"id": session_id})
+
+    await passed(world.write_ups(drivers=lambda backend: Playing([SAID])))
+
+    assert await states_of(session_id) == [("nothing_written", None, 1)]
+
+
+async def test_at_most_two_run_at_once(world):
+    go_on = asyncio.Event()
+    driver = Playing([SAID, go_on.wait])
+    writer = world.write_ups(drivers=lambda backend: driver)
+    # The oldest change goes first, whichever session began first.
+    third, second, first = [await due(world, name=f"profile {n}") for n in range(3)]
+    for session_id, minutes in ((third, 20), (second, 30), (first, 40)):
+        await as_role(
+            "UPDATE tool_calls SET finished_at = now() - make_interval(mins => :minutes) WHERE session_id = :id",
+            {"id": session_id, "minutes": minutes},
+        )
+
+    await writer.run_pass()
+    assert list(writer.running) == [first, second]
+    await spent(first)
+    await spent(second)
+    await writer.run_pass()
+    assert list(writer.running) == [first, second]
+    assert await rows_of(third) == []
+
+    go_on.set()
+    await finished(writer)
+    await passed(writer)
+    assert await states_of(third) == [("nothing_written", None, 1)]
+    assert [turn.session_id for turn in driver.turns][2:] == [third]
+
+
+async def test_a_message_stops_the_write_up_and_its_turn_runs(world):
+    driver = Playing([SAID, 60])
+    writer = world.write_ups(drivers=lambda backend: driver)
+    runner = Runner(world.sessions, world.settings, vault=lambda: world.vault)
+    runner.before_turn = writer.stop
+    world.stub.script = [{"text": "It is up."}]
+    session_id = await due(world)
+    await writer.run_pass()
+    await spent(session_id)
+
+    await add_row(session_id, "user", {"text": "And now?"}, user_id=world.inventory.admin)
+    await runner.offer(session_id)
+    async with asyncio.timeout(20):
+        await runner.running[session_id]
+
+    assert await states_of(session_id) == [("stopped", None, 1)]
+    assert driver.closed
+    assert (await roles_of(session_id))[-1] == ("assistant", {"text": "It is up.", "tool_calls": []})
+    [ended] = await events(actions.AGENT_SESSION_WRITE_UP_ENDED)
+    assert (ended.result_detail["state"], ended.result_detail["input_tokens"]) == ("stopped", 3)
+
+    driver.items = [SAID]
+    await passed(writer)
+    assert len(await rows_of(session_id)) == 1  # not quiet yet
+    await age(session_id)
+    await passed(writer)
+    assert await states_of(session_id) == [("stopped", None, 1), ("nothing_written", None, 1)]
+
+
+async def test_a_message_does_not_wait_for_a_free_slot_to_stop_the_write_up(world):
+    writer = world.write_ups(drivers=lambda backend: Playing([SAID, 60]))
+    runner = Runner(world.sessions, world.settings.model_copy(update={"agent_max_turns": 1}))
+    runner.before_turn = writer.stop
+    session_id = await due(world)
+    await writer.run_pass()
+    await spent(session_id)
+
+    async with runner._slots:
+        await runner.offer(session_id)
+        await finished(writer)
+        await runner.close()
+
+    assert await states_of(session_id) == [("stopped", None, 1)]
+
+
+async def test_a_message_taken_by_another_worker_stops_it(world, monkeypatch):
+    monkeypatch.setattr(write_ups, "POLL", 0.05)
+    writer = world.write_ups(drivers=lambda backend: Playing([SAID, 60]))
+    session_id = await due(world)
+    await writer.run_pass()
+    await spent(session_id)
+    await asyncio.sleep(0.3)
+    assert session_id in writer.running  # with nothing owed it goes on
+
+    await add_row(session_id, "user", {"text": "And now?"}, user_id=world.inventory.admin)
+    await finished(writer)
+
+    assert await states_of(session_id) == [("stopped", None, 1)]
+
+
+async def test_a_second_stop_does_not_cut_the_end_short(world):
+    """The driver closes slowly, as a sandbox does: the end is still written before anyone is told it ended."""
+    closed = asyncio.Event()
+
+    class ClosingSlowly:
+        async def run_turn(self, turn):
+            try:
+                yield SAID
+                await asyncio.sleep(60)
+            finally:
+                await asyncio.sleep(0.3)
+                closed.set()
+
+    writer = world.write_ups(drivers=lambda backend: ClosingSlowly())
+    session_id = await due(world)
+    await writer.run_pass()
+    await spent(session_id)
+
+    waiting = asyncio.create_task(writer.stop(session_id))
+    await asyncio.sleep(0.1)
+    waiting.cancel()  # the turn that waited for it is stopped
+    await writer.stop(session_id)
+
+    assert closed.is_set()
+    assert await states_of(session_id) == [("stopped", None, 1)]
+    assert (writer.running, writer._stopped, writer._ending) == ({}, set(), set())
+
+
+async def test_closing_leaves_an_interrupted_write_up_to_try_again(world):
+    driver = Playing([SAID, 60])
+    writer = world.write_ups(drivers=lambda backend: driver)
+    session_id = await due(world)
+    await writer.run_pass()
+    await spent(session_id)
+
+    await writer.close()
+
+    assert await states_of(session_id) == [("failed", "interrupted", 1)]
+    assert driver.closed
+    await writer.stop(session_id)  # nothing runs: nothing to do
+
+
+async def test_a_failure_is_tried_once_more_after_ten_minutes_and_then_stays_failed(world):
+    writer = world.write_ups(drivers=lambda backend: Playing([RuntimeError("no")]))
+    session_id = await due(world)
+
+    await passed(writer)
+    await failed_ago(session_id, 9)
+    await passed(writer)
+    assert await states_of(session_id) == [("failed", "error", 1)]
+
+    await failed_ago(session_id, 11)
+    await passed(writer)
+    assert await states_of(session_id) == [("failed", "error", 1), ("failed", "error", 2)]
+
+    await failed_ago(session_id, 11)
+    await passed(writer)
+    assert len(await rows_of(session_id)) == 2
+
+
+async def test_a_change_after_a_write_up_updates_the_same_resolution(world):
+    world.stub.policy = writes_up
+    writer = world.write_ups()
+    session_id = await due(world)
+    await passed(writer)
+    [entry] = await everything(KbEntry)
+
+    await change(world.inventory, session_id)
+    update = {"entry_id": str(entry.id), "base_version": 1, "body": BODY + " and the log"}
+    world.stub.requests.clear()
+    world.stub.script = [
+        {"tool_calls": [{"name": "kb_write", "arguments": NEW}]},
+        {"tool_calls": [{"name": "kb_write", "arguments": update}]},
+        {"text": DONE_TEXT},
+    ]
+    await passed(writer)
+
+    refused = str(world.stub.requests[1]["body"]["messages"][-1])
+    assert "resolution_exists" in refused and str(entry.id) in refused
+    first, second = await rows_of(session_id)
+    assert (first.state, first.entry_id, first.entry_version) == ("done", entry.id, 1)
+    assert (second.state, second.entry_id, second.entry_version, second.attempt) == ("done", entry.id, 2, 1)
+    assert [row.id for row in await everything(KbEntry)] == [entry.id]
+    assert sorted(version.number for version in await everything(KbVersion)) == [1, 2]
+    assert len(await everything(KbEntryCommand)) == 2
+
+
+async def test_a_write_up_left_by_a_restart_is_tried_again(world):
+    writer = world.write_ups(drivers=lambda backend: Playing([SAID]))
+    session_id = await due(world)
+    await make_write_up(session_id)
+
+    async with turn_lock_held(session_id):  # its worker still runs
+        await passed(writer)
+        assert await states_of(session_id) == [("running", None, 1)]
+
+    await passed(writer)
+    assert await states_of(session_id) == [("failed", "interrupted", 1)]
+    [ended] = await events(actions.AGENT_SESSION_WRITE_UP_ENDED)
+    assert (ended.result, ended.result_detail["reason"]) == ("failure", "interrupted")
+
+    await failed_ago(session_id, 11)
+    await passed(writer)
+    assert await states_of(session_id) == [("failed", "interrupted", 1), ("nothing_written", None, 2)]
+
+
+async def test_a_pass_leaves_its_own_running_write_up_alone(world):
+    writer = world.write_ups(drivers=lambda backend: Playing([SAID, 60]))
+    session_id = await due(world)
+    await writer.run_pass()
+    await spent(session_id)
+
+    await writer.run_pass()
+
+    assert await states_of(session_id) == [("running", None, 1)]
+    await writer.close()
+
+
+async def test_sessions_that_ended_before_the_upgrade_get_none(world):
+    session_id = await due(world)
+    await as_role(
+        "UPDATE agent_sessions SET ended_at = now(), summary_state = 'none' WHERE id = :id", {"id": session_id}
+    )
+
+    await passed(world.write_ups(drivers=lambda backend: Playing([SAID])))
+
+    assert await rows_of(session_id) == []
+
+
+async def test_the_loop_outlives_a_database_error(world, monkeypatch, caplog):
+    writer = world.write_ups(drivers=lambda backend: Playing([SAID]))
+    session_id = await due(world)
+    run_pass, passes = writer.run_pass, []
+
+    async def failing_once():
+        passes.append(1)
+        if len(passes) == 1:
+            raise OperationalError("SELECT secret", {}, Exception("secret text"))
+        await run_pass()
+
+    monkeypatch.setattr(writer, "run_pass", failing_once)
+    loop = asyncio.create_task(writer.run(every=0.05))
+    async with asyncio.timeout(20):
+        while await states_of(session_id) != [("nothing_written", None, 1)]:
+            await asyncio.sleep(0.05)
+    assert not loop.done()
+    loop.cancel()
+    await asyncio.gather(loop, return_exceptions=True)
+
+    assert "OperationalError" in caplog.text
+    assert "secret" not in caplog.text
+
+
+async def test_an_error_outside_the_driver_is_logged_by_its_class(world, monkeypatch, caplog):
+    async def broken(*args):
+        raise OperationalError("SELECT secret", {}, Exception("secret text"))
+
+    monkeypatch.setattr(store, "read_session", broken)
+    writer = world.write_ups(drivers=lambda backend: Playing([SAID]))
+    session_id = await due(world)
+
+    await passed(writer)
+
+    assert f"write-up failed session={session_id} (OperationalError)" in caplog.text
+    assert "secret" not in caplog.text

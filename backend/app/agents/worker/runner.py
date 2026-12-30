@@ -76,6 +76,8 @@ class Runner:
         self._slots = asyncio.Semaphore(settings.agent_max_turns)
         self._stopped: set[UUID] = set()
         self.running: dict[UUID, asyncio.Task] = {}
+        # Awaited before a turn waits for its slot: the worker stops the session's write-up with it.
+        self.before_turn: Callable[[UUID], Awaitable[None]] | None = None
 
     async def offer(self, session_id: UUID) -> None:
         """Starts the session's turn in a task of its own, which waits for one of agent_max_turns slots. A turn that
@@ -94,6 +96,8 @@ class Runner:
             return turn_state(await store.read_transcript(db, session_id)).stop_requested
 
     async def _run(self, session_id: UUID) -> None:
+        if self.before_turn is not None:
+            await self.before_turn(session_id)
         async with self._slots:
             await self.run_turn(session_id)
 

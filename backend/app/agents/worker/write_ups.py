@@ -4,6 +4,10 @@ knowledge base's tools, within limits of its own, under the session's turn lock.
 
 How it ended is a state of the write-up's own row, with its audit event: nothing goes to the transcript, no text is
 published, and the session is never ended. Without a model to ask it is skipped. Its tokens are kept as they are spent.
+
+The loop looks for the due sessions every minute and runs a few at once, apart from the turns' slots. A person's message
+stops the session's write-up: the runner does it here before the turn, and a poll does it when another worker took the
+message. One that a stopped process left running is ended by the next pass, and tried again.
 Nothing here logs a message, an answer or a key."""
 
 import asyncio
@@ -15,9 +19,10 @@ from datetime import timedelta
 from uuid import UUID
 
 from sqlalchemy import Select, exists, func, or_, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.agents.changed import write_up_owed
+from app.agents.changed import last_change, write_up_owed
 from app.agents.driver import (
     AgentDriver,
     AgentSaid,
@@ -48,10 +53,13 @@ QUIET = timedelta(minutes=10)
 RETRY_AFTER = timedelta(minutes=10)
 MODEL_CALLS = 8
 SECONDS = 300
+# How many run at once in this process, and how often a running one looks for a message that another worker took.
+AT_ONCE = 2
+POLL = 5.0
 
 
-def _due(session_id: UUID) -> Select:
-    """Selects the session's ID when its write-up is due: owed, with no turn owed and none running, on a session that
+def _due() -> Select:
+    """The IDs of the sessions whose write-up is due: owed, with no turn owed and none running, on a session that
     ended or is quiet, and not right after a failure. A session that ended before the upgrade gets none."""
     newest = select(func.max(AgentMessage.created_at)).where(AgentMessage.session_id == AgentSession.id)
     last = func.coalesce(newest.scalar_subquery(), AgentSession.started_at)
@@ -63,7 +71,6 @@ def _due(session_id: UUID) -> Select:
         ),
     )
     return select(AgentSession.id).where(
-        AgentSession.id == session_id,
         AgentSession.summary_state != "none",
         or_(AgentSession.ended_at.is_not(None), last < func.now() - QUIET),
         write_up_owed(AgentSession.id),
@@ -103,6 +110,106 @@ class WriteUps:
         self._drivers = drivers or (lambda backend: driver_for(backend, settings, sessions))
         self._live = live
         self._stopped: set[UUID] = set()
+        self._ending: set[UUID] = set()  # cancelled, or writing how it ended: not to be cancelled again
+        self.running: dict[UUID, asyncio.Task] = {}
+
+    async def run(self, every: float = 60) -> None:
+        while True:
+            try:
+                await self.run_pass()
+            except (SQLAlchemyError, OSError) as error:
+                logger.warning("agent worker: write-ups pass failed (%s)", type(error).__name__)
+            await asyncio.sleep(every)
+
+    async def run_pass(self) -> None:
+        """Ends the write-ups that a process left behind, then starts the due ones, the oldest change first, each in a
+        task of its own, while fewer than AT_ONCE run here."""
+        await self._interrupted()
+        free = AT_ONCE - len(self.running)
+        if free <= 0:
+            return
+        query = _due().where(AgentSession.id.not_in(list(self.running)))
+        async with self.sessions() as db:
+            due = list(await db.scalars(query.order_by(last_change(AgentSession.id), AgentSession.id).limit(free)))
+        for session_id in due:
+            task = asyncio.create_task(self._run(session_id))
+            self.running[session_id] = task
+            task.add_done_callback(lambda _, session_id=session_id: self._forget(session_id))
+
+    async def _interrupted(self) -> None:
+        """A running write-up that is not ours and whose session's turn lock is free has no process left: it failed as
+        interrupted, or is done when it had written."""
+        query = select(AgentWriteUp.session_id).where(AgentWriteUp.state == "running")
+        async with self.sessions() as db:
+            found = [session_id for session_id in await db.scalars(query) if session_id not in self.running]
+        for session_id in found:
+            async with turn_lock(self.sessions, session_id) as taken:
+                if not taken:
+                    continue
+                # Read again under the lock: its worker may have ended it meanwhile.
+                left = select(AgentWriteUp.id).where(
+                    AgentWriteUp.session_id == session_id, AgentWriteUp.state == "running"
+                )
+                async with self.sessions() as db:
+                    write_up = await db.scalar(left)
+                    s = await store.read_session(db, session_id)
+                if write_up is not None and s is not None:
+                    await self._finish(s, write_up, "failed", "interrupted")
+
+    async def _run(self, session_id: UUID) -> None:
+        watch = asyncio.create_task(self._watch(session_id))
+        try:
+            await self.write_up(session_id)
+        except Exception as error:  # a row left running is ended by the next pass
+            logger.error("write-up failed session=%s (%s)", session_id, type(error).__name__)
+        finally:
+            watch.cancel()
+            await asyncio.wait([watch])
+
+    async def _watch(self, session_id: UUID) -> None:
+        """Stops the write-up once its session owes a turn: another worker may have taken the person's message, and
+        only this process can stop it. The turn is found by the next offer or scan."""
+        query = select(AgentSession.id).where(AgentSession.id == session_id, owed_condition(AgentSession.id))
+        while True:
+            await asyncio.sleep(POLL)
+            try:
+                async with self.sessions() as db:
+                    owed = await db.scalar(query) is not None
+            except (SQLAlchemyError, OSError) as error:
+                logger.warning("agent worker: write-up poll failed (%s)", type(error).__name__)
+                continue
+            if owed:
+                self._stopped.add(session_id)
+                self._cancel(session_id)
+                return
+
+    def _cancel(self, session_id: UUID) -> None:
+        """Cancels the write-up once: a second time would cut short the driver's closing or the row's end."""
+        if session_id not in self._ending:
+            self._ending.add(session_id)
+            self.running[session_id].cancel()
+
+    def _forget(self, session_id: UUID) -> None:
+        del self.running[session_id]
+        self._stopped.discard(session_id)
+        self._ending.discard(session_id)
+
+    async def stop(self, session_id: UUID) -> None:
+        """Marks the session's write-up stopped and cancels it; returns once it has ended and freed the turn lock."""
+        task = self.running.get(session_id)
+        if task is None:
+            return
+        self._stopped.add(session_id)
+        self._cancel(session_id)
+        await asyncio.wait([task])  # not gather: a caller that is cancelled would cancel the write-up again
+
+    async def close(self) -> None:
+        """Cancels every write-up, each of which fails as interrupted, and waits for their ends."""
+        tasks = list(self.running.values())
+        for session_id in list(self.running):
+            self._cancel(session_id)
+        if tasks:
+            await asyncio.wait(tasks)
 
     async def write_up(self, session_id: UUID) -> None:
         """Runs the session's write-up when it is due. Returns at once when another holds the session's turn lock."""
@@ -114,7 +221,7 @@ class WriteUps:
         """Under the session's turn lock. Anything but a write is a state of the row; nothing goes to the
         transcript."""
         async with self.sessions() as db:
-            if not await db.scalar(_due(session_id)):
+            if not await db.scalar(_due().where(AgentSession.id == session_id)):
                 return  # a turn began, or another worker did it
             s = await store.read_session(db, session_id)
             profile = None if s.profile_id is None else await store.read_profile(db, s.profile_id)
@@ -201,6 +308,8 @@ class WriteUps:
             await store.write_sandbox_event(db, s, event)
 
     async def _finish(self, s: SessionNow, write_up: UUID, state: str, reason: str | None) -> None:
+        if s.id in self.running:
+            self._ending.add(s.id)
         async with self.sessions() as db:
             await store.finish_write_up(db, s, write_up, state, reason)
         await self._changed(s)
