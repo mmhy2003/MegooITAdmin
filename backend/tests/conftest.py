@@ -372,6 +372,22 @@ async def clean_decision_model(clean_auth):
 
 
 @pytest.fixture
+async def clean_embedding_model(clean_auth):
+    from sqlalchemy import text
+
+    # The owner puts the embedding model's settings back to their defaults, with the gateway's state of it.
+    async with owner_session() as session:
+        await session.execute(
+            text(
+                "UPDATE embedding_model SET enabled = false, model = NULL, api_base = NULL, api_key = NULL,"
+                " key_changed_at = NULL, updated_at = now(), generation = 1, last_failure = NULL,"
+                " last_failure_at = NULL, retry_at = NULL"
+            )
+        )
+        await session.commit()
+
+
+@pytest.fixture
 async def collector_sessions(database_at_head, monkeypatch: pytest.MonkeyPatch):
     """Sessions as megooitadmin_collector, the collector's role. open_connection flags a changed host key through
     them too, as it does in the collector's process."""

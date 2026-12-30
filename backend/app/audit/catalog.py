@@ -48,7 +48,15 @@ CATEGORIES: tuple[Category, ...] = (
     Category(
         "agents",
         "AI agents",
-        ("agent_profile", "agent_session", "agent_message", "decision_model", "tool_call", "gateway"),
+        (
+            "agent_profile",
+            "agent_session",
+            "agent_message",
+            "decision_model",
+            "embedding_model",
+            "tool_call",
+            "gateway",
+        ),
     ),
     Category("approvals", "Approvals", ("approval", "allowlist")),
     Category("executions", "Executions", ("execution", "executor")),

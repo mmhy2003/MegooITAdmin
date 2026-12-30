@@ -128,8 +128,19 @@ class VersionDetailOut(VersionOut):
     body: str
 
 
+class ExcerptPiece(BaseModel):
+    text: str
+    match: bool
+
+
+class EntryHitOut(EntryOut):
+    """An entry of the list; with a text to find, a part of its body where the text's words are."""
+
+    excerpt: list[ExcerptPiece] | None = None
+
+
 class EntryPageOut(BaseModel):
-    items: list[EntryOut]
+    items: list[EntryHitOut]
     has_more: bool
 
 

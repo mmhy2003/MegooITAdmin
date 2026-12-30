@@ -153,6 +153,8 @@ OPENING_KINDS = (
     # A knowledge base write, redacted against a group's secrets or the whole vault's (MITA-58).
     "group-redaction",
     "vault-redaction",
+    # The embedding model's key (MITA-59).
+    "embedding-key",
 )
 OPENING_CALLERS = ("backend", "collector", "logs", "gateway", "agent", "relay")
 
@@ -183,7 +185,7 @@ class PlatformSshKey(Base):
 
 class VaultOpening(Base):
     """One opening that returned a value, written by the executor before it opens the blob. The target is the account,
-    channel or session; none for the SSH key, the email password and the model key."""
+    channel or session; none for the SSH key, the email password and the keys of the decision and embedding models."""
 
     __tablename__ = "vault_openings"
     __table_args__ = (

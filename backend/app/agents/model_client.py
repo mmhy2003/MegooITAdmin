@@ -8,10 +8,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-import httpx
-
 from app.agents.driver import ToolCallAsked
-from app.core.litellm_quiet import litellm
+from app.core.litellm_quiet import litellm, never_connected
 
 REASONS = ("too_slow", "key_refused", "unknown_model", "unreachable", "provider_error", "context_too_long", "error")
 RETRIES = 2
@@ -77,7 +75,7 @@ async def complete(
         raise ModelFailed("unreachable") from None
     except (litellm.RateLimitError, litellm.InternalServerError, litellm.ServiceUnavailableError, litellm.APIError) as e:
         # LiteLLM reports a refused connection to an OpenAI-compatible provider as an InternalServerError.
-        raise ModelFailed("unreachable" if _never_connected(e) else "provider_error") from None
+        raise ModelFailed("unreachable" if never_connected(e) else "provider_error") from None
     except Exception:
         raise ModelFailed("error") from None
     message = response.choices[0].message
@@ -105,16 +103,6 @@ async def _streamed(request: dict[str, Any], on_text: Callable[[str], None]) -> 
     if response is None:  # a stream without a chunk
         raise ModelFailed("provider_error")
     return response
-
-
-def _never_connected(error: BaseException) -> bool:
-    """Whether `error` was caused by a connection that never opened."""
-    cause: BaseException | None = error
-    while cause is not None:
-        if isinstance(cause, httpx.ConnectError | ConnectionError):
-            return True
-        cause = cause.__cause__ or cause.__context__
-    return False
 
 
 def _asked(call: Any) -> ToolCallAsked:

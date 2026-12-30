@@ -1,6 +1,6 @@
-"""The knowledge base's tables: entries, every saved version of each, and the servers an entry links. An entry copies
-its current version's title, tags and state for the list; a version's content is never changed, only its
-verification (migration 0039)."""
+"""The knowledge base's tables: entries, every saved version of each, the servers an entry links, and the passages of
+its body that search by meaning compares. An entry copies its current version's title, tags and state for the list; a
+version's content is never changed, only its verification (migrations 0039 and 0040)."""
 
 import uuid
 from datetime import datetime
@@ -19,7 +19,7 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -35,7 +35,8 @@ def _in(values: tuple[str, ...]) -> str:
 
 class KbEntry(Base):
     """An entry of a server group, or a platform entry without one. A server profile names its one server; a server
-    has at most one profile. The embedding is emptied by every new version and filled by search (MITA-59)."""
+    has at most one profile. Every new version writes the search vector (app.kb.search.vector_of), which is read only
+    inside queries."""
 
     __tablename__ = "kb_entries"
     __table_args__ = (
@@ -57,6 +58,7 @@ class KbEntry(Base):
         Index("kb_entries_tags_idx", "tags", postgresql_using="gin"),
         Index("kb_entries_group_updated_idx", "server_group_id", "updated_at"),
         Index("kb_entries_state_verified_idx", "state", "last_verified_at"),
+        Index("kb_entries_search_idx", "search", postgresql_using="gin"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
@@ -69,7 +71,7 @@ class KbEntry(Base):
     state: Mapped[str] = mapped_column(Text)
     last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_verified_version: Mapped[int | None] = mapped_column(Integer)
-    embedding: Mapped[Any | None] = mapped_column(VECTOR())
+    search: Mapped[Any] = mapped_column(TSVECTOR, server_default=text("''::tsvector"), deferred=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -129,3 +131,23 @@ class KbEntryServer(Base):
 
     entry_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     server_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+
+
+class KbPassage(Base):
+    """A piece of an entry's version, with its embedding: a start and an end in the version's body. Passages of
+    another version than the current one, or of another generation of the embedding model, are not used."""
+
+    __tablename__ = "kb_passages"
+    __table_args__ = (
+        PrimaryKeyConstraint("entry_id", "number", name="kb_passages_pkey"),
+        ForeignKeyConstraint(["entry_id"], ["kb_entries.id"], ondelete="CASCADE", name="kb_passages_entry_id_fkey"),
+        CheckConstraint("start_at >= 0 AND end_at > start_at", name="kb_passages_place_check"),
+    )
+
+    entry_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    number: Mapped[int] = mapped_column(Integer)
+    version: Mapped[int] = mapped_column(Integer)
+    generation: Mapped[int] = mapped_column(Integer)
+    start_at: Mapped[int] = mapped_column(Integer)
+    end_at: Mapped[int] = mapped_column(Integer)
+    embedding: Mapped[Any] = mapped_column(VECTOR())

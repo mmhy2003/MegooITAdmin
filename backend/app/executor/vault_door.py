@@ -1,9 +1,10 @@
 """The executor's vault door: openings for the backend, the collector, the logs worker, the gateway and the agent
 worker, each behind its own token, the backend's try of a server's command account with the commands key, which never
-leaves, the backend's redaction of texts with the secrets allowed on a server, of a server group or of the whole vault,
-the backend's signature of an audit export manifest with the signing key, which never leaves either, and a health
-route. A second app of the executor's process, on the vault network. It serves no documentation, every answer carries
-Cache-Control: no-store, and its logs name the caller, the kind and the outcome, never a value."""
+leaves, the backend's redaction of texts with the secrets allowed on a server, of a server group (which the gateway may
+ask too) or of the whole vault, the backend's signature of an audit export manifest with the signing key, which never
+leaves either, and a health route. A second app of the executor's process, on the vault network. It serves no
+documentation, every answer carries Cache-Control: no-store, and its logs name the caller, the kind and the outcome,
+never a value."""
 
 import base64
 import binascii
@@ -247,6 +248,10 @@ def create_vault_app(
     @app.post("/internal/openings/model-key")
     async def model_key(request: Request, caller: str = Depends(caller_of)) -> KeyOpened:
         return KeyOpened(key=(await _open(request, caller, "model-key")).decode())
+
+    @app.post("/internal/openings/embedding-key")
+    async def embedding_key(request: Request, caller: str = Depends(caller_of)) -> KeyOpened:
+        return KeyOpened(key=(await _open(request, caller, "embedding-key")).decode())
 
     @app.post("/internal/openings/agent-key")
     async def agent_key(body: AgentKeyAsked, request: Request, caller: str = Depends(caller_of)) -> KeyOpened:

@@ -4,7 +4,8 @@ the three API families the relay counts, by the path's ending (its query and a t
 OpenAI response, and `…/messages/count_tokens` with {"input_tokens": 11}; any other path is 404. Standard library
 only, so the stack runs this file as a script in a plain Python image, with `incident.py` beside it:
 `python model_stub.py` serves `served` on 0.0.0.0:8091 (the incident policy of `incident.py` when a person's text
-carries alert evidence, the tour otherwise), and `GET /received` tells what it has received.
+carries alert evidence, the knowledge base's tour when it holds "knowledge base: <query> | <query> | <group>", the
+tour otherwise), and `GET /received` tells what it has received.
 
 A reply is {"text": str} and/or {"tool_calls": [{"name", "arguments"}]}, with an optional
 "usage": {"prompt_tokens", "completion_tokens"} (11 and 7 by default; Anthropic and Responses answers give them as
@@ -15,7 +16,9 @@ policy set by a test gets a chat request's messages, and a `Seen` in the other f
 proposes `uptime` on the first one, then says so; when a person's message says "twice", it proposes `uptime` twice
 before it says so. It calls the offered tool whose name ends with the gateway's (`mcp__megooitadmin__list_servers`),
 and knows a result's tool by the call it answers, or by its `<tool-data tool="…">` line. A Responses `namespace`
-tool's functions are offered as "namespace.name", and called with the namespace apart, as Codex expects.
+tool's functions are offered as "namespace.name", and called with the namespace apart, as Codex expects. The
+knowledge base's tour searches for each query, reads the second search's first entry, writes a resolution in the
+group, then says so.
 
 A request with "stream": true gets its 200 answer as server-sent events. Chat: the role, the text's pieces, the tool
 calls, the finish reason, the usage (when "stream_options" asks for it), then [DONE]; such a reply may also carry
@@ -36,6 +39,8 @@ USAGE = {"prompt_tokens": 11, "completion_tokens": 7}
 COUNTED = {"input_tokens": 11}
 NO_TOOLS = {"text": "megoo stub"}
 TOOL_LINE = re.compile(r'<tool-data[^>\n]*\btool="([^"]*)"')
+KB_ASK = re.compile(r"knowledge base:([^|\n]+)\|([^|\n]+)\|([^|\n]+)")
+ENTRY_ID = re.compile(r'\\*"id\\*":\s*\\*"([0-9a-f-]{36})')  # also through JSON inside JSON strings
 PIECE = re.compile(r"\S+\s*|\s+")
 NAMESPACE = "."  # between a Responses namespace tool's name and its function's: a function's name has no "."
 STREAM_ERROR = {"error": {"message": "The stub failed mid-answer.", "type": "stub"}}
@@ -74,30 +79,56 @@ def tour(seen):
     return {"text": "uptime ran."}
 
 
+def kb_tour(seen, asked):
+    """The knowledge base's tour, for `asked`: the two queries and the group of the new entry."""
+    first, second, group = asked
+    results = [(tool, text) for tool, text in seen.results if tool.endswith(("kb_search", "kb_read", "kb_write"))]
+    if len(results) < 2:
+        return _call(seen, "kb_search", {"query": second if results else first})
+    tool, text = results[-1]
+    if tool.endswith("kb_search"):
+        found = ENTRY_ID.search(text)
+        return _call(seen, "kb_read", {"entry_id": found and found.group(1)})
+    if tool.endswith("kb_read"):
+        body = "Followed the entry.\n\n```evidence\ndf -h: 40%\n```\n"
+        return _call(
+            seen, "kb_write", {"type": "resolution", "title": "Freed the storage", "body": body, "group": group}
+        )
+    return {"text": "The knowledge base helped."}
+
+
+def kb_asked(seen):
+    """The two queries and the group a person's text names after "knowledge base:", or None."""
+    found = next(filter(None, map(KB_ASK.search, seen.user_texts)), None)
+    return found and tuple(part.strip() for part in found.groups())
+
+
 def served(seen):
-    """The script's policy: the staged incident's when a person's text holds alert evidence, the tour otherwise."""
-    return incident_policy(seen) if alert_of(seen) is not None else tour(seen)
+    """The script's policy: the staged incident's when a person's text holds alert evidence, the knowledge base's tour
+    when one asks for it, the tour otherwise."""
+    if alert_of(seen) is not None:
+        return incident_policy(seen)
+    asked = kb_asked(seen)
+    return tour(seen) if asked is None else kb_tour(seen, asked)
 
 
 def _offered(seen, name):
     return next((tool for tool in seen.tools if tool.endswith(name)), name)
 
 
+def _call(seen, name, arguments):
+    return {"tool_calls": [{"name": _offered(seen, name), "arguments": arguments}]}
+
+
 def _uptime(seen, server):
-    return {
-        "tool_calls": [
-            {
-                "name": _offered(seen, "run_command"),
-                "arguments": {
-                    "servers": [server],
-                    "command": "uptime",
-                    "reason": "See how long the server has run.",
-                    "expected_effect": "None: it only reads.",
-                    "undo": "Nothing to undo.",
-                },
-            }
-        ]
+    arguments = {
+        "servers": [server],
+        "command": "uptime",
+        "reason": "See how long the server has run.",
+        "expected_effect": "None: it only reads.",
+        "undo": "Nothing to undo.",
     }
+    return _call(seen, "run_command", arguments)
 
 
 def _first_server(text):

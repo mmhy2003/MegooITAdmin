@@ -3,6 +3,7 @@ as the model's function definitions and calls them, reading each answer's JSON a
 refused token, a gateway that does not answer or a protocol failure is GatewayUnavailable."""
 
 import json
+import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -13,6 +14,9 @@ import httpx2
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import Tool
+
+# The SDK's client logs each message whole at DEBUG: the arguments an agent sent, before anything redacted them.
+logging.getLogger("mcp.client.streamable_http").setLevel(logging.INFO)
 
 # The result's _meta key that names the call's tool_calls row, as the gateway writes it.
 META_KEY = "megooitadmin/tool_call_id"

@@ -2,10 +2,10 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { EntryTable } from "@/components/kb/entry-table";
-import type { KbEntry } from "@/lib/kb/api";
+import type { KbHit } from "@/lib/kb/api";
 import { dateLabel } from "@/lib/kb/format";
 
-function entry(over: Partial<KbEntry>): KbEntry {
+function entry(over: Partial<KbHit>): KbHit {
   return {
     id: "e1",
     group_id: "g-staging",
@@ -25,6 +25,7 @@ function entry(over: Partial<KbEntry>): KbEntry {
     created_at: "2026-01-05T00:00:00Z",
     updated_at: "2026-01-05T00:00:00Z",
     can_manage: false,
+    excerpt: null,
     ...over,
   };
 }
@@ -64,7 +65,7 @@ function cells(title: string): string[] {
 
 describe("EntryTable", () => {
   it("has the mockup's columns", () => {
-    render(<EntryTable entries={[AGENT]} hasMore={false} onMore={() => {}} />);
+    render(<EntryTable entries={[AGENT]} searched={false} hasMore={false} onMore={() => {}} />);
     expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual([
       "Title",
       "Type",
@@ -78,7 +79,7 @@ describe("EntryTable", () => {
   });
 
   it("shows an agent's unreviewed entry with its servers, tags and badges", () => {
-    render(<EntryTable entries={[AGENT, STALE]} hasMore={false} onMore={() => {}} />);
+    render(<EntryTable entries={[AGENT, STALE]} searched={false} hasMore={false} onMore={() => {}} />);
     expect(screen.getByRole("link", { name: AGENT.title })).toHaveAttribute("href", "/knowledge-base/e-agent");
     expect(cells(AGENT.title)).toEqual([
       AGENT.title,
@@ -93,7 +94,7 @@ describe("EntryTable", () => {
   });
 
   it("shows a stale platform entry with its last verification", () => {
-    render(<EntryTable entries={[AGENT, STALE]} hasMore={false} onMore={() => {}} />);
+    render(<EntryTable entries={[AGENT, STALE]} searched={false} hasMore={false} onMore={() => {}} />);
     expect(cells(STALE.title)).toEqual([
       STALE.title,
       "Server profile",
@@ -106,18 +107,34 @@ describe("EntryTable", () => {
     ]);
   });
 
+  it("shows a search's order and each excerpt under its title", () => {
+    const found = { ...AGENT, excerpt: [{ text: "reload ", match: false }, { text: "nginx", match: true }] };
+    render(<EntryTable entries={[found, STALE]} searched hasMore={false} onMore={() => {}} />);
+    expect(screen.getByText("Best match first")).toBeInTheDocument();
+    expect(cells(AGENT.title)[0]).toBe(`${AGENT.title}reload nginx`);
+    expect(screen.getByText("nginx", { selector: "mark" })).toBeInTheDocument();
+    expect(cells(STALE.title)[0]).toBe(STALE.title);
+  });
+
+  it("shows neither without a search", () => {
+    const found = { ...AGENT, excerpt: [{ text: "reload ", match: false }, { text: "nginx", match: true }] };
+    render(<EntryTable entries={[found]} searched={false} hasMore={false} onMore={() => {}} />);
+    expect(screen.queryByText("Best match first")).not.toBeInTheDocument();
+    expect(cells(AGENT.title)[0]).toBe(AGENT.title);
+  });
+
   it("offers Load more only when there is more", async () => {
     const onMore = vi.fn();
-    const { rerender } = render(<EntryTable entries={[AGENT]} hasMore={false} onMore={onMore} />);
+    const { rerender } = render(<EntryTable entries={[AGENT]} searched={false} hasMore={false} onMore={onMore} />);
     expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
 
-    rerender(<EntryTable entries={[AGENT]} hasMore onMore={onMore} />);
+    rerender(<EntryTable entries={[AGENT]} searched={false} hasMore onMore={onMore} />);
     await userEvent.setup().click(screen.getByRole("button", { name: "Load more" }));
     expect(onMore).toHaveBeenCalledOnce();
   });
 
   it("says when nothing matches", () => {
-    render(<EntryTable entries={[]} hasMore={false} onMore={() => {}} />);
+    render(<EntryTable entries={[]} searched={false} hasMore={false} onMore={() => {}} />);
     expect(screen.getByText("No entries match these filters.")).toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });

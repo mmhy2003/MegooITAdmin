@@ -75,13 +75,18 @@ Run these before any merge:
   `executor-door`, that no caller holds `AUTH_SECRET_KEY`, and that no
   container's log holds a canary after a code sign-in and a terminal. The `model_egress` network, which has a route
   out, holds only the gateway and the agent worker: the stack set's `decision-stub` (`backend/tests/decision_stub.py`)
-  stands in for the decision model there, and a container on `sandbox` reaches neither it nor the internet. Its
-  `model-stub` (`backend/tests/model_stub.py`, port 8091) stands in for an agent profile's model, playing the staged
-  incident when a person sends alert evidence and the tour otherwise: the done-when check starts an agent session
-  whose model lists the servers and proposes `uptime` on the fake server, approves it, and waits for the
-  transcript's output and reply. The worker holds `GATEWAY_SESSION_KEY`, `GATEWAY_URL` and its own
-  role (`POSTGRES_AGENT_PASSWORD`), and its other settings (`AGENT_MAX_TURNS`, `AGENT_MODEL_TIMEOUT_SECONDS`,
-  `AGENT_SESSION_IDLE_HOURS`, `AGENT_HEARTBEAT_FILE`) keep their defaults.
+  stands in for the decision model there, and its `embedding-stub` (`backend/tests/embedding_stub.py`, port 8092, with
+  `decision_stub.py` mounted beside it) for the embedding model: related words give near numbers. It is on `servers`
+  too, where the backend reaches it for the Owner's Test. A container on `sandbox` reaches neither of them, nor the
+  internet. Its `model-stub` (`backend/tests/model_stub.py`, port 8091) stands in for an agent profile's model,
+  playing the staged incident when a person sends alert evidence, the knowledge base's tour when a person's text
+  holds `knowledge base: <query> | <query> | <group>`, and the tour otherwise: the done-when check starts an agent
+  session whose model lists the servers and proposes `uptime` on the fake server, approves it, and waits for the
+  transcript's output and reply. The knowledge base's done-when
+  (`test_an_agent_finds_entries_by_code_and_by_meaning_and_writes_one`) has an agent find one entry by its error code
+  and one by meaning, read it and write a third, which waits for review. The worker holds `GATEWAY_SESSION_KEY`,
+  `GATEWAY_URL` and its own role (`POSTGRES_AGENT_PASSWORD`), and its other settings (`AGENT_MAX_TURNS`,
+  `AGENT_MODEL_TIMEOUT_SECONDS`, `AGENT_SESSION_IDLE_HOURS`, `AGENT_HEARTBEAT_FILE`) keep their defaults.
   The stack set also adds `docker-compose.sandboxes.yml` (the launcher and the model relay) and
   `tools/sandbox/docker-compose.stack.yml` (the probe agent, and the model stub on `relay_egress`), and passes
   `LAUNCHER_TOKEN`, `RELAY_SESSION_KEY`, `VAULT_TOKEN_RELAY` and `POSTGRES_RELAY_PASSWORD`. With `VAULT_TOKEN_RELAY`
@@ -109,19 +114,18 @@ Run these before any merge:
   Phase 5's exit, `test_each_agent_fixes_a_staged_fault_through_the_same_gate`, stages MITA-53's fault on
   `fault-lab` (the fake server again, its commands run as `megoo-run`, sampled each second) five times: for the
   LiteLLM agent and for each of the four ACP agents. The served model stub plays the incident policy
-  (`backend/tests/incident.py`, mounted beside it) when a person's message carries alert evidence, and the tour
-  otherwise; the dev and e2e stacks get the same stub. An Operator sends the alert, the group's Admin approves each
-  proposal, an Auditor follows the chain, and every run must show 3 proposals, 4 approvals and 4 executions. The run
-  ends with the record "Staged fault by agent, against the model stub": one row per agent (solved, proposals,
-  approvals, executions, model calls, tokens in and out, seconds), printed at the end of pytest's output, written to
-  `backend/staged-fault-record.md` (ignored by git) and shown in the CI `stack` job's summary. Its tokens are the
-  stub's 11 and 7 per answer: a count of model calls, not a cost. Run it alone, from `backend/`, with
-  `megoocolab-runner services run stack -- uv run pytest -m stack -k staged_fault`.
-  Each run keeps `fault-lab` busy with 75 idle processes started before the runaway and 75 after it, so the process
-  list's runaway row sits in the middle of a long answer: Codex cut such an answer in the middle until its start
-  script set `tool_output_token_limit` (65536, about the gateway's largest answer).
-  The backend tests set `VAULT_RESEAL=false` and point the callers' vault door client at the vault door app
-  in-process (the `vault_door` fixture).
+  (`backend/tests/incident.py`, mounted beside it) when a person's message carries alert evidence; the
+  dev and e2e stacks get the same stub. An Operator sends the alert, the group's Admin approves each proposal, an
+  Auditor follows the chain, and every run must show 3 proposals, 4 approvals and 4 executions. The run ends with the
+  record "Staged fault by agent, against the model stub": one row per agent (solved, proposals, approvals, executions,
+  model calls, tokens in and out, seconds), printed at the end of pytest's output, written to
+  `backend/staged-fault-record.md` (ignored by git) and shown in the CI `stack` job's summary. Its tokens are the stub's
+  11 and 7 per answer: a count of model calls, not a cost. Run it alone, from `backend/`, with `megoocolab-runner
+  services run stack -- uv run pytest -m stack -k staged_fault`. Each run keeps `fault-lab` busy with 75 idle processes
+  started before the runaway and 75 after it, so the process list's runaway row sits in the middle of a long answer:
+  Codex cut such an answer in the middle until its start script set `tool_output_token_limit` (65536, about the
+  gateway's largest answer). The backend tests set `VAULT_RESEAL=false` and point the callers' vault door client at the
+  vault door app in-process (the `vault_door` fixture).
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
   socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass, server-paths,
@@ -155,16 +159,18 @@ Run these before any merge:
   executions and four sign-ins of `megoo-run`. The alert resolves, and an Auditor follows the chain from the alert to the last execution.
   The canary suite (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of every vault-held kind (the platform's SSH
   key, a desktop password, a webhook URL, a Telegram bot token, the email
-  password, a model key, an agent profile's provider key, a recording key, authenticator secrets) and an agent
-  secret. It runs every feature that opens one once: a code sign-in and an enrolment, a desktop, a channel test and a
-  delivery, a terminal and its replay, a connection test, a collector stream, a log source, an execution, a proposal
-  naming the agent secret, run end to end, and an agent session started through the API and answered by the
-  worker's runner (a profile Test, `list_secrets`, an approved `run_command` naming the agent secret, a reply), and
-  evidence sent through the API, a secret-like message and the session socket's messages (the agent secret in the
-  evidence, a `ghp_` token in a refused message, a streamed reply). It also asks every opening the collector, the
-  logs worker, the gateway and the agent worker may not ask. It then finds no form of any canary in any table, audit
-  event, log record, API answer, vault door refusal, prompt sent to an agent's model, transcript row, session socket
-  message, Valkey key or message, and no file in the old SSH key folder; the provider key
+  password, a model key, the embedding model's key, an agent profile's provider key, a recording key,
+  authenticator secrets) and an agent secret. It runs every feature that opens one once: a code sign-in and an
+  enrolment, a desktop, a channel test and a delivery, a terminal and its replay, a connection test, a collector stream,
+  a log source, an execution, a proposal naming the agent secret, run end to end, and an agent session started through
+  the API and answered by the worker's runner (a profile Test, `list_secrets`, an approved `run_command` naming the
+  agent secret, a reply), and evidence sent through the API, a secret-like message and the session socket's messages
+  (the agent secret in the evidence, a `ghp_` token in a refused message, a streamed reply). It also has an agent write
+  an entry that holds an agent secret and a token with `kb_write` and find it with `kb_search`, while the gateway's loop
+  prepares it: neither reaches the embedding model, whose key goes only into the Authorization header. It also asks
+  every opening the collector, the logs worker, the gateway and the agent worker may not ask. It then finds no form of
+  any canary in any table, audit event, log record, API answer, vault door refusal, prompt sent to an agent's model,
+  transcript row, session socket message, Valkey key or message, and no file in the old SSH key folder; the provider key
   reaches the model only in the Authorization header, and through the model relay it leaves the relay only towards
   the provider. Every credential column holds only
   sealed blobs, only `app/vault/legacy.py` calls `auth_key()`, and only the re-seal imports it. Phase 6 adds the

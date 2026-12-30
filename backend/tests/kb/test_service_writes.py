@@ -80,7 +80,6 @@ async def test_an_admins_new_entry_is_verified_by_its_author(world, clock):
     stored = await entry(saved.entry.id)
     assert (stored.state, stored.current_version, stored.last_verified_version) == ("verified", 1, 1)
     assert stored.last_verified_at == clock.now
-    assert stored.embedding is None
     assert stored.profile_server_id is None
 
     [event] = await events(KB_ENTRY_CREATED)
@@ -168,21 +167,6 @@ async def test_a_change_of_a_missing_entry_is_not_found(world):
     error = await refused(save_as(person, service.change, uuid4(), draft(), 1))
 
     assert (error.status_code, error.detail) == (404, "not_found")
-
-
-async def test_a_new_version_clears_the_embedding(world):
-    person = await person_author(world["admin"])
-    created = await save_as(person, service.create, world["group"], "resolution", draft())
-    async with owner_session() as db:
-        await db.execute(text("UPDATE kb_entries SET embedding = '[1, 2, 3]' WHERE id = :id"), {"id": created.entry.id})
-        await db.commit()
-
-    await save_as(person, service.change, created.entry.id, draft(body="Second."), 1)
-
-    async with owner_session() as db:
-        query = text("SELECT embedding IS NULL FROM kb_entries WHERE id = :id")
-        empty = await db.scalar(query, {"id": created.entry.id})
-    assert empty
 
 
 async def test_links_must_fit(world):

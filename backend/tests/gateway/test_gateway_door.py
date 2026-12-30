@@ -136,6 +136,9 @@ async def test_a_good_token_initializes_and_lists_the_tools(gateway):
 
     assert sorted(tool.name for tool in listed.tools) == [
         "get_server",
+        "kb_read",
+        "kb_search",
+        "kb_write",
         "list_processes",
         "list_secrets",
         "list_servers",

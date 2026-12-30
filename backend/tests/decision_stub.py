@@ -60,6 +60,10 @@ class DecisionStub:
     async def __aexit__(self, *exc):
         await self.stop()
 
+    def respond(self, body):
+        """The status and the answer to a POST of `body`."""
+        return self.status, self.answer
+
     async def _serve(self, reader, writer):
         self._writers.add(writer)
         try:
@@ -90,7 +94,8 @@ class DecisionStub:
             )
             if self.delay:
                 await asyncio.sleep(self.delay)
-            status, answer = self.status, json.dumps(self.answer).encode()
+            status, answer = self.respond(parsed)
+            answer = json.dumps(answer).encode()
         elif method == "GET" and path == "/received":
             status, answer = 200, json.dumps(self.requests).encode()
         else:

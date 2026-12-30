@@ -16,7 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { ServerGroup } from "@/lib/access";
 import { ApiError, apiFetch } from "@/lib/api";
 import { messageFor } from "@/lib/auth/messages";
-import { getReview, type KbEntry, type KbReview, listEntries } from "@/lib/kb/api";
+import { getReview, type KbHit, type KbReview, listEntries } from "@/lib/kb/api";
 import { filtersOf, type KbFilters, type KbView, queryOf, viewOf } from "@/lib/kb/filters";
 import type { Server } from "@/lib/servers";
 import { cn } from "@/lib/utils";
@@ -24,7 +24,7 @@ import { cn } from "@/lib/utils";
 const TAB = "-mb-px border-b-2 px-3 py-2 text-sm font-medium";
 
 type Context = { me: Me; groups: ServerGroup[]; servers: Server[] };
-type Entries = { items: KbEntry[]; page: number; hasMore: boolean };
+type Entries = { items: KbHit[]; page: number; hasMore: boolean };
 
 function errorOf(e: unknown): string {
   return e instanceof ApiError ? e.detail : "error";
@@ -177,7 +177,14 @@ export function KbPage() {
                     servers={context.servers}
                     onChange={(f) => router.replace(addressOf("entries", f))}
                   />
-                  {entries && <EntryTable entries={entries.items} hasMore={entries.hasMore} onMore={more} />}
+                  {entries && (
+                    <EntryTable
+                      entries={entries.items}
+                      searched={Boolean(filters.q)}
+                      hasMore={entries.hasMore}
+                      onMore={more}
+                    />
+                  )}
                 </>
               )}
             </>

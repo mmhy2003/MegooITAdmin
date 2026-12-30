@@ -1,6 +1,7 @@
 """/api/kb: a group's Owner and Admins write its entries, Owners alone write platform entries, and everyone who sees
 the group reads them. Each refusal answers its detail, and no 422 echoes what was sent."""
 
+import threading
 from contextlib import asynccontextmanager
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ from app.access.actions import ACCESS_DENIED
 from app.kb import service
 from app.kb.actions import KB_ENTRY_CHANGED, KB_ENTRY_CREATED, KB_ENTRY_DELETED, KB_ENTRY_RESTORED, KB_ENTRY_VERIFIED
 from app.kb.schemas import SavedOut
+from app.kb.terms import excerpt
 from app.vault.door import use_door
 
 GROUP_KEY = "group-wide-value"
@@ -164,6 +166,36 @@ async def test_the_list_and_the_queue_filter_themselves(api, clock, world):
     assert [item["id"] for item in listed.json()["items"]] == [str(world["entry"])]
     assert [item["id"] for item in queue.json()["unreviewed"]] == [str(world["entry"])]
     assert (hidden.json(), empty.json()) == ({"items": [], "has_more": False}, {"unreviewed": [], "stale": []})
+
+
+async def test_a_search_answers_where_the_words_are(api, clock, world):
+    async with as_role(api, clock, world, "operator") as (_, operator):
+        found = await operator.get("/api/kb/entries", params={"q": "free"})
+        listed = await operator.get("/api/kb/entries")
+        read = await operator.get(f"/api/kb/entries/{world['entry']}")
+
+    [item] = found.json()["items"]
+    assert (item["id"], item["excerpt"]) == (
+        str(world["entry"]),
+        [{"text": "Port 80 was ", "match": False}, {"text": "free", "match": True}, {"text": ".", "match": False}],
+    )
+    assert [item["excerpt"] for item in listed.json()["items"]] == [None]
+    assert "excerpt" not in read.json()
+
+
+async def test_excerpts_are_cut_off_the_event_loop(api, clock, world, monkeypatch):
+    threads = []
+
+    def cut(*args):
+        threads.append(threading.current_thread())
+        return excerpt(*args)
+
+    monkeypatch.setattr(service, "excerpt", cut)
+    async with as_role(api, clock, world, "operator") as (_, operator):
+        found = await operator.get("/api/kb/entries", params={"q": "free"})
+
+    assert len(found.json()["items"]) == len(threads) == 1
+    assert threading.current_thread() not in threads
 
 
 @pytest.mark.parametrize(

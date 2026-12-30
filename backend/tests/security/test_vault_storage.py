@@ -352,6 +352,7 @@ OPENING_ROUTES = {
     "/internal/openings/email-password": None,
     "/internal/openings/recording-key": {"session_id": str(uuid4())},
     "/internal/openings/model-key": None,
+    "/internal/openings/embedding-key": None,
     "/internal/openings/totp-check": {"user_id": str(uuid4()), "code": "123456", "pending": False, "last_step": None},
     "/internal/command-account-check": {"server_id": str(uuid4())},
 }

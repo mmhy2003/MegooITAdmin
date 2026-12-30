@@ -282,6 +282,7 @@ def test_the_allow_list():
         "email-password",
         "recording-key",
         "model-key",
+        "embedding-key",
         "agent-key",
     }
     assert openings.ALLOWED == {
@@ -296,19 +297,21 @@ def test_the_allow_list():
         },
         "collector": {"ssh-key"},
         "logs": {"ssh-key"},
-        "gateway": {"model-key"},
+        "gateway": {"model-key", "embedding-key", "group-redaction"},
         "agent": {"agent-key"},
         "relay": {"agent-key"},
     }
 
 
-# The other openings: the route, the body's field and the answer's field. email-password and model-key have no body.
+# The other openings: the route, the body's field and the answer's field. email-password, model-key and embedding-key
+# have no body.
 OPENINGS = {
     "desktop-password": ("/internal/openings/desktop-password", "account_id", "password"),
     "channel-secret": ("/internal/openings/channel-secret", "channel_id", "secret"),
     "email-password": ("/internal/openings/email-password", None, "password"),
     "recording-key": ("/internal/openings/recording-key", "session_id", "key"),
     "model-key": ("/internal/openings/model-key", None, "key"),
+    "embedding-key": ("/internal/openings/embedding-key", None, "key"),
     "agent-key": ("/internal/openings/agent-key", "agent_profile_id", "key"),
 }
 TOTP_CHECK = "/internal/openings/totp-check"
@@ -320,7 +323,9 @@ async def _sealed(purpose: str, bound_to, value: bytes) -> bytes:
 
 
 @pytest.fixture
-async def vault_rows(executor, clean_alerts, clean_decision_model) -> dict[str, tuple[uuid.UUID | None, bytes]]:
+async def vault_rows(
+    executor, clean_alerts, clean_decision_model, clean_embedding_model
+) -> dict[str, tuple[uuid.UUID | None, bytes]]:
     """One row of each kind with a fresh value sealed to it, as the owner: the kind's target ID and the value."""
     group = await make_group("vault door")
     server = await make_server(group.id, "desk-1")
@@ -330,6 +335,7 @@ async def vault_rows(executor, clean_alerts, clean_decision_model) -> dict[str, 
     email = b"smtp-canary-" + os.urandom(8).hex().encode()
     recording_key = os.urandom(32)
     model_key = b"model-canary-" + os.urandom(8).hex().encode()
+    embedding_key = b"embedding-canary-" + os.urandom(8).hex().encode()
     agent_key = b"agent-canary-" + os.urandom(8).hex().encode()
 
     account_id, session_id, profile_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
@@ -366,6 +372,10 @@ async def vault_rows(executor, clean_alerts, clean_decision_model) -> dict[str, 
             text("UPDATE decision_model SET api_key = :blob"),
             {"blob": await sealing.seal_value(session, "model-key", sealing.DECISION_MODEL_ROW, model_key)},
         )
+        await session.execute(
+            text("UPDATE embedding_model SET api_key = :blob"),
+            {"blob": await sealing.seal_value(session, "embedding-key", sealing.EMBEDDING_MODEL_ROW, embedding_key)},
+        )
         session.add(
             AgentProfile(
                 id=profile_id,
@@ -383,6 +393,7 @@ async def vault_rows(executor, clean_alerts, clean_decision_model) -> dict[str, 
         "email-password": (None, email),
         "recording-key": (session_id, recording_key),
         "model-key": (None, model_key),
+        "embedding-key": (None, embedding_key),
         "agent-key": (profile_id, agent_key),
     }
 
@@ -442,15 +453,16 @@ async def test_the_collector_and_logs_worker_are_refused_every_other_kind(door, 
     await _assert_refused(door, vault_rows, clock, caller, TOKENS[caller], kind)
 
 
-async def test_the_gateway_opens_the_model_key(door, vault_rows):
-    path, _, answer_field = OPENINGS["model-key"]
+@pytest.mark.parametrize("kind", ["model-key", "embedding-key"])
+async def test_the_gateway_opens_its_models_keys(door, vault_rows, kind):
+    path, _, answer_field = OPENINGS[kind]
 
     response = await door.post(path, headers=bearer(GATEWAY_TOKEN))
 
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"
-    assert response.json() == {answer_field: vault_rows["model-key"][1].decode()}
-    assert [tuple(row) for row in await opening_rows()] == [("model-key", None, "gateway")]
+    assert response.json() == {answer_field: vault_rows[kind][1].decode()}
+    assert [tuple(row) for row in await opening_rows()] == [(kind, None, "gateway")]
 
 
 @pytest.mark.parametrize(
@@ -478,6 +490,7 @@ async def test_the_agent_opens_its_profiles_key(door, vault_rows):
     [
         "ssh-key",
         "model-key",
+        "embedding-key",
         "email-password",
         "channel-secret",
         "desktop-password",
@@ -517,6 +530,7 @@ RELAY_REFUSED = [
         "totp-check",
     ),
     ("/internal/openings/model-key", None, "model-key"),
+    ("/internal/openings/embedding-key", None, "embedding-key"),
     ("/internal/command-account-check", {"server_id": _ANY_ID}, "command-account-check"),
     ("/internal/redactions", {"server_id": _ANY_ID, "texts": ["text"]}, "redaction"),
     ("/internal/signatures/audit-export", {"manifest": base64.b64encode(b"{}").decode()}, "audit-export-signature"),
@@ -720,6 +734,7 @@ async def test_a_body_that_does_not_fit_gives_422(door, executor, path, body):
         ("email-password", "UPDATE notification_email SET password = NULL"),
         ("recording-key", "UPDATE remote_sessions SET recording_key = NULL"),
         ("model-key", "UPDATE decision_model SET api_key = NULL"),
+        ("embedding-key", "UPDATE embedding_model SET api_key = NULL"),
         ("agent-key", None),
         ("agent-key", "UPDATE agent_profiles SET api_key = NULL, key_changed_at = NULL"),
     ],
@@ -730,6 +745,7 @@ async def test_a_body_that_does_not_fit_gives_422(door, executor, path, body):
         "null-email-password",
         "null-recording-key",
         "null-model-key",
+        "null-embedding-key",
         "no-profile",
         "null-agent-key",
     ],
@@ -899,6 +915,22 @@ async def test_a_group_redaction_uses_the_groups_secrets_and_those_allowed_on_it
         assert_no_form(value, logged, "a value is in a log record")
 
 
+async def test_the_gateway_redacts_for_a_group(door, redaction_group):
+    body = {"server_group_id": str(redaction_group), "texts": SCOPE_TEXTS}
+    as_the_backend = await door.post(REDACTIONS, json=body, headers=bearer())
+    async with owner_session() as session:
+        await session.execute(text("DELETE FROM vault_openings"))
+        await session.commit()
+
+    response = await door.post(REDACTIONS, json=body, headers=bearer(GATEWAY_TOKEN))
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == as_the_backend.json()
+    assert response.json()["markers"] == [1, 1, 0]
+    assert [tuple(row) for row in await opening_rows()] == [("group-redaction", redaction_group, "gateway")]
+
+
 async def test_a_vault_redaction_uses_every_secret(door, redaction_group, caplog):
     with caplog.at_level(logging.DEBUG):
         response = await door.post(REDACTIONS, json={"vault": True, "texts": SCOPE_TEXTS}, headers=bearer())
@@ -937,9 +969,14 @@ async def test_a_group_or_vault_redaction_without_secrets_records_nothing(door, 
     assert await opening_rows() == []
 
 
-@pytest.mark.parametrize("caller", ["collector", "logs", "gateway", "agent", "relay"])
-@pytest.mark.parametrize("kind", ["group-redaction", "vault-redaction"])
-async def test_only_the_backend_may_ask_a_group_or_vault_redaction(door, redaction_group, caller, kind):
+@pytest.mark.parametrize(
+    ("caller", "kind"),
+    [
+        *((caller, "group-redaction") for caller in ("collector", "logs", "agent", "relay")),
+        *((caller, "vault-redaction") for caller in ("collector", "logs", "gateway", "agent", "relay")),
+    ],
+)
+async def test_every_other_caller_is_refused_a_group_or_vault_redaction(door, redaction_group, caller, kind):
     token = {**TOKENS, "gateway": GATEWAY_TOKEN, "agent": AGENT_TOKEN, "relay": RELAY_TOKEN}[caller]
     scope = {"server_group_id": str(redaction_group)} if kind == "group-redaction" else {"vault": True}
 

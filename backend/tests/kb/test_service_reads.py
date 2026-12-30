@@ -8,11 +8,13 @@ import pytest
 from auth_helpers import add_grant, make_group, make_server, make_user
 from fastapi import HTTPException
 from kb_helpers import agent_author, draft, person_author, save_as
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from app.core.db import SessionLocal
 from app.inventory.models import Server
 from app.kb import service
+from app.kb import stale as stale_rule
+from app.kb.models import KbEntry
 from app.kb.service import EntryFilters
 
 
@@ -87,6 +89,20 @@ async def test_an_entry_is_stale_180_days_after_its_last_verification(world, clo
     assert not service.is_stale(unreviewed, verified_at + timedelta(days=1000))
 
 
+async def test_the_stale_rule_is_the_same_in_a_query(world, clock):
+    verified = await create(world["authors"]["admin_a"], world["a"])
+    await as_agent(world, "admin_a", world["a"])
+    last_fresh = verified.last_verified_at + timedelta(days=180)
+
+    async with SessionLocal() as db:
+        for now, fresh, old in (
+            (last_fresh, [verified.id], []),
+            (last_fresh + timedelta(seconds=1), [], [verified.id]),
+        ):
+            assert list(await db.scalars(select(KbEntry.id).where(stale_rule.fresh(now)))) == fresh
+            assert list(await db.scalars(select(KbEntry.id).where(stale_rule.stale(now)))) == old
+
+
 async def test_the_list_holds_only_what_the_person_may_read(world):
     await create(world["authors"]["admin_a"], world["a"], title="Entry of A")
     await create(world["authors"]["admin_b"], world["b"], title="Entry of B")
@@ -118,7 +134,7 @@ async def test_the_list_filters(world, clock):
 
     # Newest updated first.
     assert await titles(world, "owner") == [elsewhere.title, agents.title, profile.title, nginx.title, old.title]
-    assert await titles(world, "owner", q="NGINX") == [elsewhere.title, nginx.title]
+    assert await titles(world, "owner", q="NGINX") == [nginx.title, elsewhere.title]  # a title counts double
     assert await titles(world, "owner", q="postgr") == [profile.title]
     assert await titles(world, "owner", q="50%") == []
     assert await titles(world, "owner", type="server_profile") == [profile.title]

@@ -27,9 +27,11 @@ async function options(user: ReturnType<typeof userEvent.setup>, select: string)
 }
 
 describe("EntryFilters", () => {
-  it("searches titles and tags on Enter", async () => {
+  it("searches entries on Enter", async () => {
     const { user, onChange } = setup({ type: "runbook" });
-    await user.type(screen.getByRole("searchbox", { name: "Search" }), "  nginx {Enter}");
+    const box = screen.getByRole("searchbox", { name: "Search" });
+    expect(box).toHaveAttribute("placeholder", "Search entries…");
+    await user.type(box, "  nginx {Enter}");
     expect(onChange).toHaveBeenCalledWith({ type: "runbook", q: "nginx" });
   });
 

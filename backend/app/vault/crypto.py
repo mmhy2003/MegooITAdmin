@@ -40,6 +40,7 @@ PURPOSES = frozenset(
         "recording-key",
         "totp-secret",
         "model-key",
+        "embedding-key",
         "agent-key",
         "audit-export-key",
     }

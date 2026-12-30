@@ -52,7 +52,11 @@ export type KbVersion = {
   verified_by_name: string | null;
 };
 export type KbVersionDetail = KbVersion & { body: string };
-export type KbPage = { items: KbEntry[]; has_more: boolean };
+/** A part of an excerpt; `match` when it is a word the search looked for. */
+export type ExcerptPiece = { text: string; match: boolean };
+/** An entry of the list; `excerpt` is null without a text to look for. */
+export type KbHit = KbEntry & { excerpt: ExcerptPiece[] | null };
+export type KbPage = { items: KbHit[]; has_more: boolean };
 export type KbReview = { unreviewed: KbEntry[]; stale: KbEntry[] };
 
 type Draft = { title: string; body: string; tags: string[]; server_ids: string[] };

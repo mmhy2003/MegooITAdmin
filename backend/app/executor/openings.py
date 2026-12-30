@@ -16,6 +16,7 @@ from app.auth import clock, totp
 from app.auth.models import User
 from app.decision.models import DecisionModelSettings
 from app.desktop.models import DesktopAccount
+from app.embedding.models import EmbeddingModelSettings
 from app.executor import audit
 from app.inventory.models import Server, ServerGroup
 from app.notify.models import NotificationChannel, NotificationEmail
@@ -25,12 +26,21 @@ from app.vault.backend import DatabaseSecretBackend
 from app.vault.crypto import MasterKey, ValueUndecryptable, VaultError
 from app.vault.models import PlatformSshKey, Secret, SecretGrant, VaultOpening
 from app.vault.redactor import Redactor
-from app.vault.sealing import DECISION_MODEL_ROW, EMAIL_ROW
+from app.vault.sealing import DECISION_MODEL_ROW, EMAIL_ROW, EMBEDDING_MODEL_ROW
 
 logger = logging.getLogger("app.executor.vault")
 
 KINDS = frozenset(
-    {"ssh-key", "desktop-password", "channel-secret", "email-password", "recording-key", "model-key", "agent-key"}
+    {
+        "ssh-key",
+        "desktop-password",
+        "channel-secret",
+        "email-password",
+        "recording-key",
+        "model-key",
+        "embedding-key",
+        "agent-key",
+    }
 )
 # A redaction opens the values of every secret allowed on a server, not one blob: it is not one of KINDS.
 REDACTION = "redaction"
@@ -46,12 +56,12 @@ ALLOWED: dict[str, frozenset[str]] = {
     ),
     "collector": frozenset({"ssh-key"}),
     "logs": frozenset({"ssh-key"}),
-    "gateway": frozenset({"model-key"}),
+    "gateway": frozenset({"model-key", "embedding-key", GROUP_REDACTION}),
     "agent": frozenset({"agent-key"}),
     "relay": frozenset({"agent-key"}),
 }
-# Where each kind's blob is kept, besides the single rows of the SSH key, the email password and the model key. Each
-# is read with select(Model.id, column) only: the executor's role has column grants.
+# Where each kind's blob is kept, besides the single rows of the SSH key, the email password and the keys of the
+# decision and embedding models. Each is read with select(Model.id, column) only: the executor's role has column grants.
 COLUMNS = {
     "desktop-password": DesktopAccount.password,
     "channel-secret": NotificationChannel.secret,
@@ -89,6 +99,9 @@ async def _read_blob(session: AsyncSession, kind: str, target_id: UUID | None) -
     if kind == "model-key":
         blob = await session.scalar(select(DecisionModelSettings.api_key).where(DecisionModelSettings.id == 1))
         return DECISION_MODEL_ROW, blob
+    if kind == "embedding-key":
+        blob = await session.scalar(select(EmbeddingModelSettings.api_key).where(EmbeddingModelSettings.id == 1))
+        return EMBEDDING_MODEL_ROW, blob
     column = COLUMNS[kind]
     blob = await session.scalar(select(column).where(column.table.c.id == target_id))
     return str(target_id), blob
