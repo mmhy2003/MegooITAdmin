@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ToolCallAsked, TranscriptRow } from "@/lib/assistant/api";
+import type { GivenEntry, ToolCallAsked, TranscriptRow } from "@/lib/assistant/api";
 import { timeline } from "@/lib/assistant/timeline";
 
 const BASE = { author_id: null, tool_call_id: null, input_tokens: null, output_tokens: null, cost_microusd: null };
@@ -134,6 +134,27 @@ describe("timeline", () => {
   it("makes system rows note items", () => {
     const items = timeline([note(1, "turn_stopped", "stopped by the person")], []);
     expect(items).toEqual([{ kind: "note", key: "row-1", event: "turn_stopped", reason: "stopped by the person" }]);
+  });
+
+  it("keeps what was given after the message it was found for, and not as a note", () => {
+    const entries: GivenEntry[] = [
+      { entry_id: "e1", version: 2, type: "resolution", title: "Disk full", state: "verified", servers: ["web-1"] },
+    ];
+    const given: TranscriptRow = {
+      ...BASE,
+      seq: 2,
+      created_at: AT,
+      role: "system",
+      content: { event: "knowledge_given", reason: null, entries },
+    };
+    const items = timeline([agent(3, "Looking."), given, user(1, "The disk is full"), user(4, "And now?")], []);
+    expect(items.map((i) => [i.kind, i.key])).toEqual([
+      ["user", "row-1"],
+      ["given", "row-2"],
+      ["agent", "row-3"],
+      ["user", "row-4"],
+    ]);
+    expect(items[1]).toEqual({ kind: "given", key: "row-2", entries });
   });
 
   it("appends a proposal never placed as a card", () => {

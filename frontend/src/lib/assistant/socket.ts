@@ -1,4 +1,4 @@
-import type { Proposal, ProposalSummary, SessionHeader, TranscriptRow } from "@/lib/assistant/api";
+import type { Proposal, ProposalSummary, SessionHeader, TranscriptRow, WriteUp } from "@/lib/assistant/api";
 import { goTo } from "@/lib/auth/navigate";
 import { BACKOFF_MS, NOT_SIGNED_IN_CLOSE } from "@/lib/live-socket";
 
@@ -11,6 +11,7 @@ export type SessionMessage =
       turn_in_progress: boolean;
       totals: { input_tokens: number; output_tokens: number; cost_microusd: number | null };
       ended_at: string | null;
+      write_ups: WriteUp[];
     }
   | { type: "proposal"; proposal: Proposal }
   | { type: "text"; text: string }

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
-import type { Finding, Proposal, ProposalSummary, SessionHeader, TranscriptRow } from "@/lib/assistant/api";
+import type { Finding, Proposal, ProposalSummary, SessionHeader, TranscriptRow, WriteUp } from "@/lib/assistant/api";
 import { Chat, type EvidenceDraft, MAX_EVIDENCE } from "@/lib/assistant/chat";
 
 vi.mock("@/lib/auth/navigate", () => ({ goTo: vi.fn() }));
@@ -21,6 +21,7 @@ const HEADER: SessionHeader = {
   input_tokens: 0,
   output_tokens: 0,
   cost_microusd: null,
+  write_ups: [],
 };
 
 function userRow(seq: number, text: string): TranscriptRow {
@@ -40,6 +41,21 @@ function userRow(seq: number, text: string): TranscriptRow {
 function agentRow(seq: number, text: string): TranscriptRow {
   return { ...userRow(seq, ""), role: "assistant", author_id: null, content: { text, tool_calls: [] } };
 }
+
+const WRITE_UP: WriteUp = {
+  id: "w1",
+  state: "running",
+  reason: null,
+  attempt: 1,
+  started_at: "2026-12-13T10:20:00Z",
+  finished_at: null,
+  entry_id: null,
+  entry_title: null,
+  entry_version: null,
+  input_tokens: 0,
+  output_tokens: 0,
+  cost_microusd: null,
+};
 
 const SUMMARY: ProposalSummary = {
   id: "c1",
@@ -188,7 +204,7 @@ describe("a new chat", () => {
     await chat.send({ profileId: "p1" });
     latest().open();
     latest().receive({ type: "rows", rows: [agentRow(2, "Hello")], turn_in_progress: false, totals: {
-      input_tokens: 1, output_tokens: 1, cost_microusd: null }, ended_at: null });
+      input_tokens: 1, output_tokens: 1, cost_microusd: null }, ended_at: null, write_ups: [] });
 
     fetchMock.mockImplementationOnce(() => answer(200, { ...HEADER, messages: [userRow(3, "And now?")] }));
     chat.setText("And now?");
@@ -374,6 +390,7 @@ describe("the socket's messages", () => {
       turn_in_progress: false,
       totals,
       ended_at: null,
+      write_ups: [],
     });
     const s = chat.snapshot();
     expect(s.rows.map((r) => r.seq)).toEqual([1, 2]);
@@ -384,7 +401,14 @@ describe("the socket's messages", () => {
   it("follows from the last row after a reconnect", () => {
     chat = watching();
     latest().receive({ type: "session", session: HEADER, rows: [userRow(1, "Hi")], proposals: [], open: [] });
-    latest().receive({ type: "rows", rows: [agentRow(2, "Hello")], turn_in_progress: false, totals, ended_at: null });
+    latest().receive({
+      type: "rows",
+      rows: [agentRow(2, "Hello")],
+      turn_in_progress: false,
+      totals,
+      ended_at: null,
+      write_ups: [],
+    });
     latest().drop(1011);
     expect(chat.snapshot().socket).toBe("reconnecting");
     vi.advanceTimersByTime(1000);
@@ -396,10 +420,53 @@ describe("the socket's messages", () => {
 
   it("appends text to the partial reply, on time after a rows message", () => {
     chat = watching();
-    latest().receive({ type: "rows", rows: [userRow(1, "Hi")], turn_in_progress: true, totals, ended_at: null });
+    latest().receive({
+      type: "rows",
+      rows: [userRow(1, "Hi")],
+      turn_in_progress: true,
+      totals,
+      ended_at: null,
+      write_ups: [],
+    });
     latest().receive({ type: "text", text: "Hel" });
     latest().receive({ type: "text", text: "lo" });
     expect(chat.snapshot().partial).toEqual({ text: "Hello", late: false });
+  });
+
+  it("updates the write-ups on a rows message without rows, and keeps the rows", () => {
+    chat = watching();
+    const session = { ...HEADER, turn_in_progress: false };
+    latest().receive({ type: "session", session, rows: [userRow(1, "Hi")], proposals: [], open: [] });
+    latest().receive({
+      type: "rows",
+      rows: [],
+      turn_in_progress: false,
+      totals,
+      ended_at: null,
+      write_ups: [WRITE_UP],
+    });
+    const s = chat.snapshot();
+    expect(s.session).toEqual({ ...session, ...totals, write_ups: [WRITE_UP] });
+    expect(s.rows.map((r) => r.seq)).toEqual([1]);
+  });
+
+  it("keeps the partial reply, and that it is late, when only the write-ups changed", () => {
+    chat = watching();
+    const writeUps = { type: "rows", rows: [], turn_in_progress: true, totals, ended_at: null, write_ups: [WRITE_UP] };
+    latest().receive({ type: "session", session: HEADER, rows: [userRow(1, "Hi")], proposals: [], open: [] });
+    latest().receive(writeUps);
+    latest().receive({ type: "text", text: "lo" });
+    expect(chat.snapshot().partial).toEqual({ text: "lo", late: true });
+    latest().receive({ ...writeUps, write_ups: [{ ...WRITE_UP, state: "stopped" }] });
+    expect(chat.snapshot().partial).toEqual({ text: "lo", late: true });
+  });
+
+  it("ends the partial reply when the turn changed, without a row", () => {
+    chat = watching();
+    latest().receive({ type: "session", session: HEADER, rows: [userRow(1, "Hi")], proposals: [], open: [] });
+    latest().receive({ type: "text", text: "lo" });
+    latest().receive({ type: "rows", rows: [], turn_in_progress: false, totals, ended_at: null, write_ups: [] });
+    expect(chat.snapshot().partial).toBeNull();
   });
 
   it("marks the text late after a session message with a turn in progress", () => {

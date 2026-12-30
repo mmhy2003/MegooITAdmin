@@ -590,7 +590,7 @@ describe("TerminalStore chat tabs", () => {
       session: {
         id: "s1", user_id: "u1", agent_profile_id: "p1", profile_name: "Ops", backend: "litellm", model: null,
         title: "Disk", started_at: "2026-12-13T10:00:00Z", ended_at: null, turn_in_progress: true, input_tokens: 0,
-        output_tokens: 0, cost_microusd: null,
+        output_tokens: 0, cost_microusd: null, write_ups: [],
       },
       rows: [],
       proposals: [],

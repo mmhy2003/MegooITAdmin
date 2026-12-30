@@ -2,7 +2,6 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { formatCost } from "@/components/assistant/conversation";
 import { AgentSessionsList } from "@/components/audit/agent-sessions-list";
 import { ApprovalsView } from "@/components/audit/approvals-view";
 import { ChainView } from "@/components/audit/chain-view";
@@ -14,6 +13,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError, apiFetch } from "@/lib/api";
+import { formatCost } from "@/lib/assistant/cost";
 import type { AuditEvent } from "@/lib/audit/api";
 import type { AuditView } from "@/lib/audit/filters";
 import type { Reader } from "@/lib/audit/links";

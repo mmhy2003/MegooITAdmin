@@ -2,12 +2,12 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { formatCost } from "@/components/assistant/conversation";
 import { formatTime } from "@/components/profile/profile-page";
 import { Alert } from "@/components/ui/alert";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useOnScreen } from "@/hooks/use-on-screen";
 import { ApiError } from "@/lib/api";
+import { formatCost } from "@/lib/assistant/cost";
 import { type AgentSessionRow, listAgentSessions } from "@/lib/audit/api";
 import { messageFor } from "@/lib/auth/messages";
 

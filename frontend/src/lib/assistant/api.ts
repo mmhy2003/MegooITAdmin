@@ -1,4 +1,5 @@
 import { ApiError, apiFetch } from "@/lib/api";
+import type { EntryState, EntryType } from "@/lib/kb/api";
 
 /** Agent sessions and their proposals, as `/api/agent-sessions` and `/api/proposals` answer them. */
 
@@ -34,7 +35,17 @@ export type ToolCallAsked = { id: string; name: string; arguments: Record<string
 export type UserContent = { text: string; evidence?: EvidenceStored[] };
 export type AgentContent = { text: string | null; tool_calls: ToolCallAsked[] };
 export type ToolContent = { call_id: string; tool: string; is_error: boolean; answer: unknown };
-export type NoteContent = { event: string; reason: string | null; by?: string };
+/** A knowledge base entry the agent was given before it started, in the version it was given. */
+export type GivenEntry = {
+  entry_id: string;
+  version: number;
+  type: EntryType;
+  title: string;
+  state: EntryState;
+  servers: string[];
+};
+/** `entries` comes with the event `knowledge_given` only. */
+export type NoteContent = { event: string; reason: string | null; by?: string; entries?: GivenEntry[] };
 type RowBase = {
   seq: number;
   author_id: string | null;
@@ -49,6 +60,24 @@ export type TranscriptRow =
   | (RowBase & { role: "assistant"; content: AgentContent })
   | (RowBase & { role: "tool"; content: ToolContent })
   | (RowBase & { role: "system"; content: NoteContent });
+/**
+ * One time the platform asked the agent for a resolution. `entry_id` and `entry_title` are null without an entry, once
+ * it is gone, and for a reader who may not read it.
+ */
+export type WriteUp = {
+  id: string;
+  state: "running" | "done" | "nothing_written" | "stopped" | "failed" | "skipped";
+  reason: string | null;
+  attempt: number;
+  started_at: string;
+  finished_at: string | null;
+  entry_id: string | null;
+  entry_title: string | null;
+  entry_version: number | null;
+  input_tokens: number;
+  output_tokens: number;
+  cost_microusd: number | null;
+};
 export type SessionHeader = {
   id: string;
   user_id: string;
@@ -63,6 +92,8 @@ export type SessionHeader = {
   input_tokens: number;
   output_tokens: number;
   cost_microusd: number | null;
+  /** Oldest first. */
+  write_ups: WriteUp[];
 };
 export type AgentSession = SessionHeader & { messages: TranscriptRow[] };
 

@@ -99,6 +99,7 @@ function openEnded(id: string): string {
         input_tokens: 0,
         output_tokens: 0,
         cost_microusd: null,
+        write_ups: [],
       },
       rows: [],
       proposals: [],

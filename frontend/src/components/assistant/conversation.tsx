@@ -6,8 +6,10 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { ApprovalCard, STATE_LABELS } from "@/components/assistant/approval-card";
 import { Composer } from "@/components/assistant/composer";
 import type { SecretDialogContext } from "@/components/assistant/findings-panel";
+import { GivenLine } from "@/components/assistant/given-line";
 import { AgentMessage, PartialReply, UserMessage } from "@/components/assistant/message";
 import { BlockedLine, ToolLine } from "@/components/assistant/tool-line";
+import { WriteUpBlock } from "@/components/assistant/write-up-block";
 import type { Me } from "@/components/profile/profile-page";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -33,6 +35,7 @@ import {
   type TranscriptRow,
 } from "@/lib/assistant/api";
 import type { Chat } from "@/lib/assistant/chat";
+import { formatCost } from "@/lib/assistant/cost";
 import { riskOf } from "@/lib/assistant/risk";
 import { timeline, type TimelineItem } from "@/lib/assistant/timeline";
 import { messageFor } from "@/lib/auth/messages";
@@ -65,11 +68,6 @@ function readOnlyOf(proposal: Proposal): Proposal {
 
 function isFull(proposal: ProposalSummary | Proposal): proposal is Proposal {
   return "steps" in proposal;
-}
-
-/** Microdollars as dollars, to the hundredth of a cent. */
-export function formatCost(microusd: number): string {
-  return `$${(microusd / 1_000_000).toFixed(4)}`;
 }
 
 function ConversationHeader(props: {
@@ -247,7 +245,7 @@ function useProfiles(wanted: boolean): PickableProfile[] {
   return profiles ?? [];
 }
 
-/** One chat: its header, the transcript with its cards and the partial reply, and the input. */
+/** One chat: its header, the transcript with its cards, the partial reply and the write-ups, and the input. */
 export function Conversation({ chat, place, readOnly, onOpenInSessions, onNewChat, at }: Props) {
   const snapshot = useSyncExternalStore(
     (listener) => chat.subscribe(listener),
@@ -295,6 +293,8 @@ export function Conversation({ chat, place, readOnly, onOpenInSessions, onNewCha
         return <ToolLine call={item.call} answer={null} />;
       case "blocked":
         return <BlockedLine call={item.call} reason={item.reason} rule={item.rule} server={item.server} />;
+      case "given":
+        return <GivenLine entries={item.entries} />;
       case "note":
         return (
           <p className="text-center text-xs text-muted-foreground">
@@ -339,6 +339,9 @@ export function Conversation({ chat, place, readOnly, onOpenInSessions, onNewCha
           </div>
         ))}
         {partial !== null && <PartialReply text={partial.text} late={partial.late} />}
+        {session?.write_ups.map((writeUp) => (
+          <WriteUpBlock key={writeUp.id} writeUp={writeUp} />
+        ))}
       </div>
       {snapshot.error !== null && (
         <Alert variant="destructive" className="mx-3 mb-2 w-auto">
