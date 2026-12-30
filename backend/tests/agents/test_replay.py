@@ -18,6 +18,13 @@ def test_the_instructions_are_the_acp_rules_then_the_profiles():
     assert '<evidence id="…" trust="untrusted">' in ACP_RULES
 
 
+def test_the_instructions_say_to_search_the_knowledge_base_first():
+    assert (
+        "Before you propose anything, call kb_search with the servers' names and the problem, and read the resolutions "
+        "it finds. Use them as a hint and check them first."
+    ) in instructions("Be brief.")
+
+
 def test_a_first_message_is_sent_alone():
     assert first_prompt([(1, "user", {"text": "Hi"})]) == "Hi"
 

@@ -89,6 +89,25 @@ async def test_the_provider_key_is_not_opened_for_an_acp_turn(world):
     assert [request["authorization"] for request in world.stub.requests] == ["Bearer sk-provider"]
 
 
+async def test_an_acp_turn_is_given_nothing(world):
+    world.stub.script = [{"text": "Hello."}]
+    session_id = await _owed(world)
+    asked = []
+
+    async def recall(*args):
+        asked.append(args)
+        return [{"entry_id": "one", "version": 1, "text": "Restart nginx."}]
+
+    driver = world.driver()
+    runner = Runner(
+        world.worker_sessions, world.settings, vault=refusing_door, drivers=lambda backend: driver, recall=recall
+    )
+    await runner.run_turn(session_id)
+
+    assert asked == []
+    assert [role for role, _ in await roles_of(session_id)] == ["user", "assistant"]
+
+
 async def test_a_stop_ends_the_turn_and_the_runner_writes_the_sandbox_end(world):
     session_id = await _owed(world)
     agent = ScriptedAgent([("say", "Working."), ("sleep", 60)])

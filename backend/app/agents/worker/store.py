@@ -12,9 +12,10 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
-from app.agents import audit
+from app.agents import audit, prompt
 from app.agents.driver import AgentSaid, ProfileNow, SandboxEnded, SandboxStarted, ToolAnswered
 from app.agents.models import (
+    KNOWLEDGE_GIVEN,
     TURN_END_EVENTS,
     AgentMessage,
     AgentProfile,
@@ -185,6 +186,15 @@ async def write_answered(db: AsyncSession, s: SessionNow, answered: ToolAnswered
     seq = await _added(
         db, AgentMessage(session_id=s.id, role="tool", content=content, tool_call_id=answered.tool_call_id)
     )
+    await db.commit()
+    return seq
+
+
+async def write_given(db: AsyncSession, s: SessionNow, entries: list[dict[str, Any]]) -> int:
+    """What the platform gave the agent for the person's message, as a note. The gateway's tool_call event covers it.
+    Returns its seq."""
+    content = {"event": KNOWLEDGE_GIVEN, "reason": None, "nonce": prompt.new_nonce(), "entries": entries}
+    seq = await _added(db, AgentMessage(session_id=s.id, role="system", content=content))
     await db.commit()
     return seq
 

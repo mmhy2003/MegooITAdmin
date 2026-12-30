@@ -226,8 +226,10 @@ async def notes_of(session_id) -> list[dict]:
 
 
 async def tool_calls() -> list[ToolCall]:
+    """The agents' tool calls, oldest first, without the worker's own recall before a turn."""
     async with owner_session() as session:
-        return list((await session.scalars(select(ToolCall).order_by(ToolCall.created_at))).all())
+        query = select(ToolCall).where(ToolCall.tool != "recall").order_by(ToolCall.created_at)
+        return list((await session.scalars(query)).all())
 
 
 async def ended_at(session_id):
