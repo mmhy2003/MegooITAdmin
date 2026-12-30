@@ -261,6 +261,8 @@ async def _save(
         )
     ).all()
     facts = (await facts_of(db, [entry.id])).get(entry.id)
+    if facts is not None and facts.server_id not in draft.server_ids:
+        facts = None  # of a server this save unlinks
     number = entry.current_version + 1
     version = KbVersion(
         entry_id=entry.id,

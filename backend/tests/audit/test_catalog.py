@@ -29,6 +29,7 @@ ACTION_MODULES = sorted(
         ("execution.finished", "executions"),
         ("kb_entry.created", "knowledge"),
         ("kb_entry.worked", "knowledge"),
+        ("kb_entry.facts_changed", "knowledge"),
         ("audit.searched", "audit"),
         ("foo.bar", "other"),
     ],

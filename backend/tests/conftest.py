@@ -106,6 +106,8 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["APPROVAL_SWEEPER"] = "false"
     # The tests that need the interaction summaries call their pass themselves.
     os.environ["KB_SUMMARIES"] = "false"
+    # The tests that need the servers' facts call their pass themselves.
+    os.environ["KB_FACTS"] = "false"
     # The tests that need the re-seal call it themselves.
     os.environ["VAULT_RESEAL"] = "false"
     # Each run makes its own platform key in a fresh directory, never the image's path.
