@@ -85,7 +85,8 @@ async def create_entry(
     access: CurrentAccess,
 ) -> SavedOut:
     draft = service.Draft(title=body.title, body=body.body, tags=body.tags, server_ids=body.server_ids)
-    saved = await service.create(db, author_of(request, user, access), body.group_id, body.type, draft)
+    author = author_of(request, user, access)
+    saved = await service.create(db, author, body.group_id, body.type, draft, promoted_from=body.promoted_from)
     return await saved_out(db, access, saved)
 
 

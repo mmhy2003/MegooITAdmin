@@ -3,10 +3,10 @@ validation: the router's route class answers without the input."""
 
 import re
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.inventory.server_schemas import TAG_PATTERN
 
@@ -48,6 +48,13 @@ class EntryIn(_In):
     body: Body
     tags: KbTags = []
     server_ids: ServerIds = []
+    promoted_from: UUID | None = None  # the resolution a runbook is made from
+
+    @model_validator(mode="after")
+    def only_a_runbook_is_promoted(self) -> Self:
+        if self.promoted_from is not None and self.type != "runbook":
+            raise ValueError("only a runbook is promoted from an entry")
+        return self
 
 
 class EntryChange(_In):
@@ -131,6 +138,13 @@ class SessionRef(BaseModel):
     ended_at: datetime | None
 
 
+class EntryRef(BaseModel):
+    """Another entry that this one links to."""
+
+    id: UUID
+    title: str
+
+
 class EntryOut(BaseModel):
     id: UUID
     group_id: UUID | None
@@ -160,6 +174,8 @@ class EntryDetailOut(EntryOut):
     worked: list[WorkedOut]  # newest first
     commands: list[CommandOut]  # in the order they ran
     agent_session: SessionRef | None  # of an interaction summary
+    promoted_from: EntryRef | None  # the resolution a runbook was made from; None when the reader may not read it
+    promoted_to: EntryRef | None  # the runbook made from a resolution; None when the reader may not read it
 
 
 class SavedOut(EntryDetailOut):

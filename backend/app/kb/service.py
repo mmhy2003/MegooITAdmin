@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from app.access.deps import NOT_FOUND
+from app.access.deps import FORBIDDEN, NOT_FOUND
 from app.access.permissions import Access, GroupRole
 from app.agents.models import AgentSession
 from app.audit import Actor, Event, Person, Source, Target, changes, record
@@ -38,6 +38,7 @@ from app.kb.schemas import (
     EntryHitOut,
     EntryOut,
     EntryPageOut,
+    EntryRef,
     ExcerptPiece,
     FactLine,
     FactsOut,
@@ -55,6 +56,7 @@ PAGE = 100
 WRITABLE_TYPES = ("server_profile", "resolution", "runbook")
 PLATFORM_NAME = "MegooITAdmin"  # the author's name on what the platform wrote
 PROFILE_KEY = "kb_entries_profile_server_id_key"
+PROMOTED_KEY = "kb_entries_promoted_from_id_key"
 
 
 @dataclass(frozen=True)
@@ -95,20 +97,58 @@ class Saved:
     markers: list[str]  # the names of the [REDACTED:NAME] markers the save wrote
 
 
-async def create(db: AsyncSession, author: Author, group_id: UUID | None, type: str, draft: Draft) -> Saved:
+async def create(
+    db: AsyncSession,
+    author: Author,
+    group_id: UUID | None,
+    type: str,
+    draft: Draft,
+    *,
+    promoted_from: UUID | None = None,
+) -> Saved:
     """A new entry of the group (a platform entry when None) with its version 1. Only the platform writes an
-    interaction summary, which has no group and names its session, the session's person and the touched groups."""
+    interaction summary, which has no group and names its session, the session's person and the touched groups. A
+    person's runbook may name the resolution it is `promoted_from`, which may be in another group and stays as it
+    is."""
     if type not in WRITABLE_TYPES and not isinstance(author, PlatformAuthor):
         raise _type_not_writable()
-    entry = KbEntry(id=uuid4(), server_group_id=group_id, type=type, current_version=0)
+    if promoted_from is not None:
+        await _check_promotable(db, author, promoted_from)
+    entry = KbEntry(
+        id=uuid4(), server_group_id=group_id, type=type, current_version=0, promoted_from_id=promoted_from
+    )
     if type == SUMMARY:
         entry.server_group_id = None
         entry.agent_session_id, entry.reader_user_id = author.session.id, author.session.user_id
         entry.touched_group_ids = list(author.touched_group_ids)
     draft = replace(draft, server_ids=await _links(db, author, entry, draft.server_ids))
     saved, version = await _save(db, author, entry, draft)
-    await record(db, _event(actions.KB_ENTRY_CREATED, author, entry, changes({}, _fields(entry, version))))
+    made = _fields(entry, version)
+    if promoted_from is not None:
+        made["promoted_from"] = str(promoted_from)
+    await record(db, _event(actions.KB_ENTRY_CREATED, author, entry, changes({}, made)))
     return saved
+
+
+async def _check_promotable(db: AsyncSession, person: PersonAuthor, source_id: UUID) -> None:
+    """Refuses a runbook from an entry that the person does not manage, that is no resolution, that has a runbook or
+    that has not worked often enough. The entry stays locked until the commit, so a second request waits here and then
+    finds the first one's runbook."""
+    source = await _locked(db, source_id)
+    if not can_read(person.access, source):
+        raise HTTPException(404, NOT_FOUND)
+    if not can_manage(person.access, source.server_group_id):
+        raise HTTPException(403, FORBIDDEN)
+    if source.type != "resolution":
+        raise HTTPException(422, "not_a_resolution")
+    if await db.scalar(select(exists().where(KbEntry.promoted_from_id == source.id))):
+        raise _already_promoted()
+    if (await proof.counts(db, [source.id])).get(source.id, 0) < proof.PROMOTE_AFTER:
+        raise HTTPException(409, "not_ready_to_promote")
+
+
+def _already_promoted() -> HTTPException:
+    return HTTPException(409, "already_promoted")
 
 
 async def change(db: AsyncSession, author: Author, entry_id: UUID, draft: Draft, base_version: int) -> Saved:
@@ -311,7 +351,7 @@ async def _save(
     if number == 1:
         entry.created_at = now
         db.add(entry)
-    await _flush_profile(db, entry)
+    await _flush_unique(db, entry)
     db.add(version)
     await db.execute(delete_rows(KbEntryServer).where(KbEntryServer.entry_id == entry.id))
     db.add_all(KbEntryServer(entry_id=entry.id, server_id=server_id) for server_id in draft.server_ids)
@@ -319,12 +359,15 @@ async def _save(
     return Saved(entry=entry, markers=cleaned.markers), version
 
 
-async def _flush_profile(db: AsyncSession, entry: KbEntry) -> None:
-    """Flushes the entry. A profile of the same server saved by a request that won the race past the check answers
-    409 with that entry's ID."""
+async def _flush_unique(db: AsyncSession, entry: KbEntry) -> None:
+    """Flushes the entry. One saved by a request that won the race past the check answers 409: a profile of the same
+    server with that entry's ID, or a runbook from the same resolution."""
     try:
         await db.flush()
     except IntegrityError as e:
+        if f'"{PROMOTED_KEY}"' in str(e.orig):
+            await db.rollback()
+            raise _already_promoted() from None
         if f'"{PROFILE_KEY}"' not in str(e.orig):
             raise
         server_id = entry.profile_server_id
@@ -493,8 +536,8 @@ async def review_queue(db: AsyncSession, access: Access) -> ReviewOut:
 
 
 async def read_entry(db: AsyncSession, access: Access, entry_id: UUID) -> EntryDetailOut:
-    """The entry with its current body, a profile's facts, the proof behind a resolution and a summary's session. One
-    the person may not read answers 404, as a missing one."""
+    """The entry with its current body, a profile's facts, the proof behind a resolution, a summary's session, and the
+    resolution or runbook it is linked to by a promotion. One the person may not read answers 404, as a missing one."""
     entry = await _readable_entry(db, access, entry_id)
     now = clock.now()
     [out] = await outs(db, access, [entry], now)
@@ -502,6 +545,8 @@ async def read_entry(db: AsyncSession, access: Access, entry_id: UUID) -> EntryD
     facts = (await current_facts(db, [entry])).get(entry.id)
     shown = None if facts is None else _facts_out(facts, now)
     session = None if entry.agent_session_id is None else await db.get(AgentSession, entry.agent_session_id)
+    source = None if entry.promoted_from_id is None else await db.get(KbEntry, entry.promoted_from_id)
+    made = await db.scalar(select(KbEntry).where(KbEntry.promoted_from_id == entry.id))
     return EntryDetailOut(
         **out.model_dump(),
         body=current.body,
@@ -511,7 +556,14 @@ async def read_entry(db: AsyncSession, access: Access, entry_id: UUID) -> EntryD
         agent_session=None
         if session is None
         else SessionRef(id=session.id, title=session.title, ended_at=session.ended_at),
+        promoted_from=_ref(access, source),
+        promoted_to=_ref(access, made),
     )
+
+
+def _ref(access: Access, entry: KbEntry | None) -> EntryRef | None:
+    """The link to another entry, when there is one that the person may read."""
+    return None if entry is None or not can_read(access, entry) else EntryRef(id=entry.id, title=entry.title)
 
 
 def _facts_out(facts: KbFacts, now: datetime) -> FactsOut:
