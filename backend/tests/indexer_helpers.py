@@ -1,11 +1,17 @@
-"""Shared helpers of the indexer's tests: what waits in the outbox, working it off, and what a search finds."""
+"""Shared helpers of the indexer's tests: what waits in the outbox, working it off, what a search finds, and a server
+that documents follow."""
 
 import os
+from uuid import UUID
 
+from approvals_helpers import make_approval, make_tool_call
+from auth_helpers import make_group, make_server, make_user
 from conftest import owner_session
+from kb_helpers import draft, person_author, save_as
 from sqlalchemy import delete, select
 
 from app.indexer.outbox import Outbox
+from app.kb import service
 from app.search.client import Meili
 from app.search.keys import SEARCH, value
 from app.search.models import SearchOutbox
@@ -20,6 +26,12 @@ async def outbox() -> list[tuple[str, str, bool]]:
     )
     async with owner_session() as session:
         return [tuple(row) for row in await session.execute(query)]
+
+
+async def rows() -> list[SearchOutbox]:
+    """Every row of the outbox, done or not, in the order they were added."""
+    async with owner_session() as session:
+        return list(await session.scalars(select(SearchOutbox).order_by(SearchOutbox.id)))
 
 
 async def forget_outbox() -> None:
@@ -44,3 +56,16 @@ async def found(index: str, q: str) -> set[str]:
         return {hit["id"] for hit in answer["hits"]}
     finally:
         await meili.close()
+
+
+async def make_linked_server() -> tuple[UUID, UUID, UUID]:
+    """A server, an entry that links it and a proposal of two steps for it."""
+    group = await make_group("Web")
+    server = await make_server(group.id, "web-01")
+    owner, _ = await make_user(enrolled=False)
+    author = await person_author(owner)
+    entry = (await save_as(author, service.create, group.id, "runbook", draft(server_ids=[server.id]))).entry
+    call = await make_tool_call(owner.id)
+    for step in (1, 2):
+        await make_approval(call, server.id, "uptime", step=step, server_name="web-01")
+    return server.id, entry.id, call

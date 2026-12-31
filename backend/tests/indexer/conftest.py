@@ -40,3 +40,11 @@ async def search(clean_search, vault_door, meili_master):
         yield meili
     finally:
         await meili.close()
+
+
+@pytest.fixture
+def worker(search, indexer_sessions):
+    """The outbox as the indexer works it off: with its database role and its key."""
+    from app.indexer.outbox import Outbox
+
+    return Outbox(indexer_sessions, search)

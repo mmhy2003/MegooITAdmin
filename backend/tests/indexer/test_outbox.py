@@ -10,32 +10,16 @@ from agents_helpers import make_session
 from approvals_helpers import as_role, make_approval, make_tool_call
 from audit_helpers import put_event
 from auth_helpers import make_group, make_server, make_user
-from conftest import owner_session
 from executor_helpers import stored_secret
-from indexer_helpers import drained, forget_outbox, found, outbox
+from indexer_helpers import drained, forget_outbox, found, make_linked_server, outbox, rows
 from kb_helpers import draft, person_author, save_as
-from sqlalchemy import select
 
 from app.indexer import documents
 from app.indexer import outbox as outbox_module
-from app.indexer.outbox import Outbox
 from app.kb import service
 from app.search.indexes import INDEXES, next_name
-from app.search.models import SearchOutbox
 
 VALUE = b"Tr0ub4dor-and-3-horses"
-
-
-@pytest.fixture
-def worker(search, indexer_sessions) -> Outbox:
-    """The outbox as the indexer works it off: with its database role and its key."""
-    return Outbox(indexer_sessions, search)
-
-
-async def rows() -> list[SearchOutbox]:
-    """Every row of the outbox, done or not, in the order they were added."""
-    async with owner_session() as session:
-        return list(await session.scalars(select(SearchOutbox).order_by(SearchOutbox.id)))
 
 
 async def make_person() -> UUID:
@@ -212,19 +196,6 @@ async def test_one_batch_writes_one_item_and_deletes_another_of_the_same_index(w
 
     assert await found("servers", "") == {str(group.id), str(added.id)}
     assert await outbox() == []
-
-
-async def make_linked_server() -> tuple[UUID, UUID, UUID]:
-    """A server, an entry that links it and a proposal of two steps for it."""
-    group = await make_group("Web")
-    server = await make_server(group.id, "web-01")
-    owner, _ = await make_user(enrolled=False)
-    author = await person_author(owner)
-    entry = (await save_as(author, service.create, group.id, "runbook", draft(server_ids=[server.id]))).entry
-    call = await make_tool_call(owner.id)
-    for step in (1, 2):
-        await make_approval(call, server.id, "uptime", step=step, server_name="web-01")
-    return server.id, entry.id, call
 
 
 async def test_a_renamed_server_brings_its_entries_and_proposals(worker):
