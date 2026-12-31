@@ -56,3 +56,14 @@ def rebuilder(search, indexer_sessions):
     from app.indexer.rebuild import Rebuilder
 
     return Rebuilder(indexer_sessions, search)
+
+
+@pytest.fixture
+async def built(rebuilder, search):
+    """All seven indexes, built once and known to the indexer, and no request."""
+    from approvals_helpers import as_role
+    from indexer_helpers import ended
+
+    await rebuilder.ask("first_start", INDEXES)
+    await ended(rebuilder)
+    await as_role("DELETE FROM search_rebuilds")

@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import pytest
 from approvals_helpers import as_role
 from auth_helpers import make_group, make_server
-from indexer_helpers import drained, ended, forget_outbox, found, requests
+from indexer_helpers import asked, drained, ended, forget_outbox, found, requests
 
 from app.indexer import documents, rebuild
 from app.indexer.rebuild import Rebuilder
@@ -18,24 +18,12 @@ from app.search.indexes import INDEXES
 from app.search.keys import SEARCH, value
 
 
-async def asked() -> list[tuple[str, list[str], str]]:
-    return [(request.reason, request.indexes, request.state) for request in await requests()]
-
-
 @pytest.fixture
 async def reader():
     """A client with the search key, as the backend holds it."""
     meili = Meili(os.environ["TEST_MEILI_URL"], value(os.environ["TEST_MEILI_MASTER_KEY"], SEARCH))
     yield meili
     await meili.close()
-
-
-@pytest.fixture
-async def built(rebuilder, search):
-    """All seven indexes, built once and known to the indexer, and no request."""
-    await rebuilder.ask("first_start", INDEXES)
-    await ended(rebuilder)
-    await as_role("DELETE FROM search_rebuilds")
 
 
 async def test_an_empty_meilisearch_gets_its_indexes_and_one_request(rebuilder, search, meili_master):

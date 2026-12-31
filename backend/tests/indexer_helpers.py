@@ -78,6 +78,11 @@ async def requests() -> list[SearchRebuild]:
         return list(await session.scalars(select(SearchRebuild).order_by(SearchRebuild.asked_at)))
 
 
+async def asked() -> list[tuple[str, list[str], str]]:
+    """The requests as (reason, indexes, state), the oldest first."""
+    return [(request.reason, request.indexes, request.state) for request in await requests()]
+
+
 async def make_linked_server() -> tuple[UUID, UUID, UUID]:
     """A server, an entry that links it and a proposal of two steps for it."""
     group = await make_group("Web")
