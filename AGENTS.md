@@ -53,9 +53,10 @@ Run these before any merge:
   `guacd`, and sets `TEST_MEILI_URL` and `TEST_MEILI_MASTER_KEY` for Meilisearch (the `meili_master` fixture),
   `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role,
   `TEST_DATABASE_EXECUTOR_URL` for the executor's role, `TEST_DATABASE_GATEWAY_URL` for the gateway's role,
-  `TEST_DATABASE_AGENT_URL` for the worker's role and `TEST_DATABASE_RELAY_URL` for the model relay's role. The
-  `image` set sets `IMAGE_EXECUTOR_DATABASE_URL`, `IMAGE_GATEWAY_DATABASE_URL`, `IMAGE_AGENT_DATABASE_URL` and
-  `IMAGE_RELAY_DATABASE_URL` too.
+  `TEST_DATABASE_AGENT_URL` for the worker's role, `TEST_DATABASE_RELAY_URL` for the model relay's role and
+  `TEST_DATABASE_INDEXER_URL` for the indexer's role. The `image` set sets `IMAGE_EXECUTOR_DATABASE_URL`,
+  `IMAGE_GATEWAY_DATABASE_URL`, `IMAGE_AGENT_DATABASE_URL`, `IMAGE_RELAY_DATABASE_URL` and
+  `IMAGE_INDEXER_DATABASE_URL` too.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start, and `APPROVAL_SWEEPER=false`, so the sweeper that marks undecided approvals past their time expired
   does not start either; the tests of each call `sweep()` themselves. They set `KB_SUMMARIES=false` and
@@ -231,7 +232,9 @@ Run these before any merge:
   reads three columns of `agent_messages` (`session_id`, `role`, `created_at`) and the profile's `max_commands`; the
   relay writes the usage count and reads the profile's `token_budget`. The suite checks what stays denied: approvals,
   `tool_calls.detail`, `agent_messages.content` and
-  the profile's other columns.
+  the profile's other columns. The indexer's role `megooitadmin_indexer` reads only the columns a search document
+  needs, never a secret's value, a password hash, an authenticator's secret, a provider key, a recording key or a
+  command's output, and writes only the search tables and audit events.
   The canary suite also runs an ACP turn: the provider key leaves the relay only towards the provider, and the
   agent session's token and its relay token are in no row, event or log.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
@@ -270,7 +273,9 @@ that file. CI does not replace the checks above: run them before you push.
   `megooitadmin_relay` comes from migration 0036; the entrypoint gives it the password of `DATABASE_RELAY_URL`. A
   table it needs is declared in `RELAY_GRANTS` (column grants in `RELAY_COLUMN_GRANTS`). Migration 0037's
   `agent_session_usage` is declared in `RELAY_GRANTS` and `AGENT_GRANTS`. Migration 0038 renames
-  `agent_profiles.launch_command` to `agent` and rebuilds its check.
+  `agent_profiles.launch_command` to `agent` and rebuilds its check. The indexer's role `megooitadmin_indexer` comes
+  from migration 0042; the entrypoint gives it the password of `DATABASE_INDEXER_URL`. A table it needs is declared
+  in `INDEXER_GRANTS`, and a column a search document needs in `INDEXER_READS`.
 
 ## Safety
 

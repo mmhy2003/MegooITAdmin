@@ -12,6 +12,7 @@ services:
       DATABASE_GATEWAY_URL: postgresql+asyncpg://megooitadmin_gateway:megooitadmingateway@db:5432/${DB_NAME}
       DATABASE_AGENT_URL: postgresql+asyncpg://megooitadmin_agent:megooitadminagent@db:5432/${DB_NAME}
       DATABASE_RELAY_URL: postgresql+asyncpg://megooitadmin_relay:megooitadminrelay@db:5432/${DB_NAME}
+      DATABASE_INDEXER_URL: postgresql+asyncpg://megooitadmin_indexer:megooitadminindexer@db:5432/${DB_NAME}
     depends_on:
       db:
         condition: service_healthy

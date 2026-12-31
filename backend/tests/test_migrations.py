@@ -1593,5 +1593,41 @@ def test_0041_goes_down_and_up_and_marks_the_ended_sessions():
         _execute(f"DELETE FROM users WHERE id = '{person}'")
 
 
+def _search_objects() -> list:
+    return _fetch(
+        "SELECT to_regclass('search_outbox') IS NOT NULL, to_regclass('search_indexes') IS NOT NULL,"
+        " to_regclass('search_rebuilds') IS NOT NULL,"
+        " EXISTS (SELECT FROM pg_roles WHERE rolname = 'megooitadmin_indexer'),"
+        " (SELECT pg_get_constraintdef(oid) LIKE '%indexer%' FROM pg_constraint"
+        " WHERE conname = 'vault_openings_caller_check')"
+    )
+
+
+def test_0042_goes_down_and_up_and_takes_the_indexers_openings_with_it():
+    _execute("INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'vault-redaction', 'indexer')")
+    command.downgrade(_config(), "0041")
+    try:
+        assert _search_objects() == [(False, False, False, False, False)]
+        assert _fetch("SELECT count(*) FROM vault_openings WHERE caller = 'indexer'") == [(0,)]
+    finally:
+        upgrade_to_head()
+    assert _search_objects() == [(True, True, True, True, True)]
+
+
+@pytest.mark.parametrize(
+    "insert",
+    [
+        "INSERT INTO search_outbox (entity, entity_id) VALUES ('playbook', 'x')",
+        "INSERT INTO search_rebuilds (asked_by, reason, indexes) VALUES ('probe', 'boredom', '{kb}')",
+        "INSERT INTO search_rebuilds (asked_by, reason, indexes) VALUES ('probe', 'command', '{}')",
+        "INSERT INTO search_rebuilds (asked_by, reason, indexes, state) VALUES ('probe', 'command', '{kb}', 'lost')",
+    ],
+    ids=["entity", "reason", "no-index", "state"],
+)
+def test_the_search_tables_refuse_an_unknown_entity_reason_or_state_and_a_rebuild_of_nothing(insert: str):
+    with pytest.raises(IntegrityError):
+        _execute(insert)
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

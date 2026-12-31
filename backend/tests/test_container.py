@@ -98,6 +98,12 @@ async def test_the_agent_role_logs_in_and_is_not_a_superuser():
     assert [tuple(row) for row in rows] == [("megooitadmin_agent", False)]
 
 
+async def test_the_indexer_role_logs_in_and_is_not_a_superuser():
+    sql = "SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user"
+    rows = await _fetch(sql, variable="IMAGE_INDEXER_DATABASE_URL")
+    assert [tuple(row) for row in rows] == [("megooitadmin_indexer", False)]
+
+
 def _url(credentials: str) -> str:
     return f"postgresql+asyncpg://{credentials}@db:5432/{_env('DB_NAME')}"
 
@@ -516,6 +522,7 @@ def test_the_server_holds_none_of_the_other_roles_urls():
         "DATABASE_EXECUTOR_URL",
         "DATABASE_GATEWAY_URL",
         "DATABASE_AGENT_URL",
+        "DATABASE_INDEXER_URL",
     }
 
 

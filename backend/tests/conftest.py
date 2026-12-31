@@ -4,7 +4,8 @@
 the app serves with, TEST_DATABASE_OWNER_URL, the owner's URL that Alembic migrates with,
 TEST_DATABASE_COLLECTOR_URL, the collector role's URL, TEST_DATABASE_LOGS_URL, the logs role's URL,
 TEST_DATABASE_EXECUTOR_URL, the executor role's URL, TEST_DATABASE_GATEWAY_URL, the gateway role's URL,
-TEST_DATABASE_AGENT_URL, the agent worker's role's URL, and TEST_DATABASE_RELAY_URL, the model relay's role's URL.
+TEST_DATABASE_AGENT_URL, the agent worker's role's URL, TEST_DATABASE_RELAY_URL, the model relay's role's URL, and
+TEST_DATABASE_INDEXER_URL, the indexer's role's URL.
 The set also starts Valkey and sets TEST_VALKEY_URL, passed on as VALKEY_URL, and Meilisearch with TEST_MEILI_URL and
 TEST_MEILI_MASTER_KEY, which the meili_master fixture reads. Under -n, worker gwK first takes the variables of its own
 extra set test-K (see worker_sets.py), so it reads that set's TEST_* instead.
@@ -96,6 +97,7 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["DATABASE_GATEWAY_URL"] = _test_url("TEST_DATABASE_GATEWAY_URL")
     os.environ["DATABASE_AGENT_URL"] = _test_url("TEST_DATABASE_AGENT_URL")
     os.environ["DATABASE_RELAY_URL"] = _test_url("TEST_DATABASE_RELAY_URL")
+    os.environ["DATABASE_INDEXER_URL"] = _test_url("TEST_DATABASE_INDEXER_URL")
     os.environ["VALKEY_URL"] = _required("TEST_VALKEY_URL")
     # Read by the meili_master fixture.
     _required("TEST_MEILI_URL")
@@ -224,11 +226,11 @@ async def owner_call(sql: str) -> None:
 
 
 def upgrade_to_head() -> None:
-    """Migrates as the owner, then sets the API, collector, logs, executor, gateway, agent worker and model relay
-    roles' passwords, as the entrypoint does. Sync: Alembic's env.py runs its own event loop. A downgrade below 0003
-    drops the API role, one below 0009 the collector role, one below 0012 the logs role, one below 0020 the executor
-    role, one below 0024 the gateway and agent worker roles and one below 0036 the relay's role, so every way back to
-    head goes through here."""
+    """Migrates as the owner, then sets the API, collector, logs, executor, gateway, agent worker, model relay
+    and indexer roles' passwords, as the entrypoint does. Sync: Alembic's env.py runs its own event loop. A downgrade
+    below 0003 drops the API role, one below 0009 the collector role, one below 0012 the logs role, one below 0020 the
+    executor role, one below 0024 the gateway and agent worker roles, one below 0036 the relay's role and one below
+    0042 the indexer's role, so every way back to head goes through here."""
     from alembic import command
     from alembic.config import Config
 
@@ -238,6 +240,7 @@ def upgrade_to_head() -> None:
         sync_collector_role_password,
         sync_executor_role_password,
         sync_gateway_role_password,
+        sync_indexer_role_password,
         sync_logs_role_password,
         sync_relay_role_password,
     )
@@ -250,6 +253,7 @@ def upgrade_to_head() -> None:
     sync_gateway_role_password()
     sync_agent_role_password()
     sync_relay_role_password()
+    sync_indexer_role_password()
 
 
 @pytest.fixture(scope="session")
@@ -466,6 +470,17 @@ async def relay_sessions(database_at_head):
     from sqlalchemy.pool import NullPool
 
     engine = create_async_engine(os.environ["DATABASE_RELAY_URL"], poolclass=NullPool)
+    yield async_sessionmaker(engine, expire_on_commit=False)
+    await engine.dispose()
+
+
+@pytest.fixture
+async def indexer_sessions(database_at_head):
+    """Sessions as megooitadmin_indexer, the indexer's role."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    engine = create_async_engine(os.environ["DATABASE_INDEXER_URL"], poolclass=NullPool)
     yield async_sessionmaker(engine, expire_on_commit=False)
     await engine.dispose()
 

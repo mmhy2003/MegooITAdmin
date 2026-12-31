@@ -156,7 +156,7 @@ OPENING_KINDS = (
     # The embedding model's key (MITA-59).
     "embedding-key",
 )
-OPENING_CALLERS = ("backend", "collector", "logs", "gateway", "agent", "relay")
+OPENING_CALLERS = ("backend", "collector", "logs", "gateway", "agent", "relay", "indexer")
 
 
 def _in(values: tuple[str, ...]) -> str:

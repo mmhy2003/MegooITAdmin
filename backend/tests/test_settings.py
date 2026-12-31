@@ -283,6 +283,28 @@ def test_the_relay_and_launcher_secrets_are_never_in_a_repr(monkeypatch):
         assert value not in repr(launcher)
 
 
+def test_the_indexer_settings_have_their_defaults(monkeypatch):
+    for name in ("DATABASE_INDEXER_URL", "VAULT_TOKEN_INDEXER", "MEILI_URL", "MEILI_KEY", "INDEXER_HEARTBEAT_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings(database_url=URL)
+    assert (settings.database_indexer_url, settings.vault_token_indexer) == (None, None)
+    assert (settings.meili_url, settings.meili_key) == (None, None)
+    assert settings.indexer_heartbeat_file == "/tmp/megooitadmin-indexer.heartbeat"
+
+
+def test_the_indexers_url_and_token_and_the_search_key_are_never_in_a_repr(monkeypatch):
+    names = ("DATABASE_INDEXER_URL", "VAULT_TOKEN_INDEXER", "MEILI_KEY")
+    secrets = {name: f"{name.lower()}-{'s' * 32}" for name in names}
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    settings = Settings(database_url=URL)
+    assert settings.database_indexer_url == secrets["DATABASE_INDEXER_URL"]
+    assert settings.vault_token_indexer == secrets["VAULT_TOKEN_INDEXER"]
+    assert settings.meili_key == secrets["MEILI_KEY"]
+    for value in secrets.values():
+        assert value not in repr(settings)
+
+
 LAUNCHER_SETTINGS = (
     "LAUNCHER_TOKEN",
     "LAUNCHER_PORT",
