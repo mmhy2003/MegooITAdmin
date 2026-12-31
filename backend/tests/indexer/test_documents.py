@@ -2,18 +2,22 @@
 pages and counts a rebuild uses. Everything is read as the indexer's role, so a missing grant fails here."""
 
 import logging
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
 from uuid import UUID, uuid4
 
 import pytest
-from approvals_helpers import as_role
+from agents_helpers import ASK, add_row, make_session
+from approvals_helpers import as_role, make_approval, make_tool_call
 from auth_helpers import add_grant, make_group, make_server, make_user
 from executor_helpers import stored_secret
+from kb_helpers import draft, make_summary, person_author, save_as
 from vault_door_helpers import INDEXER_TOKEN, caller_door, refusing_door, vault_app
 from vault_helpers import make_secret
 
 from app.indexer import documents
 from app.indexer.documents import Draft
+from app.kb import service
 from app.kb.schemas import MAX_BODY
 from app.vault.crypto import VaultError
 from app.vault.door import use_door
@@ -30,6 +34,23 @@ async def read(clean_search, vault_door, executor_sessions, indexer_sessions):
     use_door(caller_door(vault_app(executor_sessions), INDEXER_TOKEN))  # vault_door puts the settings' door back
     async with indexer_sessions() as db:
         yield db
+
+
+@pytest.fixture
+def as_backend(read, executor_sessions):
+    """For the time of the block the vault door is asked as the backend, which writes the entries: the indexer may not
+    ask for one group's redaction."""
+
+    @contextmanager
+    def asked():
+        app = vault_app(executor_sessions)
+        use_door(caller_door(app))
+        try:
+            yield
+        finally:
+            use_door(caller_door(app, INDEXER_TOKEN))
+
+    return asked
 
 
 async def dated(table: str, column: str, item_id: UUID) -> None:
@@ -169,6 +190,192 @@ async def test_a_platform_secret_is_only_the_owners(read):
     assert (found["description"], found["env_var"], found["kind"]) == ("", "", "password")
 
 
+async def test_a_group_entry(read, as_backend):
+    group = await make_group("Web")
+    two, one = await make_server(group.id, "web-02"), await make_server(group.id, "web-01")
+    owner, _ = await make_user(enrolled=False)
+    written = draft(tags=["nginx", "ports"], server_ids=[two.id, one.id])
+    with as_backend():
+        entry = (await save_as(await person_author(owner), service.create, group.id, "resolution", written)).entry
+    await dated("kb_entries", "updated_at", entry.id)
+
+    assert await document(read, "kb_entry", entry.id) == {
+        "id": str(entry.id),
+        "type": "kb_entry",
+        "title": "Nginx will not start",
+        "body": "Port 80 was taken.",
+        "kind": "resolution",
+        "tags": ["nginx", "ports"],
+        "servers": ["web-01", "web-02"],
+        "readers": ["platform", f"group:{group.id}"],
+        "group_ids": [str(group.id)],
+        "updated_at": int(WHEN.timestamp()),
+    }
+
+
+async def test_a_platform_entry_is_everyones(read, as_backend):
+    owner, _ = await make_user(enrolled=False)
+    with as_backend():
+        entry = (await save_as(await person_author(owner), service.create, None, "runbook", draft())).entry
+
+    found = await document(read, "kb_entry", entry.id)
+
+    assert (found["readers"], found["group_ids"], found["servers"]) == (["everyone"], [], [])
+
+
+async def test_a_summary_is_its_persons_and_has_no_groups(read, as_backend):
+    """The groups its session touched stay out: the Knowledge page's group filter does not return summaries."""
+    person, _ = await make_user(email="ann@example.com", enrolled=False, platform_role=None)
+    group = await make_group("Web")
+    with as_backend():
+        entry = await make_summary(person, [group.id], "What Ann asked")
+
+    found = await document(read, "kb_entry", entry.id)
+
+    assert (found["title"], found["kind"]) == ("What Ann asked", "interaction_summary")
+    assert (found["readers"], found["group_ids"]) == (["platform", f"user:{person.id}"], [])
+
+
+async def test_a_summary_whose_person_is_gone_is_not_everyones(read, as_backend):
+    person, _ = await make_user(email="ann@example.com", enrolled=False, platform_role=None)
+    with as_backend():
+        entry = await make_summary(person)
+    await as_role("UPDATE kb_entries SET reader_user_id = NULL WHERE id = :id", {"id": entry.id})
+
+    assert (await document(read, "kb_entry", entry.id))["readers"] == ["platform"]
+
+
+async def test_an_entry_holds_its_current_versions_body(read, as_backend):
+    owner, _ = await make_user(enrolled=False)
+    author = await person_author(owner)
+    with as_backend():
+        entry = (await save_as(author, service.create, None, "runbook", draft())).entry
+        await save_as(author, service.change, entry.id, draft(title="Port 80", body="Stop Apache first."), 1)
+
+    found = await document(read, "kb_entry", entry.id)
+
+    assert (found["title"], found["body"]) == ("Port 80", "Stop Apache first.")
+
+
+async def test_an_entrys_servers_have_their_names_of_now(read, as_backend):
+    group = await make_group("Web")
+    server = await make_server(group.id, "web-01")
+    owner, _ = await make_user(enrolled=False)
+    with as_backend():
+        entry = (
+            await save_as(
+                await person_author(owner), service.create, group.id, "runbook", draft(server_ids=[server.id])
+            )
+        ).entry
+    await as_role("UPDATE servers SET name = 'edge-01' WHERE id = :id", {"id": server.id})
+
+    assert (await document(read, "kb_entry", entry.id))["servers"] == ["edge-01"]
+
+
+async def test_an_agent_session(read):
+    """The first message is the person's first, not an earlier note or a later message; each server is there once."""
+    person, _ = await make_user(email="ann@example.com", name="Ann", enrolled=False, platform_role=None)
+    session = await make_session(
+        person.id, None, ("system", {"text": "A note"}), ("user", {"text": "Is the disk full?"}),
+        ("assistant", {"text": "No."}), ("user", {"text": "And the memory?"}), title="Disk check",
+    )
+    for name in ("web-02", "web-01", "web-02"):
+        await make_approval(await make_tool_call(person.id, session_id=session), None, "df -h", server_name=name)
+    await dated("agent_sessions", "started_at", session)
+
+    assert await document(read, "agent_session", session) == {
+        "id": str(session),
+        "type": "agent_session",
+        "title": "Disk check",
+        "first_message": "Is the disk full?",
+        "servers": ["web-01", "web-02"],
+        "person": "Ann",
+        "readers": ["platform", f"user:{person.id}"],
+        "group_ids": [],
+        "updated_at": int(WHEN.timestamp()),
+    }
+
+
+async def test_an_ended_agent_session_is_dated_by_its_end(read):
+    person, _ = await make_user(enrolled=False)
+    session = await make_session(person.id, None, ASK)
+    await dated("agent_sessions", "ended_at", session)
+
+    assert (await document(read, "agent_session", session))["updated_at"] == int(WHEN.timestamp())
+
+
+async def test_a_session_without_a_title_takes_its_first_message(read):
+    person, _ = await make_user(enrolled=False)
+    session = await make_session(person.id, None, ("user", {"text": "Is the\ndisk full?"}), title=None)
+
+    found = await document(read, "agent_session", session)
+
+    assert (found["title"], found["first_message"]) == ("Is the disk full?", "Is the\ndisk full?")
+
+
+@pytest.mark.parametrize("content", [None, {"text": 7}, "plain", {}])
+async def test_a_session_without_a_first_message(read, content):
+    """No message at all, or one that holds no text."""
+    person, _ = await make_user(enrolled=False)
+    session = await make_session(person.id, None, title=None)
+    if content is not None:
+        await add_row(session, "user", content, user_id=person.id)
+
+    found = await document(read, "agent_session", session)
+
+    assert (found["title"], found["first_message"], found["servers"]) == ("", "", [])
+
+
+async def test_each_session_keeps_its_own_message_servers_and_person(read):
+    sessions = {}
+    for name in ("Ann", "Bob"):
+        person, _ = await make_user(email=f"{name.lower()}@example.com", name=name, enrolled=False, platform_role=None)
+        session = await make_session(person.id, None, ("user", {"text": f"{name} asks"}))
+        call = await make_tool_call(person.id, session_id=session)
+        await make_approval(call, None, "uptime", server_name=f"{name}-server")
+        sessions[str(session)] = (f"{name} asks", [f"{name}-server"], name)
+
+    drafts = await documents.build(read, "agent_session", list(sessions), NOW)
+
+    assert {
+        i: (d.texts["first_message"], d.texts["servers"], d.texts["person"]) for i, d in drafts.items()
+    } == sessions
+
+
+async def test_a_remote_session_before_and_after_it_ends(read):
+    person, _ = await make_user(email="ann@example.com", name="Ann", enrolled=False, platform_role=None)
+    group = await make_group("Web")
+    session = await as_role(
+        "INSERT INTO remote_sessions (id, user_id, server_name, server_group_id, account, reason, started_at)"
+        " VALUES (gen_random_uuid(), :user, 'web-01', :group, 'ops', 'Disk alert', :at) RETURNING id",
+        {"user": person.id, "group": group.id, "at": WHEN},
+    )
+    shown = {
+        "id": str(session),
+        "type": "remote_session",
+        "title": "ops on web-01",
+        "servers": ["web-01"],
+        "account": "ops",
+        "reason": "Disk alert",
+        "person": "Ann",
+        "readers": ["platform"],
+        "group_ids": [str(group.id)],
+        "updated_at": int(WHEN.timestamp()),
+    }
+
+    assert await document(read, "remote_session", session) == shown
+
+    ended = WHEN + timedelta(minutes=5)
+    await as_role(
+        "UPDATE remote_sessions SET ended_at = :at, end_reason = 'closed', reason = NULL WHERE id = :id",
+        {"at": ended, "id": session},
+    )
+
+    assert await document(read, "remote_session", session) == shown | {
+        "reason": "", "updated_at": int(ended.timestamp()),
+    }
+
+
 async def test_a_deleted_item_has_no_document(read):
     group = await make_group("Web")
     kept, gone = await make_server(group.id, "web-01"), await make_server(group.id, "web-02")
@@ -177,7 +384,9 @@ async def test_a_deleted_item_has_no_document(read):
     assert list(await documents.build(read, "server", [str(gone.id), str(kept.id)], NOW)) == [str(kept.id)]
 
 
-@pytest.mark.parametrize("entity", ["server", "server_group", "secret", "user"])
+@pytest.mark.parametrize(
+    "entity", ["server", "server_group", "kb_entry", "agent_session", "remote_session", "secret", "user"]
+)
 async def test_an_id_nothing_has_gives_no_document(read, entity):
     assert await documents.build(read, entity, [str(uuid4())], NOW) == {}
 
@@ -207,6 +416,24 @@ async def test_the_count_of_servers_adds_the_groups(read):
     counts = {index: await documents.count(read, index, NOW) for index in ("servers", "secrets", "users")}
 
     assert counts == {"servers": 5, "secrets": 1, "users": 1}
+
+
+async def test_the_count_of_sessions_adds_both_kinds(read, as_backend):
+    """An agent session each for the summary and the bare one, and a remote session."""
+    person, _ = await make_user(enrolled=False)
+    with as_backend():
+        entry = await make_summary(person)
+    await make_session(person.id, None)
+    await as_role(
+        "INSERT INTO remote_sessions (id, user_id, server_name, server_group_id, account)"
+        " VALUES (gen_random_uuid(), :user, 'web-01', gen_random_uuid(), 'ops')",
+        {"user": person.id},
+    )
+
+    assert {index: await documents.count(read, index, NOW) for index in ("kb", "sessions")} == {
+        "kb": 1, "sessions": 3,
+    }
+    assert await documents.page(read, "kb_entry", None, 2, NOW) == [str(entry.id)]
 
 
 async def test_a_stored_secrets_value_is_redacted(read):

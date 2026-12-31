@@ -12,13 +12,18 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import RoleGrant
+from app.agents.models import AgentMessage, AgentSession, ToolCall
+from app.approvals.models import Approval
 from app.auth.models import User
 from app.inventory.models import Server, ServerGroup, ServerTag
+from app.kb.models import SUMMARY, KbEntry, KbEntryServer, KbVersion
 from app.kb.redaction import mask_texts
 from app.kb.schemas import MAX_BODY
+from app.remote.models import RemoteSession
 from app.search import readers
 from app.vault.models import Secret
 
@@ -166,16 +171,113 @@ async def _secrets(db: AsyncSession, ids: list[UUID], now: datetime) -> list[Dra
     ]
 
 
+async def _kb_entries(db: AsyncSession, ids: list[UUID], now: datetime) -> list[Draft]:
+    linked = defaultdict(list)
+    for entry_id, name in await db.execute(
+        select(KbEntryServer.entry_id, Server.name)
+        .join(Server, Server.id == KbEntryServer.server_id)
+        .where(KbEntryServer.entry_id.in_(ids))
+        .order_by(Server.name)
+    ):
+        linked[entry_id].append(name)
+    rows = await db.execute(
+        select(
+            KbEntry.id, KbEntry.server_group_id, KbEntry.type, KbEntry.title, KbEntry.tags, KbEntry.reader_user_id,
+            KbEntry.updated_at, KbVersion.body,
+        )
+        .join(KbVersion, (KbVersion.entry_id == KbEntry.id) & (KbVersion.number == KbEntry.current_version))
+        .where(KbEntry.id.in_(ids))
+    )
+    return [
+        Draft(
+            str(r.id), "kb_entry", readers.of_kb_entry(r.type == SUMMARY, r.server_group_id, r.reader_user_id),
+            r.updated_at, {"title": r.title, "body": r.body, "tags": list(r.tags), "servers": linked[r.id]},
+            [str(r.server_group_id)] if r.server_group_id else [], {"kind": r.type},
+        )
+        for r in rows
+    ]
+
+
+async def _agent_sessions(db: AsyncSession, ids: list[UUID], now: datetime) -> list[Draft]:
+    first = {}
+    for session_id, content in await db.execute(
+        select(AgentMessage.session_id, AgentMessage.content)
+        .where(AgentMessage.session_id.in_(ids), AgentMessage.role == "user")
+        .ext(distinct_on(AgentMessage.session_id))
+        .order_by(AgentMessage.session_id, AgentMessage.seq)
+    ):
+        text = content.get("text") if isinstance(content, dict) else None
+        first[session_id] = text if isinstance(text, str) else ""
+    servers = defaultdict(set)
+    for session_id, name in await db.execute(
+        select(ToolCall.session_id, Approval.server_name)
+        .join(Approval, Approval.tool_call_id == ToolCall.id)
+        .where(ToolCall.session_id.in_(ids))
+    ):
+        servers[session_id].add(name)
+    rows = await db.execute(
+        select(
+            AgentSession.id, AgentSession.user_id, AgentSession.title, AgentSession.started_at, AgentSession.ended_at,
+            User.name,
+        )
+        .join(User, User.id == AgentSession.user_id)
+        .where(AgentSession.id.in_(ids))
+    )
+    return [
+        Draft(
+            str(r.id), "agent_session", readers.of_agent_session(r.user_id), r.ended_at or r.started_at,
+            {
+                "title": r.title or first.get(r.id, ""),
+                "first_message": first.get(r.id, ""),
+                "servers": sorted(servers[r.id]),
+                "person": r.name,
+            },
+        )
+        for r in rows
+    ]
+
+
+async def _remote_sessions(db: AsyncSession, ids: list[UUID], now: datetime) -> list[Draft]:
+    rows = await db.execute(
+        select(
+            RemoteSession.id, RemoteSession.server_name, RemoteSession.server_group_id, RemoteSession.account,
+            RemoteSession.reason, RemoteSession.started_at, RemoteSession.ended_at, User.name,
+        )
+        .join(User, User.id == RemoteSession.user_id)
+        .where(RemoteSession.id.in_(ids))
+    )
+    return [
+        Draft(
+            str(r.id), "remote_session", readers.of_remote_session(), r.ended_at or r.started_at,
+            {
+                "title": f"{r.account} on {r.server_name}",
+                "servers": [r.server_name],
+                "account": r.account,
+                "reason": r.reason or "",
+                "person": r.name,
+            },
+            [str(r.server_group_id)],
+        )
+        for r in rows
+    ]
+
+
 Builder = Callable[[AsyncSession, list, datetime], Awaitable[list[Draft]]]
 BUILDERS: dict[str, Builder] = {
     "server": _servers,
     "server_group": _groups,
+    "kb_entry": _kb_entries,
+    "agent_session": _agent_sessions,
+    "remote_session": _remote_sessions,
     "secret": _secrets,
     "user": _users,
 }
 _KEYS = {
     "server": Server.id,
     "server_group": ServerGroup.id,
+    "kb_entry": KbEntry.id,
+    "agent_session": AgentSession.id,
+    "remote_session": RemoteSession.id,
     "secret": Secret.id,
     "user": User.id,
 }
