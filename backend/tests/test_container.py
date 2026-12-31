@@ -537,6 +537,16 @@ async def test_it_serves_without_the_auth_secret_key():
     assert response.status_code == 200
 
 
+async def test_it_serves_without_the_meilisearch_master_key():
+    # The image set's backend gets no MEILI_MASTER_KEY: without it the entrypoint makes no search key, and the server
+    # starts and answers.
+    names = {entry.split("=", 1)[0] for entry in _exec("cat", "/proc/1/environ").split("\0") if entry}
+    assert not names & {"MEILI_MASTER_KEY", "MEILI_KEY"}
+    async with httpx.AsyncClient(base_url=_env("BACKEND_URL")) as client:
+        response = await client.get("/api/health")
+    assert response.status_code == 200
+
+
 def test_the_log_of_a_fresh_install_holds_a_setup_code():
     logs = subprocess.run(["docker", "logs", _container()], capture_output=True, text=True, timeout=30, check=True)
     assert re.search(r"Setup code: [A-Z2-7]{4}(-[A-Z2-7]{4}){3}", logs.stdout + logs.stderr), logs.stdout + logs.stderr

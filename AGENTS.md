@@ -71,14 +71,17 @@ Run these before any merge:
   check: `megoocolab-runner services run web -- npm run test:image`.
 - **Stack** (`backend/`): `megoocolab-runner services run stack -- uv run pytest -m stack`. It starts the whole
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
-  The `stack` set passes five throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
-  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY`, `VAULT_TOKEN_AGENT`, in `megoocolab.toml`): only the executor holds all
-  five, and each caller only its own as `VAULT_TOKEN`. The checks prove that the internal `vault` network holds exactly
-  the executor and its five callers (the backend, the collector, the logs worker, the gateway and the agent worker,
-  service `agent`), that `vault-door:8101` answers
+  The `stack` set passes six throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
+  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY`, `VAULT_TOKEN_AGENT`, `VAULT_TOKEN_INDEXER`, in `megoocolab.toml`): only
+  the executor holds all six, and each caller only its own as `VAULT_TOKEN`. The checks prove that the internal `vault`
+  network holds exactly the executor and its six callers (the backend, the collector, the logs worker, the gateway, the
+  agent worker, service `agent`, and the indexer), that `vault-door:8101` answers
   there and not on the executor's `servers` or `exec` address, that the collector and the logs worker cannot reach
   `executor-door`, that no caller holds `AUTH_SECRET_KEY`, and that no
-  container's log holds a canary after a code sign-in and a terminal. The `model_egress` network, which has a route
+  container's log holds a canary after a code sign-in and a terminal. `meilisearch` is on `core` only, with its data in
+  `meili_data`, in a folder named after its version. The backend and the indexer get `MEILI_MASTER_KEY`, work their own
+  key out of it at their start and drop it: the checks prove that neither running process holds it, and that the
+  backend does not wait for `meilisearch`. The `model_egress` network, which has a route
   out, holds only the gateway and the agent worker: the stack set's `decision-stub` (`backend/tests/decision_stub.py`)
   stands in for the decision model there, and its `embedding-stub` (`backend/tests/embedding_stub.py`, port 8092, with
   `decision_stub.py` mounted beside it) for the embedding model: related words give near numbers. It is on `servers`
@@ -100,7 +103,7 @@ Run these before any merge:
   The stack set also adds `docker-compose.sandboxes.yml` (the launcher and the model relay) and
   `tools/sandbox/docker-compose.stack.yml` (the probe agent, and the model stub on `relay_egress`), and passes
   `LAUNCHER_TOKEN`, `RELAY_SESSION_KEY`, `VAULT_TOKEN_RELAY` and `POSTGRES_RELAY_PASSWORD`. With `VAULT_TOKEN_RELAY`
-  set the vault door knows six callers, the model relay the sixth. These checks need Docker Engine 28 or newer. They
+  set the vault door knows seven callers, the model relay the seventh. These checks need Docker Engine 28 or newer. They
   start a probe sandbox through the launcher (`python -m app.agents.sandbox_check` in the agent worker) and prove it
   reaches only `gateway-sandbox:8200` and `model-relay:8400`: no other container of the stack, no internet, not the
   model stub and not the Docker host.

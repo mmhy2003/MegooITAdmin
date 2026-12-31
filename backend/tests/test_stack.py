@@ -40,6 +40,7 @@ pytestmark = pytest.mark.stack
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = ROOT / "docker-compose.yml"
+TEST_MEILI_FILE = ROOT / "tools" / "test-services" / "docker-compose.meilisearch.yml"
 BUILD_FILE = ROOT / "docker-compose.build.yml"
 FAKE_SERVER_FILE = ROOT / "tools" / "fake-server" / "docker-compose.stack.yml"
 FAKE_DESKTOP_FILE = ROOT / "tools" / "fake-desktop" / "docker-compose.stack.yml"
@@ -63,8 +64,11 @@ NETWORKS = {
     "gateway": {"core", "sandbox", "exec", "vault", "model_egress"},
     # The agent worker: the gateway on core, the vault door on vault for provider keys, the models on model_egress.
     "agent": {"core", "vault", "model_egress"},
+    # The indexer: the database and Meilisearch on core, the vault door on vault for redaction.
+    "indexer": {"core", "vault"},
     "db": {"core", "exec"},
     "valkey": {"core"},
+    "meilisearch": {"core"},
     "guacd": {"desktop", "desktop_egress"},
 }
 SANDBOXED_NETWORKS = {
@@ -231,7 +235,7 @@ def test_caddy_passes_the_upstream_proxys_forwarded_proto_on():
     assert response.headers["location"].startswith("https://")
 
 
-def test_the_stack_has_exactly_its_eleven_services():
+def test_the_stack_has_exactly_its_thirteen_services():
     assert set(_model()["services"]) == set(NETWORKS)
 
 
@@ -255,10 +259,10 @@ def test_core_exec_sandbox_desktop_and_vault_are_internal_and_edge_servers_and_t
     assert internal == {"core", "exec", "sandbox", "desktop", "vault"}
 
 
-def test_the_vault_network_holds_exactly_the_executor_and_its_five_callers():
+def test_the_vault_network_holds_exactly_the_executor_and_its_six_callers():
     services = _model()["services"]
     assert {name for name, service in services.items() if "vault" in service["networks"]} == {
-        "backend", "collector", "logs", "gateway", "agent", "executor"
+        "backend", "collector", "logs", "gateway", "agent", "indexer", "executor"
     }
 
 
@@ -308,10 +312,10 @@ def test_with_sandboxes_only_the_launcher_mounts_the_docker_socket():
     assert held == set()
 
 
-def test_with_sandboxes_the_vault_network_holds_the_executor_and_its_six_callers():
+def test_with_sandboxes_the_vault_network_holds_the_executor_and_its_seven_callers():
     services = _sandboxed_model()["services"]
     assert {name for name, service in services.items() if "vault" in service["networks"]} == {
-        "backend", "collector", "logs", "gateway", "agent", "relay", "executor"
+        "backend", "collector", "logs", "gateway", "agent", "indexer", "relay", "executor"
     }
 
 
@@ -323,7 +327,7 @@ def test_with_sandboxes_launch_holds_the_worker_and_the_launcher_and_relay_egres
 
 def test_without_the_sandboxes_file_the_stack_is_todays():
     services = _model()["services"]
-    assert len(services) == 11
+    assert len(services) == 13
     assert set(services) == set(NETWORKS)
     assert not any(
         DOCKER_SOCKET in (v.get("source", ""), v.get("target", ""))
@@ -430,16 +434,16 @@ def test_docker_compose_yml_pulls_the_two_release_images_and_builds_nothing():
     services = _written(COMPOSE_FILE)
     for name in ("backend", "frontend"):
         assert services[name]["image"] == f"{GHCR}{name}:${{MEGOOITADMIN_VERSION:-latest}}"
-    for name in ("collector", "logs", "executor", "gateway", "agent"):
+    for name in ("collector", "logs", "executor", "gateway", "agent", "indexer"):
         assert services[name]["image"] == f"{GHCR}backend:${{MEGOOITADMIN_VERSION:-latest}}", name
     assert {name for name, service in services.items() if "build" in service} == set()
 
 
 def test_the_build_overlay_builds_exactly_the_two_images_under_local_names():
     services = _written(BUILD_FILE)
-    assert set(services) == {"backend", "frontend", "collector", "logs", "executor", "gateway", "agent"}
+    assert set(services) == {"backend", "frontend", "collector", "logs", "executor", "gateway", "agent", "indexer"}
     # The workers, the executor and the gateway run the image the backend service builds, and never pull it.
-    for name in ("collector", "logs", "executor", "gateway", "agent"):
+    for name in ("collector", "logs", "executor", "gateway", "agent", "indexer"):
         assert services.pop(name) == {"image": "megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}", "pull_policy": "never"}, name
     for name, service in services.items():
         assert service["build"] == f"./{name}"
@@ -449,7 +453,7 @@ def test_the_build_overlay_builds_exactly_the_two_images_under_local_names():
 
 def test_the_stack_runs_the_images_it_built_under_its_own_tag():
     project = _env("MEGOO_SERVICES_PROJECT")
-    for name in ("backend", "frontend", "collector", "logs", "executor", "gateway", "agent"):
+    for name in ("backend", "frontend", "collector", "logs", "executor", "gateway", "agent", "indexer"):
         image = "frontend" if name == "frontend" else "backend"
         container = _compose("ps", "-q", name).stdout.strip()
         inspected = subprocess.run(
@@ -546,6 +550,73 @@ def test_the_agent_worker_answers_health():
     assert _compose("exec", "-T", "agent", "python", "-m", "app.agents.worker.health").returncode == 0
 
 
+def test_the_indexer_runs_the_backends_image_as_its_own_role():
+    indexer = _model()["services"]["indexer"]
+    assert indexer["entrypoint"] == ["python", "-m", "app.indexer.start"]
+    # Names and booleans only, so a failure never prints a password, a token or a key.
+    for variables in (indexer["environment"], _environ_of("indexer")):
+        assert variables.get("DATABASE_URL", "").startswith("postgresql+asyncpg://megooitadmin_indexer:") is True
+        assert variables.get("MEILI_URL") == "http://meilisearch:7700"
+        held = set(variables) & {"AUTH_SECRET_KEY", "DATABASE_OWNER_URL", "DATABASE_INDEXER_URL", "EXECUTOR_TOKEN"}
+        assert held == set()
+        assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN_")}
+    assert {name: d["condition"] for name, d in indexer["depends_on"].items()} == {
+        "backend": "service_healthy",
+        "executor": "service_healthy",
+        "meilisearch": "service_healthy",
+    }
+    assert indexer["healthcheck"]["test"] == ["CMD", "python", "-m", "app.indexer.health"]
+    assert not indexer.get("volumes")
+
+
+def test_neither_the_backend_nor_the_indexer_holds_the_master_key():
+    # Names and booleans only, so a failure never prints a key. The running process, not the container's settings: each
+    # service gets the master key at its start, works its own key out of it and drops it.
+    held = {service: _environ_of(service) for service in ("backend", "indexer")}
+    for service, variables in held.items():
+        names = set(variables)
+        assert "MEILI_KEY" in names, service
+        assert "MEILI_MASTER_KEY" not in names, service
+        assert (_env("MEILI_MASTER_KEY") in variables.values()) is False, service
+    assert (held["backend"]["MEILI_KEY"] == held["indexer"]["MEILI_KEY"]) is False
+
+
+def test_only_meilisearch_the_backend_and_the_indexer_get_the_master_key():
+    holders = {
+        service for service, declared in _model()["services"].items()
+        if "MEILI_MASTER_KEY" in (declared.get("environment") or {})
+    }
+    assert holders == {"meilisearch", "backend", "indexer"}
+
+
+def test_the_backend_does_not_wait_for_meilisearch():
+    backend = _model()["services"]["backend"]
+    assert backend["environment"]["MEILI_URL"] == "http://meilisearch:7700"
+    assert set(backend["depends_on"]) == {"db", "valkey"}
+
+
+def test_meilisearch_runs_in_production_mode_and_keeps_its_data_in_meili_data():
+    meilisearch = _model()["services"]["meilisearch"]
+    assert meilisearch["environment"]["MEILI_ENV"] == "production"
+    assert meilisearch["environment"]["MEILI_NO_ANALYTICS"] == "true"
+    assert [(v["type"], v["source"], v["target"]) for v in meilisearch["volumes"]] == [
+        ("volume", "meili_data", "/meili_data")
+    ]
+    assert "meili_data" in _model()["volumes"]
+
+
+def test_meilisearchs_data_folder_carries_its_version():
+    # A later version then starts in an empty folder, which the indexer fills, instead of refusing an older one. The
+    # backend tests run the version the stack runs.
+    stack, tests = (_written(path)["meilisearch"] for path in (COMPOSE_FILE, TEST_MEILI_FILE))
+    image, version = stack["image"].split(":")
+    assert image == "getmeili/meilisearch"
+    assert re.fullmatch(r"v\d+\.\d+\.\d+", version), version
+    assert stack["environment"]["MEILI_DB_PATH"] == f"/meili_data/{version}"
+    assert tests["image"] == stack["image"]
+    assert tests["environment"]["MEILI_DB_PATH"] == stack["environment"]["MEILI_DB_PATH"]
+
+
 def test_only_the_gateway_and_the_agent_worker_hold_the_session_key():
     # Compared, never printed: the worker signs the session tokens the gateway checks.
     for service in ("gateway", "agent"):
@@ -573,10 +644,7 @@ VAULT_TOKENS = {
 
 def test_each_caller_holds_only_its_own_vault_token():
     # Names and booleans only, so a failure never prints a token.
-    services = _model()["services"]
     for service, name in VAULT_TOKENS.items():
-        if service == "indexer" and service not in services:
-            continue  # The executor knows its token before the stack runs the service.
         variables = _environ_of(service)
         assert (variables.get("VAULT_TOKEN") == _env(name)) is True, service
         assert variables.get("VAULT_DOOR_URL") == "http://vault-door:8101", service
@@ -595,8 +663,8 @@ def test_only_the_executor_holds_the_six_vault_tokens():
     assert holders == {"executor"}
 
 
-def test_the_collector_and_logs_worker_wait_for_a_healthy_executor():
-    for service in ("collector", "logs"):
+def test_the_collector_the_logs_worker_and_the_indexer_wait_for_a_healthy_executor():
+    for service in ("collector", "logs", "indexer"):
         assert _model()["services"][service]["depends_on"]["executor"]["condition"] == "service_healthy", service
 
 
@@ -704,6 +772,7 @@ def _resolves(service: str, host: str) -> bool:
         "executor": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
         "gateway": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
         "agent": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
+        "indexer": ["python", "-c", f"import socket; socket.gethostbyname('{host}')"],
     }
     return _compose("exec", "-T", service, *commands[service]).returncode == 0
 
@@ -733,9 +802,16 @@ def _resolves(service: str, host: str) -> bool:
         ("agent", "valkey", True),
         ("agent", "gateway-core", True),
         ("agent", "executor-door", False),
+        ("indexer", "db", True),
+        ("indexer", "meilisearch", True),
+        ("indexer", "executor-door", False),
+        ("backend", "meilisearch", True),
+        ("caddy", "meilisearch", False),
+        ("frontend", "meilisearch", False),
+        ("executor", "meilisearch", False),
     ],
 )
-def test_only_the_backend_and_the_workers_can_find_the_database_and_valkey(service, host, expected):
+def test_only_the_backend_and_the_workers_can_find_the_database_valkey_and_meilisearch(service, host, expected):
     assert _resolves(service, host) is expected
 
 
@@ -851,6 +927,20 @@ def test_the_backend_sets_the_agent_password_and_does_not_hold_it():
     assert "DATABASE_AGENT_URL" not in _environ_of("backend")
 
 
+def _psql_as_indexer_role(sql: str) -> subprocess.CompletedProcess[str]:
+    return _compose(
+        "exec", "-T", "-e", f"PGPASSWORD={_env('POSTGRES_INDEXER_PASSWORD')}", "db",
+        "psql", "-h", "127.0.0.1", "-U", "megooitadmin_indexer", "-d", "megooitadmin", "-tAc", sql,
+    )
+
+
+def test_the_backend_sets_the_indexer_password_and_does_not_hold_it():
+    login = _psql_as_indexer_role("SELECT current_user")
+    assert login.returncode == 0, login.stderr
+    assert login.stdout.strip() == "megooitadmin_indexer"
+    assert "DATABASE_INDEXER_URL" not in _environ_of("backend")
+
+
 def test_the_backend_holds_no_executor_token():
     assert "EXECUTOR_TOKEN" not in _environ_of("backend")
 
@@ -958,7 +1048,7 @@ def test_no_caller_holds_auth_secret_key():
     # Tested outside the assert, so a failure never prints the backend's environment or a key.
     holds_a_key = bool(_environ_of("backend").get("AUTH_SECRET_KEY"))
     assert not holds_a_key
-    for service in ("collector", "logs", "executor", "gateway", "agent"):
+    for service in ("collector", "logs", "executor", "gateway", "agent", "indexer"):
         assert "AUTH_SECRET_KEY" not in _environ_of(service), service
 
 
@@ -3155,8 +3245,10 @@ PORTS = {
     "executor": [8100, 8101],
     "gateway": [8200],
     "agent": [],
+    "indexer": [],
     "db": [5432],
     "valkey": [6379],
+    "meilisearch": [7700],
     "guacd": [4822],
     "launcher": [8300],
     "relay": [8400],

@@ -27,3 +27,7 @@ services:
     # And again.
     image: megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}
     pull_policy: never
+  indexer:
+    # And again.
+    image: megooitadmin-backend:${MEGOOITADMIN_VERSION:-dev}
+    pull_policy: never
