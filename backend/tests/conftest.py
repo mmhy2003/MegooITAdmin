@@ -5,8 +5,9 @@ the app serves with, TEST_DATABASE_OWNER_URL, the owner's URL that Alembic migra
 TEST_DATABASE_COLLECTOR_URL, the collector role's URL, TEST_DATABASE_LOGS_URL, the logs role's URL,
 TEST_DATABASE_EXECUTOR_URL, the executor role's URL, TEST_DATABASE_GATEWAY_URL, the gateway role's URL,
 TEST_DATABASE_AGENT_URL, the agent worker's role's URL, and TEST_DATABASE_RELAY_URL, the model relay's role's URL.
-The set also starts Valkey and sets TEST_VALKEY_URL, passed on as VALKEY_URL. Under -n, worker gwK first takes the
-variables of its own extra set test-K (see worker_sets.py), so it reads that set's TEST_* instead.
+The set also starts Valkey and sets TEST_VALKEY_URL, passed on as VALKEY_URL, and Meilisearch with TEST_MEILI_URL and
+TEST_MEILI_MASTER_KEY, which the meili_master fixture reads. Under -n, worker gwK first takes the variables of its own
+extra set test-K (see worker_sets.py), so it reads that set's TEST_* instead.
 """
 
 import os
@@ -96,6 +97,9 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["DATABASE_AGENT_URL"] = _test_url("TEST_DATABASE_AGENT_URL")
     os.environ["DATABASE_RELAY_URL"] = _test_url("TEST_DATABASE_RELAY_URL")
     os.environ["VALKEY_URL"] = _required("TEST_VALKEY_URL")
+    # Read by the meili_master fixture.
+    _required("TEST_MEILI_URL")
+    _required("TEST_MEILI_MASTER_KEY")
     os.environ["DB_NULL_POOL"] = "true"
     os.environ["AUTH_SECRET_KEY"] = TEST_AUTH_SECRET_KEY
     # The tests that need the sender run it themselves.
@@ -389,6 +393,20 @@ async def clean_embedding_model(clean_auth):
             )
         )
         await session.commit()
+
+
+@pytest.fixture
+async def meili_master():
+    """A client of the test set's Meilisearch with the master key. Every index is deleted before the test."""
+    from app.search.client import Meili
+
+    master = Meili(os.environ["TEST_MEILI_URL"], os.environ["TEST_MEILI_MASTER_KEY"])
+    try:
+        for index in (await master._ask("GET", "/indexes", params={"limit": 1000}))["results"]:
+            await master.wait(await master.delete_index(index["uid"]))
+        yield master
+    finally:
+        await master.close()
 
 
 @pytest.fixture

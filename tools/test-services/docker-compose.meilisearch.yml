@@ -1,0 +1,17 @@
+# Meilisearch for backend pytest (the test set in megoocolab.toml), on 127.0.0.1:${MEILI_PORT}. It runs as in the stack:
+# production mode, a master key and a data folder that carries the version. It has no volume: each run starts empty.
+services:
+  meilisearch:
+    image: getmeili/meilisearch:v1.60.2
+    environment:
+      MEILI_ENV: production
+      MEILI_NO_ANALYTICS: "true"
+      MEILI_DB_PATH: /meili_data/v1.60.2
+      MEILI_MASTER_KEY: ${TEST_MEILI_MASTER_KEY}
+    ports:
+      - "127.0.0.1:${MEILI_PORT}:7700"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7700/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 60

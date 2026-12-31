@@ -1,7 +1,7 @@
 [services.test]
-description = "PostgreSQL with TimescaleDB and pgvector, Valkey, the fake sshd server, the fake desktop (RDP, VNC) and guacd, for backend pytest"
-compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
-ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
+description = "PostgreSQL with TimescaleDB and pgvector, Valkey, Meilisearch, the fake sshd server, the fake desktop (RDP, VNC) and guacd, for backend pytest"
+compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/test-services/docker-compose.meilisearch.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
+ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "MEILI_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
 
 [services.test.env]
 DB_NAME = "megooitadmin_test"
@@ -14,11 +14,13 @@ TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitad
 TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_RELAY_URL = "postgresql+asyncpg://megooitadmin_relay:megooitadminrelay@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
+TEST_MEILI_URL = "http://localhost:${MEILI_PORT}"
+TEST_MEILI_MASTER_KEY = "testmeilimasterkeynotasecretabcdefghijkl"
 
 [services.test-1]
 description = "A copy of test for pytest-xdist worker gw1: the tests start it themselves under -n. Never run it by hand"
-compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
-ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
+compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/test-services/docker-compose.meilisearch.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
+ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "MEILI_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
 
 [services.test-1.env]
 DB_NAME = "megooitadmin_test"
@@ -31,11 +33,13 @@ TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitad
 TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_RELAY_URL = "postgresql+asyncpg://megooitadmin_relay:megooitadminrelay@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
+TEST_MEILI_URL = "http://localhost:${MEILI_PORT}"
+TEST_MEILI_MASTER_KEY = "testmeilimasterkeynotasecretabcdefghijkl"
 
 [services.test-2]
 description = "A copy of test for pytest-xdist worker gw2: the tests start it themselves under -n. Never run it by hand"
-compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
-ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
+compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/test-services/docker-compose.meilisearch.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
+ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "MEILI_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
 
 [services.test-2.env]
 DB_NAME = "megooitadmin_test"
@@ -48,11 +52,13 @@ TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitad
 TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_RELAY_URL = "postgresql+asyncpg://megooitadmin_relay:megooitadminrelay@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
+TEST_MEILI_URL = "http://localhost:${MEILI_PORT}"
+TEST_MEILI_MASTER_KEY = "testmeilimasterkeynotasecretabcdefghijkl"
 
 [services.test-3]
 description = "A copy of test for pytest-xdist worker gw3: the tests start it themselves under -n. Never run it by hand"
-compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
-ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
+compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/test-services/docker-compose.meilisearch.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
+ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "MEILI_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
 
 [services.test-3.env]
 DB_NAME = "megooitadmin_test"
@@ -65,11 +71,13 @@ TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitad
 TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_RELAY_URL = "postgresql+asyncpg://megooitadmin_relay:megooitadminrelay@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
+TEST_MEILI_URL = "http://localhost:${MEILI_PORT}"
+TEST_MEILI_MASTER_KEY = "testmeilimasterkeynotasecretabcdefghijkl"
 
 [services.test-4]
 description = "A copy of test for pytest-xdist worker gw4: the tests start it themselves under -n. Never run it by hand"
-compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
-ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
+compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/test-services/docker-compose.meilisearch.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
+ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "MEILI_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
 
 [services.test-4.env]
 DB_NAME = "megooitadmin_test"
@@ -82,11 +90,13 @@ TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitad
 TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_RELAY_URL = "postgresql+asyncpg://megooitadmin_relay:megooitadminrelay@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
+TEST_MEILI_URL = "http://localhost:${MEILI_PORT}"
+TEST_MEILI_MASTER_KEY = "testmeilimasterkeynotasecretabcdefghijkl"
 
 [services.test-5]
 description = "A copy of test for pytest-xdist worker gw5: the tests start it themselves under -n. Never run it by hand"
-compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
-ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
+compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/test-services/docker-compose.meilisearch.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
+ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "MEILI_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
 
 [services.test-5.env]
 DB_NAME = "megooitadmin_test"
@@ -99,11 +109,13 @@ TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitad
 TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_RELAY_URL = "postgresql+asyncpg://megooitadmin_relay:megooitadminrelay@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
+TEST_MEILI_URL = "http://localhost:${MEILI_PORT}"
+TEST_MEILI_MASTER_KEY = "testmeilimasterkeynotasecretabcdefghijkl"
 
 [services.test-6]
 description = "A copy of test for pytest-xdist worker gw6: the tests start it themselves under -n. Never run it by hand"
-compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
-ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
+compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/test-services/docker-compose.meilisearch.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
+ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "MEILI_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
 
 [services.test-6.env]
 DB_NAME = "megooitadmin_test"
@@ -116,11 +128,13 @@ TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitad
 TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_RELAY_URL = "postgresql+asyncpg://megooitadmin_relay:megooitadminrelay@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
+TEST_MEILI_URL = "http://localhost:${MEILI_PORT}"
+TEST_MEILI_MASTER_KEY = "testmeilimasterkeynotasecretabcdefghijkl"
 
 [services.test-7]
 description = "A copy of test for pytest-xdist worker gw7: the tests start it themselves under -n. Never run it by hand"
-compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
-ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
+compose = ["tools/test-services/docker-compose.yml", "tools/test-services/docker-compose.valkey.yml", "tools/test-services/docker-compose.meilisearch.yml", "tools/fake-server/docker-compose.test.yml", "tools/fake-desktop/docker-compose.test.yml"]
+ports = ["DB_PORT", "SSH_PORT", "VALKEY_PORT", "MEILI_PORT", "RDP_PORT", "VNC_PORT", "TEST_GUACD_PORT"]
 
 [services.test-7.env]
 DB_NAME = "megooitadmin_test"
@@ -133,6 +147,8 @@ TEST_DATABASE_GATEWAY_URL = "postgresql+asyncpg://megooitadmin_gateway:megooitad
 TEST_DATABASE_AGENT_URL = "postgresql+asyncpg://megooitadmin_agent:megooitadminagent@localhost:${DB_PORT}/megooitadmin_test"
 TEST_DATABASE_RELAY_URL = "postgresql+asyncpg://megooitadmin_relay:megooitadminrelay@localhost:${DB_PORT}/megooitadmin_test"
 TEST_VALKEY_URL = "valkey://localhost:${VALKEY_PORT}/0"
+TEST_MEILI_URL = "http://localhost:${MEILI_PORT}"
+TEST_MEILI_MASTER_KEY = "testmeilimasterkeynotasecretabcdefghijkl"
 
 [services.migrate]
 description = "The empty scratch database megooitadmin_migrate, for generating and trying migrations"

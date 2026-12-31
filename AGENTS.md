@@ -49,7 +49,8 @@ Run these before any merge:
 
 - **Backend** (`backend/`): `megoocolab-runner services run test -- uv run pytest -q -n auto`, then the container
   start-up tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts
-  PostgreSQL with TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
+  PostgreSQL with TimescaleDB and pgvector, Valkey, Meilisearch, the fake server, the fake desktop and
+  `guacd`, and sets `TEST_MEILI_URL` and `TEST_MEILI_MASTER_KEY` for Meilisearch (the `meili_master` fixture),
   `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role,
   `TEST_DATABASE_EXECUTOR_URL` for the executor's role, `TEST_DATABASE_GATEWAY_URL` for the gateway's role,
   `TEST_DATABASE_AGENT_URL` for the worker's role and `TEST_DATABASE_RELAY_URL` for the model relay's role. The

@@ -44,6 +44,8 @@ def test_every_test_set_names_each_roles_url():
             "TEST_DATABASE_EXECUTOR_URL",
             "TEST_DATABASE_GATEWAY_URL",
             "TEST_DATABASE_AGENT_URL",
+            "TEST_MEILI_URL",
+            "TEST_MEILI_MASTER_KEY",
         ):
             assert variable in env, f"services.{name}.env: {variable} is missing"
     assert sets["test"]["env"]["TEST_DATABASE_AGENT_URL"].startswith("postgresql+asyncpg://megooitadmin_agent:")
