@@ -16,7 +16,7 @@ from sqlalchemy import func, select, tuple_
 from starlette.background import BackgroundTask
 
 from app.access.deps import CurrentAccess, require_owner_or_auditor
-from app.agents.models import AgentMessage, AgentSession
+from app.agents.models import AgentMessage, AgentSession, AgentWriteUp
 from app.approvals.models import Execution
 from app.audit import actions, approval_stories, audited, exports, options, reading, saved_views, tree
 from app.audit.events import ActorType, Result, RiskClass
@@ -235,7 +235,8 @@ def _decode_session_cursor(text: str) -> tuple[datetime, UUID]:
 async def list_agent_sessions(
     request: Request, db: DbSession, user: CurrentUser, before: str | None = None
 ) -> AgentSessionPage:
-    """Every person's agent sessions, newest first, 50 a page, each with the tokens and the cost of its messages."""
+    """Every person's agent sessions, newest first, 50 a page, each with the tokens and the cost of its messages
+    and write-ups."""
     query = select(AgentSession, User.name).join(User, User.id == AgentSession.user_id)
     if before is not None:
         query = query.where(tuple_(AgentSession.started_at, AgentSession.id) < tuple_(*_decode_session_cursor(before)))
@@ -246,16 +247,20 @@ async def list_agent_sessions(
         rows = rows[:SESSIONS_PAGE]
         next_before = _session_cursor(rows[-1][0].started_at, rows[-1][0].id)
 
-    usage_query = (
-        select(
-            AgentMessage.session_id,
-            func.coalesce(func.sum(AgentMessage.input_tokens), 0),
-            func.coalesce(func.sum(AgentMessage.output_tokens), 0),
-            func.sum(AgentMessage.cost_microusd),  # NULL when every row's is
+    # One under the other, not joined: a join would count each message once per write-up.
+    messages, write_ups = (
+        select(table.session_id, table.input_tokens, table.output_tokens, table.cost_microusd).where(
+            table.session_id.in_([s.id for s, _ in rows])
         )
-        .where(AgentMessage.session_id.in_([s.id for s, _ in rows]))
-        .group_by(AgentMessage.session_id)
+        for table in (AgentMessage, AgentWriteUp)
     )
+    used = messages.union_all(write_ups).subquery()
+    usage_query = select(
+        used.c.session_id,
+        func.coalesce(func.sum(used.c.input_tokens), 0),
+        func.coalesce(func.sum(used.c.output_tokens), 0),
+        func.sum(used.c.cost_microusd),  # NULL when every row's is
+    ).group_by(used.c.session_id)
     usage = {row[0]: row[1:] for row in (await db.execute(usage_query)).all()} if rows else {}
 
     items = []

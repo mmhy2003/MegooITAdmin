@@ -6,6 +6,8 @@ from pydantic import ValidationError
 
 from app.approvals.sweeper import ApprovalSweeper
 from app.core.config import LauncherSettings, Settings, get_launcher_settings
+from app.kb.facts import FactsLoop
+from app.kb.summaries import SummaryLoop
 from app.main import create_app
 from app.ssh.client import MAX_STDIN_TIMEOUT
 
@@ -411,7 +413,86 @@ async def test_the_backend_starts_the_approval_sweeper_only_when_switched_on(dat
             notification_sender=False,
             recording_sweeper=False,
             vault_reseal=False,
+            kb_summaries=False,
             approval_sweeper=on,
+        )
+    )
+    async with app.router.lifespan_context(app):
+        if on:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            assert not cancelled
+        else:
+            await asyncio.sleep(0.05)
+    assert started.is_set() is on
+    assert cancelled == ([True] if on else [])
+
+
+def test_the_summaries_loop_is_on_by_default(monkeypatch):
+    monkeypatch.delenv("KB_SUMMARIES", raising=False)
+    assert Settings(database_url=URL).kb_summaries is True
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_the_backend_starts_the_summaries_loop_only_when_switched_on(database_at_head, monkeypatch, on):
+    started = asyncio.Event()
+    cancelled = []
+
+    async def run(loop: SummaryLoop) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(SummaryLoop, "run", run)
+    app = create_app(
+        Settings(
+            database_url=os.environ["DATABASE_URL"],
+            notification_sender=False,
+            recording_sweeper=False,
+            vault_reseal=False,
+            approval_sweeper=False,
+            kb_summaries=on,
+        )
+    )
+    async with app.router.lifespan_context(app):
+        if on:
+            await asyncio.wait_for(started.wait(), timeout=5)
+            assert not cancelled
+        else:
+            await asyncio.sleep(0.05)
+    assert started.is_set() is on
+    assert cancelled == ([True] if on else [])
+
+
+def test_the_facts_loop_is_on_by_default(monkeypatch):
+    monkeypatch.delenv("KB_FACTS", raising=False)
+    assert Settings(database_url=URL).kb_facts is True
+
+
+@pytest.mark.parametrize("on", [True, False])
+async def test_the_backend_starts_the_facts_loop_only_when_switched_on(database_at_head, monkeypatch, on):
+    started = asyncio.Event()
+    cancelled = []
+
+    async def run(loop: FactsLoop) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    monkeypatch.setattr(FactsLoop, "run", run)
+    app = create_app(
+        Settings(
+            database_url=os.environ["DATABASE_URL"],
+            notification_sender=False,
+            recording_sweeper=False,
+            vault_reseal=False,
+            approval_sweeper=False,
+            kb_facts=on,
         )
     )
     async with app.router.lifespan_context(app):

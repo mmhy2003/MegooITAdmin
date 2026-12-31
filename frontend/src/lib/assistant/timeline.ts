@@ -1,4 +1,4 @@
-import type { ToolCallAsked, ToolContent, TranscriptRow } from "@/lib/assistant/api";
+import type { GivenEntry, ToolCallAsked, ToolContent, TranscriptRow } from "@/lib/assistant/api";
 
 /** Where each row, tool call and proposal of an agent session sits in its chat. */
 
@@ -12,6 +12,7 @@ export type TimelineItem =
   | { kind: "card"; key: string; proposalId: string }
   | { kind: "proposing"; key: string; call: ToolCallAsked }
   | { kind: "blocked"; key: string; call: ToolCallAsked; reason: string; rule: string | null; server: string | null }
+  | { kind: "given"; key: string; entries: GivenEntry[] }
   | { kind: "note"; key: string; event: string; reason: string | null };
 
 type PlacedProposal = { id: string; tool: string; created_at: string };
@@ -39,6 +40,8 @@ export function timeline(rows: TranscriptRow[], proposals: PlacedProposal[]): Ti
     const key = `row-${row.seq}`;
     if (row.role === "user") {
       items.push({ kind: "user", key, row });
+    } else if (row.role === "system" && row.content.event === "knowledge_given") {
+      items.push({ kind: "given", key, entries: row.content.entries ?? [] });
     } else if (row.role === "system") {
       items.push({ kind: "note", key, event: row.content.event, reason: row.content.reason });
     } else if (row.role === "assistant") {

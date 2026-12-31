@@ -20,6 +20,7 @@ from app.auth import clock
 from app.embedding.client import EmbeddingFailed
 from app.embedding.models import EmbeddingModelSettings
 from app.gateway.embedding import Embedder, EmbeddingModels
+from app.kb import service
 from app.kb.models import KbEntry, KbPassage, KbVersion
 from app.kb.passages import split
 
@@ -110,13 +111,17 @@ class PassageLoop:
     async def _waiting(self, generation: int) -> list[tuple[UUID, int]]:
         """The entries to prepare now with their current versions: oldest update first, then the failed ones whose
         wait is over, longest over first. With the failed ones first, a few of them would stop every pass before the
-        others."""
+        others. An entry without a body has nothing to prepare."""
         prepared = exists().where(
             KbPassage.entry_id == KbEntry.id,
             KbPassage.version == KbEntry.current_version,
             KbPassage.generation == generation,
         )
-        query = select(KbEntry.id, KbEntry.current_version).where(~prepared).order_by(KbEntry.updated_at, KbEntry.id)
+        query = (
+            select(KbEntry.id, KbEntry.current_version)
+            .where(service.has_notes(), ~prepared)
+            .order_by(KbEntry.updated_at, KbEntry.id)
+        )
         async with self._sessions() as db:
             rows = [tuple(row) for row in await db.execute(query)]
         current = dict(rows)

@@ -204,9 +204,10 @@ describe("texts", () => {
   });
 
   it("says why each check is not available", () => {
-    const kinds: CheckKind[] = ["containers", "processes", "services", "logins", "updates", "certificates"];
+    const kinds: CheckKind[] = ["containers", "processes", "services", "logins", "updates", "certificates", "system"];
     expect(Object.keys(NOT_AVAILABLE).sort()).toEqual([...kinds].sort());
     expect(NOT_AVAILABLE.containers).toBe("Docker is not installed on this server.");
+    expect(NOT_AVAILABLE.system).toBe("The system facts cannot be read here.");
   });
 
   it("gives each tone its classes", () => {

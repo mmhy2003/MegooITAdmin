@@ -69,7 +69,7 @@ async def test_a_stream_records_every_check_and_the_containers(clean_auth, colle
     stream, writer = stream_of(server, collector_sessions)
 
     async with streaming(stream, writer):
-        await eventually(lambda: _count(server, 6), timeout=60)
+        await eventually(lambda: _count(server, len(CHECKS)), timeout=60)
         rows = await checks_of(server)
         assert sorted(row.kind for row in rows) == sorted(check.kind for check in CHECKS)
         assert all(row.status == "ok" for row in rows), [(row.kind, row.status) for row in rows]
@@ -87,7 +87,7 @@ async def test_a_reconnect_keeps_the_timetable(clean_auth, collector_sessions, f
     stream, writer = stream_of(server, collector_sessions, checks=checks)
 
     async with streaming(stream, writer):
-        await eventually(lambda: _count(server, 6), timeout=60)
+        await eventually(lambda: _count(server, len(CHECKS)), timeout=60)
         before = {row.kind: row.checked_at for row in await checks_of(server)}
         signed_in = await asyncio.to_thread(fake_server.sign_ins)
         await asyncio.to_thread(fake_server.kill_sessions)

@@ -18,6 +18,8 @@ function detail(over: Partial<KbEntryDetail> = {}): KbEntryDetail {
     servers: [],
     state: "unreviewed",
     stale: false,
+    facts_out_of_date: false,
+    worked_count: 0,
     last_verified: { at: "2026-11-01T00:00:00Z", by_name: "Ada", version: 1 },
     current_version: 3,
     author_type: "agent",
@@ -28,6 +30,12 @@ function detail(over: Partial<KbEntryDetail> = {}): KbEntryDetail {
     updated_at: "2026-11-05T00:00:00Z",
     can_manage: true,
     body: "# Nginx\nrestart\nok",
+    facts: null,
+    worked: [],
+    commands: [],
+    agent_session: null,
+    promoted_from: null,
+    promoted_to: null,
     ...over,
   };
 }
@@ -77,6 +85,30 @@ describe("ReviewPane", () => {
     expect(await screen.findByText("A new entry: nothing verified to compare with.")).toBeInTheDocument();
     expect(screen.queryByTestId("version-diff")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Restore/ })).not.toBeInTheDocument();
+  });
+
+  it("says the entry's group, type and author, with AI beside an agent's name", async () => {
+    mockApi(detail());
+    render(<ReviewPane entryId="e1" onDone={onDone} />);
+
+    const line = await screen.findByText(/Written by/);
+    expect(line).toHaveTextContent("staging · Resolution · Written by AIClaude Code session");
+  });
+
+  it("marks what the platform wrote with PLATFORM", async () => {
+    mockApi(
+      detail({
+        type: "server_profile",
+        group_id: null,
+        group_name: null,
+        author_type: "platform",
+        author_name: "MegooITAdmin",
+      }),
+    );
+    render(<ReviewPane entryId="e1" onDone={onDone} />);
+
+    const line = await screen.findByText(/Written by/);
+    expect(line).toHaveTextContent("Platform · Server profile · Written by PLATFORMMegooITAdmin");
   });
 
   it("shows the full text", async () => {
@@ -145,6 +177,21 @@ describe("ReviewPane", () => {
     ]);
     await user.click(screen.getByRole("button", { name: "Verify again" }));
     expect(posts()).toEqual([["/kb/entries/e1/verify", { version: 2 }]]);
+  });
+
+  it("offers to promote a resolution that worked twice, beside Verify", async () => {
+    mockApi(detail({ worked_count: 2 }));
+    const { unmount } = render(<ReviewPane entryId="e1" onDone={onDone} />);
+
+    const promote = await screen.findByRole("link", { name: "Promote to runbook" });
+    expect(promote).toHaveAttribute("href", "/knowledge-base/new?from=e1");
+    expect(promote.previousElementSibling).toBe(screen.getByRole("button", { name: "Verify" }));
+    unmount();
+
+    mockApi(detail({ worked_count: 1 }));
+    render(<ReviewPane entryId="e1" onDone={onDone} />);
+    await screen.findByRole("button", { name: "Verify" });
+    expect(screen.queryByRole("link", { name: "Promote to runbook" })).toBeNull();
   });
 
   it("says the entry changed when a verify meets a newer version", async () => {

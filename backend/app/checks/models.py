@@ -11,7 +11,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
 
-Kind = Literal["containers", "processes", "services", "logins", "updates", "certificates"]
+Kind = Literal["containers", "processes", "services", "logins", "updates", "certificates", "system"]
 KINDS: tuple[Kind, ...] = get_args(Kind)  # this order is the API's order
 Status = Literal["ok", "not_available", "denied", "timeout", "failed"]
 STATUSES: tuple[Status, ...] = get_args(Status)

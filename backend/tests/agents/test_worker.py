@@ -1,7 +1,8 @@
 """The worker's process, as the worker's role, against the model stub, the real gateway with the executor and the vault
 door seen with the worker's token: its pop loop answers a pushed session, its scan answers owed turns whose push was
 lost and turns a restart interrupted, both stop a running turn that a person asked to stop, its sweep ends idle
-sessions, two workers never answer one turn twice, and its healthcheck reads the heartbeat."""
+sessions, two workers never answer one turn twice, and its healthcheck reads the heartbeat. The process also runs the
+write-ups, and ends them when it stops."""
 
 import asyncio
 import inspect
@@ -25,7 +26,7 @@ from agents_helpers import (
     proposing,
     roles_of,
 )
-from approvals_helpers import as_role
+from approvals_helpers import as_role, end_tool_call, make_tool_call
 from auth_helpers import events
 from gateway_helpers import TEST_KEY, fake_server_in, gateway_with_executor, make_inventory
 from model_stub import ModelStub
@@ -35,6 +36,7 @@ from app.agents import actions, queue, sessions_service
 from app.agents.worker import health, tasks
 from app.agents.worker.__main__ import serve
 from app.agents.worker.runner import Runner
+from app.agents.write_up_request import REQUEST
 from app.core.config import get_settings
 from app.core.valkey import valkey_client
 from app.vault.door import use_door
@@ -301,6 +303,43 @@ async def test_the_process_answers_owed_turns_until_it_is_stopped(world, worker_
     assert health.healthy(heartbeat) is True
     stop.set()
     await asyncio.wait_for(process, 10)
+
+
+async def test_the_process_runs_write_ups_and_ends_cleanly_while_one_runs(world, worker_sessions, valkey, tmp_path):
+    stub, inventory, runner = world
+    slow = {"text": "Nothing is worth keeping.", "piece_delay": 0.5, "pieces": ["Nothing "] * 100}
+    stub.policy = lambda messages: slow if messages[-1]["content"] == REQUEST else {"text": "It is up."}
+    settings = runner().settings.model_copy(update={"agent_heartbeat_file": str(tmp_path / "heartbeat")})
+    sessions = []
+    for name in ("asked again", "left alone"):
+        reply = ("assistant", {"text": "Done.", "tool_calls": []})
+        session_id = await owed(world, reply, name=name)
+        await end_tool_call(await make_tool_call(inventory.owner, "change", session_id), "run", "completed")
+        await idle_for(session_id, 1)
+        sessions.append(session_id)
+    stop = asyncio.Event()
+
+    def written_up(session_id, state: str, reason: str | None = None):
+        async def check() -> bool:
+            query = "SELECT count(*) FROM agent_write_ups WHERE session_id = :id AND state = :state"
+            also = " AND reason IS NULL" if reason is None else f" AND reason = '{reason}'"
+            return await as_role(query + also, {"id": session_id, "state": state}) == 1
+
+        return check
+
+    process = asyncio.create_task(serve(stop, settings, worker_sessions))
+    for session_id in sessions:
+        await until(written_up(session_id, "running"))
+    asked, left = sessions
+    await add_row(asked, "user", {"text": "And now?"}, user_id=inventory.admin)
+    await queue.push(asked)
+    await until(replied(asked, "It is up."))
+    assert await written_up(asked, "stopped")()
+    assert await written_up(left, "running")()
+    stop.set()
+    await asyncio.wait_for(process, 10)
+
+    assert await written_up(left, "failed", "interrupted")()
 
 
 def test_a_fresh_heartbeat_is_healthy(tmp_path):

@@ -7,7 +7,9 @@ server, and its event holds no canary; an entry of the knowledge base the person
 missing one, and no search names it; and a person disabled between two calls is refused the second. Each server tool,
 run once with a canary named as a secret, in a file and in a log line, leaves none in a tool call row, an approvals
 row, an event or a log record, and the execution keeps its output redacted for the named secret; the gateway's role
-cannot decide an approval."""
+cannot decide an approval. A session token opens only its purpose's tools: any other answers as one that does not exist
+and leaves no tool call, approval or execution. A token whose purpose was changed, and an agent's own token on an ended
+session whose write-up runs, open nothing."""
 
 import asyncio
 import json
@@ -16,6 +18,7 @@ import time
 import uuid
 
 import pytest
+from agents_helpers import make_write_up
 from approvals_helpers import CHECK_VIOLATION, INSUFFICIENT_PRIVILEGE, approve, as_role
 from auth_helpers import audit_rows, make_user
 from canary import fresh
@@ -24,6 +27,7 @@ from executor_helpers import stored_secret
 from gateway.test_gateway_group_rule import CALLS as SERVER_CALLS
 from gateway.test_gateway_group_rule import set_rule
 from gateway_helpers import (
+    TEST_KEY,
     call,
     fake_server_in,
     gateway_settings,
@@ -44,6 +48,7 @@ from app.approvals.models import Approval
 from app.core.db_roles import GATEWAY_ROLE
 from app.gateway import tokens
 from app.gateway.main import create_app
+from app.gateway.tools import PLATFORM_TOOLS, TOOLS, WRITE_UP_TOOLS
 from app.kb import service as kb_service
 from app.logs.models import LogFileAllowlist
 
@@ -313,6 +318,97 @@ async def test_a_person_disabled_between_two_calls_is_refused_the_second(world):
 
     assert (response.status_code, response.json()) == (401, {"error": "person_disabled"})
 
+
+# Arguments that every tool's schema takes, so that a refusal can only come from the token's purpose.
+ENTRY_ID = str(uuid.uuid4())
+ARGUMENTS = {
+    **{
+        name: {**({"servers": ["web-1"]} if name == "run_command" else {"server": "web-1"}), **arguments}
+        for name, arguments in SERVER_CALLS
+    },
+    "list_servers": {},
+    "kb_search": {"query": "disk full"},
+    "kb_read": {"entry_id": ENTRY_ID},
+    "kb_write": {"type": "resolution", "title": "Disk full", "body": "Remove the old logs.", "servers": ["web-1"]},
+    "resolution_worked": {"entry_id": ENTRY_ID, "evidence": "The disk is at 40 percent."},
+    "recall": {"message": "web-1 is full"},
+}
+OPENED = {"agent": set(TOOLS), "platform": {"recall"}, "write_up": set(WRITE_UP_TOOLS)}
+EVERY_TOOL = set(TOOLS) | set(PLATFORM_TOOLS) | set(WRITE_UP_TOOLS)
+
+
+def test_the_purposes_cases_name_every_tool():
+    specs = TOOLS | PLATFORM_TOOLS | WRITE_UP_TOOLS
+    assert set(ARGUMENTS) == set(specs)
+    for name, spec in specs.items():
+        spec.arguments.model_validate(ARGUMENTS[name])
+    assert set(OPENED) == set(tokens.PURPOSES)
+
+
+@pytest.mark.parametrize("purpose", tokens.PURPOSES)
+async def test_a_token_opens_no_tool_of_another_purpose(world, purpose):
+    url, inventory = world
+    await make_write_up(inventory.admin_session)
+    closed = sorted(EVERY_TOOL - OPENED[purpose])
+    assert closed
+
+    async with mcp_client(url, tokens.make(TEST_KEY, inventory.admin_session, purpose)) as session:
+        answers = {name: await call(session, name, ARGUMENTS[name]) for name in closed}
+
+    assert answers == {name: (True, {"error": "unknown_tool"}) for name in closed}
+    for table in ("tool_calls", "approvals", "executions", "kb_entries", "kb_worked"):
+        assert await as_role(f"SELECT count(*) FROM {table}") == 0, table
+
+
+async def test_the_platforms_token_opens_recall(world):
+    url, inventory = world
+
+    async with mcp_client(url, tokens.make(TEST_KEY, inventory.admin_session, "platform")) as session:
+        answer = await call(session, "recall", ARGUMENTS["recall"])
+
+    assert answer == (False, {"entries": []})
+
+
+def with_purpose(token: str, purpose: str) -> str:
+    """The token with another purpose written in it, and the MAC it had."""
+    parts = token.split(".")
+    named = [] if purpose == "agent" else [purpose]
+    return ".".join([parts[0], *named, parts[-1]])
+
+
+async def refused_token(url: str, token: str) -> tuple[int, dict]:
+    async with AsyncClient() as http:
+        response = await http.post(url + "/mcp", json=TOOLS_CALL, headers={"Authorization": f"Bearer {token}"})
+    return response.status_code, response.json()
+
+
+async def test_a_token_whose_purpose_was_changed_is_refused(world):
+    url, inventory = world
+    session_id = inventory.admin_session
+    await make_write_up(session_id)
+    changes = [(own, other) for own in tokens.PURPOSES for other in tokens.PURPOSES if own != other]
+
+    for own, other in changes:
+        token = tokens.make(TEST_KEY, session_id, own)
+        assert with_purpose(token, own) == token
+        answer = await refused_token(url, with_purpose(token, other))
+        assert answer == (401, {"error": "invalid_token"}), (own, other)
+
+    assert await as_role("SELECT count(*) FROM tool_calls") == 0
+
+
+async def test_an_agents_token_on_an_ended_session_is_refused_while_its_write_up_runs(world):
+    """An ACP agent holds its session's token after the end: the write-up reopens nothing for it."""
+    url, inventory = world
+    await as_role("UPDATE agent_sessions SET ended_at = now() WHERE id = :id", {"id": inventory.admin_session})
+    await make_write_up(inventory.admin_session)
+
+    assert await refused_token(url, inventory.admin_token) == (401, {"error": "session_ended"})
+    platform = tokens.make(TEST_KEY, inventory.admin_session, "platform")
+    assert await refused_token(url, platform) == (401, {"error": "session_ended"})
+
+    async with mcp_client(url, tokens.make(TEST_KEY, inventory.admin_session, "write_up")) as session:
+        assert (await call(session, "kb_search", ARGUMENTS["kb_search"]))[0] is False
 
 
 @pytest.fixture

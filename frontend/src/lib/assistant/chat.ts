@@ -312,9 +312,12 @@ export class Chat {
                 ...message.totals,
                 turn_in_progress: message.turn_in_progress,
                 ended_at: message.ended_at,
+                write_ups: message.write_ups,
               };
-        this.#lateNext = false;
-        this.#set({ rows, session, partial: null });
+        // A change of the write-ups alone says nothing about the reply being written.
+        const turnMoved = message.rows.length > 0 || state.session?.turn_in_progress !== message.turn_in_progress;
+        if (turnMoved) this.#lateNext = false;
+        this.#set({ rows, session, partial: turnMoved ? null : state.partial });
         this.#follow(rows);
         return;
       }

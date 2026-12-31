@@ -6,13 +6,12 @@ import json
 from uuid import UUID, uuid4
 
 import pytest
-from agents_helpers import make_profile
 from approvals_helpers import as_role
 from auth_helpers import audit_rows, events
 from conftest import owner_session
 from executor_helpers import stored_secret
 from kb_helpers import entry_server_ids
-from kb_tools_helpers import KbWorld, kb_world  # noqa: F401  (kb_world is a fixture)
+from kb_tools_helpers import KbWorld, close_staging, kb_world  # noqa: F401  (kb_world is a fixture)
 from sqlalchemy import func, select, text
 from vault_door_helpers import refusing_door
 
@@ -64,19 +63,6 @@ async def tool_calls() -> list[ToolCall]:
         return list(await session.scalars(select(ToolCall).order_by(ToolCall.created_at)))
 
 
-async def close_staging(world: KbWorld) -> None:
-    """Staging lists no profile, so it is closed to the Owner's session."""
-    profile = await make_profile("trusted")
-    await as_role(
-        "UPDATE agent_sessions SET agent_profile_id = :profile WHERE user_id = :user",
-        {"profile": profile, "user": world.inventory.owner},
-    )
-    await as_role(
-        "UPDATE server_groups SET agent_profile_rule = 'listed' WHERE id = :id",
-        {"id": world.inventory.staging.server_group_id},
-    )
-
-
 async def test_a_new_entry_of_a_server_waits_for_review(kb_world):
     staging = kb_world.inventory.staging
 
@@ -84,6 +70,7 @@ async def test_a_new_entry_of_a_server_waits_for_review(kb_world):
 
     assert answer == {
         "id": answer["id"], "version": 1, "state": "unreviewed", "redacted": 0, "masked": 0, "markers": [],
+        "linked_commands": 0,
     }  # fmt: skip
     entry, version = await entry_of(answer["id"])
     assert (entry.server_group_id, entry.type, entry.state) == (staging.server_group_id, "resolution", "unreviewed")
@@ -311,9 +298,8 @@ async def test_a_secret_in_a_tag_is_refused(kb_world):
 
 
 async def test_an_interaction_summary_is_not_an_agents_to_change(kb_world):
-    entry = await kb_world.write_entry(
-        kb_world.inventory.staging.server_group_id, type="interaction_summary", by_agent=True
-    )
+    inventory = kb_world.inventory
+    entry = await kb_world.write_summary(inventory.owner, [inventory.staging.server_group_id])
 
     await assert_refused(kb_world, "type_not_writable", {**CHANGE, "entry_id": str(entry.id)})
 
@@ -335,7 +321,10 @@ async def test_the_record_holds_no_text_of_a_write(kb_world):
     change = {"entry_id": answer["id"], "base_version": 7, "title": title, "tags": [tag], "body": body}
     assert await refusal(kb_world, change) == "version_conflict"
 
-    written = {"entry_id": answer["id"], "type": "resolution", "group": "staging", "servers": ["web-1"], **lengths}
+    written = {
+        "entry_id": answer["id"], "version": 1, "type": "resolution", "group": "staging", "servers": ["web-1"],
+        **lengths,
+    }  # fmt: skip
     rows = await tool_calls()
     assert [row.arguments for row in rows] == [
         written,
@@ -345,7 +334,8 @@ async def test_the_record_holds_no_text_of_a_write(kb_world):
     [run] = await events("tool_call.run")
     assert run.context["server_group_id"] == str(staging.server_group_id)
     assert run.result_detail == {
-        "tool": "kb_write", "arguments": written, "version": 1, "redacted": 0, "masked": 0, "truncated": False,
+        "tool": "kb_write", "arguments": written, "version": 1, "redacted": 0, "masked": 0, "linked_commands": 0,
+        "truncated": False,
     }  # fmt: skip
     invalid, conflict = await events("tool_call.failed")
     assert invalid.result_detail["arguments"] == sorted(rows[1].arguments)

@@ -53,6 +53,13 @@ def test_rows_that_are_no_turn_end():
     assert is_turn_end("user", USER[2]) is False
 
 
+def test_given_knowledge_neither_starts_nor_ends_the_turn():
+    given = note(2, "knowledge_given")
+    assert is_turn_end("system", given[2]) is False
+    assert turn_state([USER, given]) == TurnState(owed=True, started=False, stop_requested=False, last_user_seq=1)
+    assert turn_state([USER, given, (3, "assistant", REPLIED[2])]).owed is False
+
+
 def test_a_second_message_after_an_ended_turn_is_owed_again():
     rows = [USER, ASKED, ANSWERED, REPLIED, (5, "user", {"text": "And web-2?"})]
     assert turn_state(rows) == TurnState(owed=True, started=False, stop_requested=False, last_user_seq=5)

@@ -748,12 +748,111 @@ def test_certificates_through_read() -> None:
     assert outcome == Outcome("ok", parse.certificates(_cert()))
 
 
+SYSTEM = [
+    b"os Debian GNU/Linux 13 (trixie)",
+    b"kernel 6.12.48+deb13-amd64",
+    b"cpus 4",
+    b"memory_kb 16384000",
+    b"disk 51200000 /",
+    b"disk 1048576 /boot",
+    b"port 0016",
+    b"port 1F90",
+]
+
+
+def test_system_reads_a_whole_output() -> None:
+    result = parse.system(SYSTEM)
+
+    assert result == parse.SystemResult(
+        os="Debian GNU/Linux 13 (trixie)",
+        kernel="6.12.48+deb13-amd64",
+        cpus=4,
+        memory_bytes=16384000 * 1024,
+        disks=(parse.Disk(mount="/", size_bytes=51200000 * 1024), parse.Disk(mount="/boot", size_bytes=1048576 * 1024)),
+        ports=(22, 8080),
+    )
+    assert result.readings(datetime.now(UTC)) == ()
+
+
+def test_system_a_port_of_two_address_families_is_listed_once() -> None:
+    lines = [*SYSTEM[:4], b"port 1F90", b"port 0016", b"port 0016"]
+
+    assert parse.system(lines).ports == (22, 8080)
+
+
+def test_system_a_mount_with_a_space_is_kept_whole() -> None:
+    lines = [*SYSTEM[:4], b"disk 1024 /mnt/my disk"]
+
+    assert parse.system(lines).disks == (parse.Disk(mount="/mnt/my disk", size_bytes=1024 * 1024),)
+
+
+@pytest.mark.parametrize("key", ["os", "kernel"])
+def test_system_a_control_character_in_a_name_is_failed(key: str) -> None:
+    lines = [line for line in SYSTEM if not line.startswith(key.encode())] + [f"{key} bad\x1b[31m".encode()]
+
+    assert read(parse.system, _done(OK + b"\n".join(lines) + b"\n")) == Outcome("failed")
+
+
+@pytest.mark.parametrize("key", ["os", "kernel", "cpus", "memory_kb"])
+@pytest.mark.parametrize("value", [None, ""], ids=["missing", "empty"])
+def test_system_without_a_required_key_is_failed(key: str, value: str | None) -> None:
+    lines = [line for line in SYSTEM if not line.startswith(key.encode())]
+    if value is not None:
+        lines.append(f"{key} {value}".encode())
+
+    assert read(parse.system, _done(OK + b"\n".join(lines) + b"\n")) == Outcome("failed")
+
+
+@pytest.mark.parametrize("line", [b"cpus 0", b"cpus four", b"memory_kb -1", b"memory_kb 0"])
+def test_system_a_bad_count_is_failed(line: bytes) -> None:
+    key = line.split()[0]
+    lines = [line, *(kept for kept in SYSTEM if not kept.startswith(key))]
+
+    assert read(parse.system, _done(OK + b"\n".join(lines) + b"\n")) == Outcome("failed")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b"disk - /mnt",
+        b"disk 1024",
+        b"disk 1024 ",
+        b"disk 1024 /mnt/\x1b[31m",
+        b"disk 1024 /" + b"x" * 300,
+        b"port 0000",
+        b"port 10016",
+        b"port 0x16",
+        b"port",
+        b"colour blue",
+    ],
+)
+def test_system_a_bad_disk_or_port_line_is_dropped(line: bytes) -> None:
+    assert parse.system([*SYSTEM, line]) == parse.system(SYSTEM)
+
+
+def test_system_keeps_the_first_30_disks_and_100_ports_in_order() -> None:
+    disks = [f"disk 1024 /data/{n:02}".encode() for n in reversed(range(40))]
+    ports = [f"port {n:04X}".encode() for n in reversed(range(1, 121))]
+
+    result = parse.system([*SYSTEM[:4], *disks, *ports])
+
+    assert [disk.mount for disk in result.disks] == [f"/data/{n:02}" for n in range(30)]
+    assert result.ports == tuple(range(1, 101))
+
+
 def test_checks_are_in_the_api_order() -> None:
     assert [check.kind for check in CHECKS] == list(KINDS)
 
 
 def test_the_certificates_check_sends_the_server_name() -> None:
-    check = CHECKS[-1]
+    check = next(check for check in CHECKS if check.kind == "certificates")
 
     assert (check.kind, check.every, check.timeout, check.server_name) == ("certificates", 21600, 60, True)
     assert check.parse is parse.certificates
+
+
+def test_the_system_check_runs_every_hour() -> None:
+    check = CHECKS[-1]
+
+    assert (check.kind, check.every, check.timeout, check.server_name) == ("system", 3600, 30, False)
+    assert check.parse is parse.system

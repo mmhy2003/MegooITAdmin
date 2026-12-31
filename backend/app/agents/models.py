@@ -1,5 +1,6 @@
-"""The agent core's tables: agent profiles, conversations with an agent, their transcripts, and the tool calls an agent
-makes. The worker writes the transcript; the gateway writes the tool calls with their risk class (migration 0024)."""
+"""The agent core's tables: agent profiles, conversations with an agent, their transcripts, the tool calls an agent
+makes, and the write-ups. The worker writes the transcript and the write-ups; the gateway writes the tool calls with
+their risk class (migrations 0024 and 0041)."""
 
 import uuid
 from datetime import datetime
@@ -35,6 +36,11 @@ PROPOSAL_TOOLS = frozenset({"run_command", "read_file", "write_file", "read_logs
 # The events of the notes the platform writes into a transcript, and those of them that end a turn.
 NOTE_EVENTS = ("stop_requested", "turn_stopped", "turn_failed", "limit_reached", "session_ended")
 TURN_END_EVENTS = frozenset({"turn_stopped", "turn_failed", "limit_reached", "session_ended"})
+# The event of the row that keeps the entries the agent was given before a turn.
+KNOWLEDGE_GIVEN = "knowledge_given"
+WRITE_UP_STATES = ("running", "done", "nothing_written", "stopped", "failed", "skipped")
+# Whether an ended session still waits for its interaction summary.
+SUMMARY_STATES = ("due", "written", "none")
 
 
 def _in(values) -> str:
@@ -95,10 +101,17 @@ class AgentSession(Base):
             name="agent_sessions_agent_profile_id_fkey",
         ),
         CheckConstraint(f"backend IN ({_in(BACKENDS)})", name="agent_sessions_backend_check"),
+        CheckConstraint(f"summary_state IN ({_in(SUMMARY_STATES)})", name="agent_sessions_summary_state_check"),
         Index("agent_sessions_user_id_idx", "user_id"),
         Index("agent_sessions_started_idx", "started_at"),
         # The worker's scan looks for owed turns in open sessions only.
         Index("agent_sessions_open_idx", "started_at", postgresql_where=text("ended_at IS NULL")),
+        # The summaries' loop looks for ended sessions without one.
+        Index(
+            "agent_sessions_summary_due_idx",
+            "ended_at",
+            postgresql_where=text("summary_state = 'due' AND ended_at IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
@@ -110,6 +123,7 @@ class AgentSession(Base):
     title: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    summary_state: Mapped[str] = mapped_column(Text, server_default="due")
 
 
 class ToolCall(Base):
@@ -192,6 +206,50 @@ class AgentSessionUsage(Base):
     input_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
     output_tokens: Mapped[int] = mapped_column(BigInteger, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AgentWriteUp(Base):
+    """One time the platform asked the agent for a resolution after a session changed something: how it ended, the
+    entry it wrote, and the tokens and cost of its model calls. A session has at most one running."""
+
+    __tablename__ = "agent_write_ups"
+    __table_args__ = (
+        PrimaryKeyConstraint("id", name="agent_write_ups_pkey"),
+        ForeignKeyConstraint(
+            ["session_id"], ["agent_sessions.id"], ondelete="CASCADE", name="agent_write_ups_session_id_fkey"
+        ),
+        ForeignKeyConstraint(
+            ["entry_id"], ["kb_entries.id"], ondelete="SET NULL", name="agent_write_ups_entry_id_fkey"
+        ),
+        CheckConstraint(f"state IN ({_in(WRITE_UP_STATES)})", name="agent_write_ups_state_check"),
+        CheckConstraint("(state = 'running') = (finished_at IS NULL)", name="agent_write_ups_finished_check"),
+        CheckConstraint("attempt BETWEEN 1 AND 2", name="agent_write_ups_attempt_check"),
+        CheckConstraint(
+            "input_tokens >= 0 AND output_tokens >= 0 AND coalesce(cost_microusd, 0) >= 0",
+            name="agent_write_ups_usage_check",
+        ),
+        Index("agent_write_ups_session_idx", "session_id", "started_at"),
+        Index(
+            "agent_write_ups_running_key",
+            "session_id",
+            unique=True,
+            postgresql_where=text("state = 'running'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    state: Mapped[str] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(Text)
+    attempt: Mapped[int] = mapped_column(Integer, server_default=text("1"))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    entry_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    entry_version: Mapped[int | None] = mapped_column(Integer)
+    input_tokens: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    output_tokens: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    # In millionths of a US dollar; None when LiteLLM has no price for the model.
+    cost_microusd: Mapped[int | None] = mapped_column(BigInteger)
 
 
 class ServerGroupAgentProfile(Base):

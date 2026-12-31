@@ -5,6 +5,7 @@ no tool call, on a limit or on a failure. A proposal waits for a person, and tha
 import asyncio
 import re
 import time
+from dataclasses import replace
 
 import pytest
 from agents_helpers import ASK, make_profile, make_session, profile_now, turn_for
@@ -225,6 +226,17 @@ async def test_the_fifty_first_model_call_reaches_the_limit(world):
 
     assert len(stub.requests) == 50
     assert sum(isinstance(event, AgentSaid) for event in events) == 50
+    assert events[-1] == TurnEnded("limit_reached", "model_calls")
+
+
+async def test_a_turn_with_its_own_cap_stops_there(world):
+    stub = world[0]
+    stub.script = [LIST_SERVERS for _ in range(4)]
+
+    events = await run(replace(turn(world), max_model_calls=2))
+
+    assert len(stub.requests) == 2
+    assert [type(event) for event in events] == [AgentSaid, ToolAnswered, AgentSaid, ToolAnswered, TurnEnded]
     assert events[-1] == TurnEnded("limit_reached", "model_calls")
 
 

@@ -1,13 +1,16 @@
 "use client";
 
-import { BadgeCheck, Ellipsis, Pencil, Trash2 } from "lucide-react";
+import { BadgeCheck, BookUp, Ellipsis, Pencil, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { CommandsTable } from "@/components/kb/commands-table";
 import { DeleteEntryDialog } from "@/components/kb/delete-entry-dialog";
 import { EntryBody } from "@/components/kb/entry-body";
+import { FactsCard } from "@/components/kb/facts-card";
 import { failureOf, HistoryTab } from "@/components/kb/history-tab";
-import { StateBadge } from "@/components/kb/state-badge";
+import { StateBadge, WrittenBy } from "@/components/kb/state-badge";
+import { WorkedList } from "@/components/kb/worked-list";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -20,8 +23,8 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiError } from "@/lib/api";
-import { getEntry, type KbEntryDetail, verifyEntry } from "@/lib/kb/api";
-import { dateLabel, TYPE_LABELS } from "@/lib/kb/format";
+import { type EntryRef, getEntry, type KbEntryDetail, verifyEntry } from "@/lib/kb/api";
+import { dateLabel, groupLabel, readyToPromote, TYPE_LABELS } from "@/lib/kb/format";
 import { cn } from "@/lib/utils";
 
 type Tab = "read" | "history";
@@ -32,6 +35,7 @@ const TABS: { tab: Tab; label: string }[] = [
 ];
 
 const TAB = "-mb-px border-b-2 px-3 py-2 text-sm font-medium";
+const LINK = "text-cyan-ink underline underline-offset-4";
 
 /** One row of the side panel. */
 function Fact({ term, children }: { term: string; children: React.ReactNode }) {
@@ -43,14 +47,25 @@ function Fact({ term, children }: { term: string; children: React.ReactNode }) {
   );
 }
 
-/** The side panel of Read: what the entry is, whom it is about, who wrote it and when it was last verified. */
+function EntryLink({ to }: { to: EntryRef }) {
+  return (
+    <Link href={`/knowledge-base/${to.id}`} className={LINK}>
+      {to.title}
+    </Link>
+  );
+}
+
+/**
+ * The side panel of Read: what the entry is, whom it is about, who wrote it, when it was last verified, and the
+ * entries and the chat it comes from.
+ */
 function SidePanel({ entry }: { entry: KbEntryDetail }) {
   const verified = entry.last_verified;
   return (
     <aside aria-label="About this entry" className="rounded-md border p-4">
       <dl className="space-y-3">
         <Fact term="Type">{TYPE_LABELS[entry.type]}</Fact>
-        <Fact term="Group">{entry.group_name ?? "Platform"}</Fact>
+        <Fact term="Group">{groupLabel(entry)}</Fact>
         <Fact term="Linked servers">
           {entry.servers.length === 0 ? (
             <span className="text-muted-foreground">None</span>
@@ -62,7 +77,7 @@ function SidePanel({ entry }: { entry: KbEntryDetail }) {
                   {server.id === null ? (
                     server.name
                   ) : (
-                    <Link href={`/servers/${server.id}`} className="text-cyan-ink underline underline-offset-4">
+                    <Link href={`/servers/${server.id}`} className={LINK}>
                       {server.name}
                     </Link>
                   )}
@@ -85,14 +100,7 @@ function SidePanel({ entry }: { entry: KbEntryDetail }) {
           )}
         </Fact>
         <Fact term="Written by">
-          <span className="inline-flex items-center gap-1">
-            {entry.author_type === "agent" && (
-              <Badge variant="outline" className="border-violet text-violet">
-                AI
-              </Badge>
-            )}
-            {entry.author_name}
-          </span>
+          <WrittenBy by={entry} />
         </Fact>
         <Fact term="Last verified">
           {verified === null ? (
@@ -102,14 +110,68 @@ function SidePanel({ entry }: { entry: KbEntryDetail }) {
           )}
         </Fact>
         <Fact term="Version">{entry.current_version}</Fact>
+        {entry.promoted_from && (
+          <Fact term="Promoted from">
+            <EntryLink to={entry.promoted_from} />
+          </Fact>
+        )}
+        {entry.promoted_to && (
+          <Fact term="Promoted to">
+            <EntryLink to={entry.promoted_to} />
+          </Fact>
+        )}
+        {entry.agent_session && (
+          <Fact term="Agent session">
+            <Link href={`/assistant?session=${entry.agent_session.id}`} className={LINK}>
+              {entry.agent_session.title ?? "Untitled"}
+            </Link>
+          </Fact>
+        )}
       </dl>
     </aside>
   );
 }
 
+/** A server profile's body: what people and agents wrote, beside the facts the platform fills in. */
+function Notes({ entry }: { entry: KbEntryDetail }) {
+  return (
+    <section className="space-y-2">
+      <h3 className="text-base font-semibold">Notes</h3>
+      {entry.body.trim() === "" ? (
+        <p className="text-sm text-muted-foreground">
+          Nobody has written notes yet.
+          {entry.can_manage && (
+            <>
+              {" "}
+              <Link href={`/knowledge-base/${entry.id}/edit`} className={LINK}>
+                Edit
+              </Link>
+            </>
+          )}
+        </p>
+      ) : (
+        <EntryBody text={entry.body} />
+      )}
+    </section>
+  );
+}
+
+/** Read's main column: a profile's facts, the text, then where the entry worked and the commands behind it. */
+function ReadColumn({ entry }: { entry: KbEntryDetail }) {
+  return (
+    <div className="min-w-0 space-y-6">
+      {entry.facts && <FactsCard facts={entry.facts} />}
+      {entry.type === "server_profile" ? <Notes entry={entry} /> : <EntryBody text={entry.body} />}
+      {entry.worked.length > 0 && <WorkedList worked={entry.worked} />}
+      {entry.commands.length > 0 && <CommandsTable commands={entry.commands} />}
+    </div>
+  );
+}
+
 /**
- * An entry's page: its title and state, Read (the body beside the side panel) and History. People who manage the
- * entry get Edit, Verify while it is unreviewed, and Delete in a menu.
+ * An entry's page: its title and state, Read (the entry beside the side panel) and History. People who manage the
+ * entry get Edit, Verify while it is unreviewed, Promote to runbook once a resolution worked twice, and Delete in a
+ * menu. Nobody edits an interaction summary.
  */
 export function EntryPage({ entryId }: { entryId: string }) {
   const router = useRouter();
@@ -198,16 +260,26 @@ export function EntryPage({ entryId }: { entryId: string }) {
             </div>
             {entry.can_manage && (
               <div className="flex flex-wrap gap-2">
-                <Button variant="outline" asChild>
-                  <Link href={`/knowledge-base/${entry.id}/edit`}>
-                    <Pencil aria-hidden />
-                    Edit
-                  </Link>
-                </Button>
+                {entry.type !== "interaction_summary" && (
+                  <Button variant="outline" asChild>
+                    <Link href={`/knowledge-base/${entry.id}/edit`}>
+                      <Pencil aria-hidden />
+                      Edit
+                    </Link>
+                  </Button>
+                )}
                 {entry.state === "unreviewed" && (
                   <Button disabled={verifying} onClick={() => void verify(entry)}>
                     <BadgeCheck aria-hidden />
                     Verify
+                  </Button>
+                )}
+                {readyToPromote(entry) && (
+                  <Button variant="outline" asChild>
+                    <Link href={`/knowledge-base/new?from=${entry.id}`}>
+                      <BookUp aria-hidden />
+                      Promote to runbook
+                    </Link>
                   </Button>
                 )}
                 <DropdownMenu>
@@ -245,7 +317,7 @@ export function EntryPage({ entryId }: { entryId: string }) {
           </div>
           {tab === "read" ? (
             <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
-              <EntryBody text={entry.body} />
+              <ReadColumn entry={entry} />
               <SidePanel entry={entry} />
             </div>
           ) : (

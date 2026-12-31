@@ -1,12 +1,13 @@
 """Shared helpers of the agents' tests: a profile's body as the Settings page sends it, a profile inserted as the
-owner, with its provider key sealed as the API seals it, agent sessions and their transcripts written and read as the
-owner, a driver's turn with a session token signed with the gateway tests' key, and the runner's and the worker's
-checks of what a turn wrote."""
+owner, with its provider key sealed as the API seals it, agent sessions, their transcripts and their write-ups written
+and read as the owner, a driver's turn with a session token signed with the gateway tests' key, and the runner's and
+the worker's checks of what a turn wrote."""
 
 import asyncio
 import time
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -15,7 +16,7 @@ from gateway_helpers import TEST_KEY
 from sqlalchemy import func, select
 
 from app.agents.driver import ProfileNow, Turn
-from app.agents.models import AgentMessage, AgentProfile, AgentSession, ToolCall
+from app.agents.models import AgentMessage, AgentProfile, AgentSession, AgentWriteUp, ToolCall
 from app.approvals.models import Approval
 from app.gateway import tokens
 from app.vault.sealing import seal_value
@@ -107,6 +108,42 @@ async def make_session(
     return session_id
 
 
+async def make_write_up(
+    session_id: UUID,
+    state: str = "running",
+    attempt: int = 1,
+    started_at: datetime | None = None,
+    finished_at: datetime | None = None,
+    entry_id: UUID | None = None,
+    entry_version: int | None = None,
+    reason: str | None = None,
+    **usage: int,
+) -> UUID:
+    """Inserts a write-up of the agent session as the owner and returns its ID. It started now unless told, and one
+    that is not running finished when it started unless told. `usage` sets its tokens and cost."""
+    write_up_id = uuid4()
+    started_at = started_at or datetime.now(UTC)
+    if state != "running":
+        finished_at = finished_at or started_at
+    async with owner_session() as session:
+        session.add(
+            AgentWriteUp(
+                id=write_up_id,
+                session_id=session_id,
+                state=state,
+                reason=reason,
+                attempt=attempt,
+                started_at=started_at,
+                finished_at=finished_at,
+                entry_id=entry_id,
+                entry_version=entry_version,
+                **usage,
+            )
+        )
+        await session.commit()
+    return write_up_id
+
+
 async def add_row(
     session_id: UUID, role: str, content: dict[str, Any], *, user_id: UUID | None = None, session=None
 ) -> None:
@@ -193,8 +230,10 @@ async def notes_of(session_id) -> list[dict]:
 
 
 async def tool_calls() -> list[ToolCall]:
+    """The agents' tool calls, oldest first, without the worker's own recall before a turn."""
     async with owner_session() as session:
-        return list((await session.scalars(select(ToolCall).order_by(ToolCall.created_at))).all())
+        query = select(ToolCall).where(ToolCall.tool != "recall").order_by(ToolCall.created_at)
+        return list((await session.scalars(query)).all())
 
 
 async def ended_at(session_id):

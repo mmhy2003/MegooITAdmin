@@ -1,17 +1,18 @@
 "use client";
 
-import { BadgeCheck, Pencil, RotateCcw, Trash2 } from "lucide-react";
+import { BadgeCheck, BookUp, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { DeleteEntryDialog } from "@/components/kb/delete-entry-dialog";
 import { EntryBody } from "@/components/kb/entry-body";
 import { failureOf } from "@/components/kb/history-tab";
-import { StateBadge } from "@/components/kb/state-badge";
+import { StateBadge, WrittenBy } from "@/components/kb/state-badge";
 import { VersionDiff } from "@/components/kb/version-diff";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getEntry, getVersion, type KbEntryDetail, restoreEntry, verifyEntry } from "@/lib/kb/api";
+import { groupLabel, readyToPromote, TYPE_LABELS } from "@/lib/kb/format";
 import { cn } from "@/lib/utils";
 
 type Tab = "changes" | "full";
@@ -58,7 +59,8 @@ function Changes({ entry, verifiedBody }: { entry: KbEntryDetail; verifiedBody: 
 /**
  * The review queue's pane: the selected entry with Changes (the diff against its last verified version) and Full
  * text. An unreviewed entry offers Verify, Edit, Restore of the last verified version and Delete; a verified one that
- * is stale offers Verify again and Edit. `onDone` follows a write that takes the entry out of the queue.
+ * is stale or ready to promote offers Verify again and Edit. A resolution that worked twice also offers Promote to
+ * runbook. `onDone` follows a write that changes the entry's place in the queue.
  */
 export function ReviewPane({ entryId, onDone }: { entryId: string; onDone: (id: string) => void }) {
   const [read, setRead] = useState<Read | null>(null);
@@ -108,11 +110,22 @@ export function ReviewPane({ entryId, onDone }: { entryId: string; onDone: (id: 
           <h3 className="text-lg font-semibold tracking-tight">{entry.title}</h3>
           <StateBadge entry={entry} />
         </div>
+        <p className="text-sm text-muted-foreground">
+          {groupLabel(entry)} · {TYPE_LABELS[entry.type]} · Written by <WrittenBy by={entry} />
+        </p>
         <div role="group" aria-label="Actions" className="flex flex-wrap gap-2">
           <Button disabled={busy} onClick={() => void act(() => verifyEntry(entry.id, entry.current_version))}>
             <BadgeCheck aria-hidden />
             {unreviewed ? "Verify" : "Verify again"}
           </Button>
+          {readyToPromote(entry) && (
+            <Button variant="outline" asChild>
+              <Link href={`/knowledge-base/new?from=${entry.id}`}>
+                <BookUp aria-hidden />
+                Promote to runbook
+              </Link>
+            </Button>
+          )}
           <Button variant="outline" asChild>
             <Link href={`/knowledge-base/${entry.id}/edit`}>
               <Pencil aria-hidden />

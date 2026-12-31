@@ -6,8 +6,9 @@ import type { KbFilters } from "@/lib/kb/filters";
 
 export const ENTRY_TYPES = ["server_profile", "resolution", "runbook", "interaction_summary"] as const;
 export type EntryType = (typeof ENTRY_TYPES)[number];
-export type EntryState = "verified" | "unreviewed";
-export type AuthorType = "human" | "agent";
+/** `platform` is the state and the author of what no person or agent wrote. */
+export type EntryState = "verified" | "unreviewed" | "platform";
+export type AuthorType = "human" | "agent" | "platform";
 
 /** A linked server; `id` is null when the server was removed since the version was saved. */
 export type ServerRef = { id: string | null; name: string };
@@ -23,6 +24,10 @@ export type KbEntry = {
   servers: ServerRef[];
   state: EntryState;
   stale: boolean;
+  /** Whether a profile's facts are old; false for an entry without facts. */
+  facts_out_of_date: boolean;
+  /** The number of sessions in which a resolution worked. */
+  worked_count: number;
   last_verified: KbVerification | null;
   current_version: number;
   author_type: AuthorType;
@@ -34,7 +39,51 @@ export type KbEntry = {
   updated_at: string;
   can_manage: boolean;
 };
-export type KbEntryDetail = KbEntry & { body: string };
+/** What the platform knows of a profile's server: `at` is when the server told it, `refreshed_at` the last look. */
+export type KbFacts = {
+  lines: { label: string; value: string }[];
+  at: string;
+  refreshed_at: string;
+  out_of_date: boolean;
+};
+/** A session in which a resolution solved the problem; what the person may not see is null. */
+export type KbWorked = {
+  at: string;
+  version: number;
+  evidence: string;
+  server: string | null;
+  group: string | null;
+  profile_name: string;
+  agent_session_id: string | null;
+};
+/** A command that ran for a resolution; `audit_event` is null when the person may not see that event. */
+export type KbCommand = {
+  execution_id: string;
+  server: string;
+  /** Redacted, and a file write's path alone; null while the vault cannot check it. */
+  command: string | null;
+  exit_status: number | null;
+  error: string | null;
+  timed_out: boolean | null;
+  finished_at: string | null;
+  linked_version: number;
+  audit_event: number | null;
+};
+/** Another entry that this one links to. */
+export type EntryRef = { id: string; title: string };
+export type KbEntryDetail = KbEntry & {
+  body: string;
+  facts: KbFacts | null;
+  /** Newest first. */
+  worked: KbWorked[];
+  /** In the order they ran. */
+  commands: KbCommand[];
+  /** The session an interaction summary is about. */
+  agent_session: { id: string; title: string | null; ended_at: string | null } | null;
+  /** The resolution a runbook was made from, and the runbook made from a resolution; null when not readable. */
+  promoted_from: EntryRef | null;
+  promoted_to: EntryRef | null;
+};
 /** A save's answer: the entry and the markers the save wrote. */
 export type KbSaved = KbEntryDetail & { markers: string[] };
 export type KbVersion = {
@@ -57,10 +106,11 @@ export type ExcerptPiece = { text: string; match: boolean };
 /** An entry of the list; `excerpt` is null without a text to look for. */
 export type KbHit = KbEntry & { excerpt: ExcerptPiece[] | null };
 export type KbPage = { items: KbHit[]; has_more: boolean };
-export type KbReview = { unreviewed: KbEntry[]; stale: KbEntry[] };
+export type KbReview = { unreviewed: KbEntry[]; stale: KbEntry[]; ready_to_promote: KbEntry[] };
 
 type Draft = { title: string; body: string; tags: string[]; server_ids: string[] };
-export type NewEntry = Draft & { group_id: string | null; type: EntryType };
+/** `promoted_from` is the resolution a runbook is made from. */
+export type NewEntry = Draft & { group_id: string | null; type: EntryType; promoted_from?: string };
 /** `base_version` is the version the person edited, so a save over a newer one is refused. */
 export type EntryChange = Draft & { base_version: number };
 

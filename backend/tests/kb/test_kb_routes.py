@@ -3,19 +3,33 @@ the group reads them. Each refusal answers its detail, and no 422 echoes what wa
 
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from approvals_helpers import as_role as as_owner
 from auth_helpers import add_grant, events, make_group, make_server, make_user
 from executor_helpers import stored_secret
-from kb_helpers import agent_author, draft, person_author, save_as
+from kb_helpers import (
+    SEEN,
+    agent_author,
+    checked,
+    draft,
+    link_commands,
+    make_summary,
+    make_worked,
+    monitored,
+    person_author,
+    ran,
+    save_as,
+)
 from secrets_helpers import person
 from vault_door_helpers import refusing_door
 
 from app.access.actions import ACCESS_DENIED
-from app.kb import service
+from app.kb import facts, service
 from app.kb.actions import KB_ENTRY_CHANGED, KB_ENTRY_CREATED, KB_ENTRY_DELETED, KB_ENTRY_RESTORED, KB_ENTRY_VERIFIED
-from app.kb.schemas import SavedOut
+from app.kb.schemas import EntryOut, SavedOut
 from app.kb.terms import excerpt
 from app.vault.door import use_door
 
@@ -40,7 +54,15 @@ async def world(api, clock):
         await person_author(author), service.create, group.id, "resolution", draft(server_ids=[web.id])
     )
     await save_as(await agent_author(author), service.change, created.entry.id, draft(body="Port 80 was free."), 1)
-    return {"group": group.id, "web": web.id, "db": db1.id, "other": other.id, "far": far.id, "entry": created.entry.id}
+    return {
+        "group": group.id,
+        "server": web,
+        "web": web.id,
+        "db": db1.id,
+        "other": other.id,
+        "far": far.id,
+        "entry": created.entry.id,
+    }
 
 
 @asynccontextmanager
@@ -146,6 +168,43 @@ async def test_reads_as_each_role(api, clock, world, role):
     assert (first["number"], first["body"], first["author_type"]) == (1, "Port 80 was taken.", "human")
 
 
+async def test_a_summary_answers_404_to_a_group_admin_and_only_an_owner_deletes_it(api, clock, world):
+    async with as_role(api, clock, world, "operator") as (user, reader):
+        summary = await make_summary(user, [world["group"]], server_ids=[world["web"]])
+        entry = f"/api/kb/entries/{summary.id}"
+        reads = [entry, f"{entry}/versions", f"{entry}/versions/1"]
+        own = [await reader.get(path) for path in reads]
+        own_delete = await reader.delete(entry)
+    async with as_role(api, clock, world, "admin") as (_, admin):
+        hidden = [await admin.get(path) for path in reads]
+        hidden.append(await admin.delete(entry))
+        listed = await admin.get("/api/kb/entries", params={"type": "interaction_summary"})
+    async with as_role(api, clock, world, "auditor") as (_, auditor):
+        audited = [await auditor.get(path) for path in reads]
+        audited_delete = await auditor.delete(entry)
+
+    assert [answer.status_code for answer in own + audited] == [200] * 6
+    assert (own[0].json()["state"], own[0].json()["can_manage"]) == ("platform", False)
+    for answer in (*hidden, own_delete, audited_delete):
+        assert (answer.status_code, answer.json()) == (404, {"detail": "not_found"})
+    assert listed.json() == {"items": [], "has_more": False}
+    denied = [(event.result_detail["required"], event.actor_name) for event in await events(ACCESS_DENIED)]
+    assert denied == [
+        ("kb_manager", "operator"),
+        *[("kb_reader", "admin")] * 3,
+        ("kb_manager", "admin"),
+        ("kb_manager", "auditor"),
+    ]
+
+    async with as_role(api, clock, world, "owner") as (_, owner):
+        assert [(await owner.get(path)).status_code for path in reads] == [200] * 3
+        change = await owner.put(entry, json=changed(1))
+        deleted = await owner.delete(entry)
+        gone = await owner.get(entry)
+    assert (change.status_code, change.json()) == (422, {"detail": "type_not_writable"})
+    assert (deleted.status_code, gone.status_code) == (204, 404)
+
+
 async def test_a_missing_entry_or_version_answers_404(api, clock, world):
     async with as_role(api, clock, world, "owner") as (_, owner):
         missing = await owner.get(f"/api/kb/entries/{uuid4()}")
@@ -165,7 +224,8 @@ async def test_the_list_and_the_queue_filter_themselves(api, clock, world):
 
     assert [item["id"] for item in listed.json()["items"]] == [str(world["entry"])]
     assert [item["id"] for item in queue.json()["unreviewed"]] == [str(world["entry"])]
-    assert (hidden.json(), empty.json()) == ({"items": [], "has_more": False}, {"unreviewed": [], "stale": []})
+    assert hidden.json() == {"items": [], "has_more": False}
+    assert empty.json() == {"unreviewed": [], "stale": [], "ready_to_promote": []}
 
 
 async def test_a_search_answers_where_the_words_are(api, clock, world):
@@ -293,3 +353,120 @@ async def test_a_save_answers_the_markers_written(api, clock, world):
     )
     assert (saved["state"], saved["author_name"], saved["can_manage"]) == ("verified", "admin", True)
     assert (change.status_code, change.json()["markers"], change.json()["current_version"]) == (200, [], 3)
+
+
+async def test_a_profile_answers_its_facts_as_lines(api, clock, world):
+    async with as_role(api, clock, world, "operator") as (_, operator):
+        await monitored(world["group"], "app-1")
+        assert await facts.run_pass() == 1
+        [listed] = (await operator.get("/api/kb/entries", params={"type": "server_profile"})).json()["items"]
+        profile = (await operator.get(f"/api/kb/entries/{listed['id']}")).json()
+        resolution = (await operator.get(f"/api/kb/entries/{world['entry']}")).json()
+
+    assert (profile["title"], profile["body"], profile["state"]) == ("app-1", "", "platform")
+    shown = profile["facts"]
+    assert set(shown) == {"lines", "at", "refreshed_at", "out_of_date"}
+    assert shown["lines"][:2] == [
+        {"label": "OS", "value": "Debian GNU/Linux 12 (bookworm)"},
+        {"label": "Kernel", "value": "6.8.0-149-generic"},
+    ]
+    assert datetime.fromisoformat(shown["at"]) == SEEN
+    assert datetime.fromisoformat(shown["refreshed_at"]).tzinfo is not None
+    assert "facts" not in listed
+    assert (resolution["facts"], resolution["facts_out_of_date"]) == (None, False)
+
+
+async def test_an_entry_answers_how_often_it_worked_and_the_commands_behind_it(api, clock, world):
+    async with as_role(api, clock, world, "admin") as (user, admin):
+        path = f"/api/kb/entries/{world['entry']}"
+        before = (await admin.get(path)).json()
+        session = (await agent_author(user)).session
+        execution_id, event = await ran(user, session.id, world["server"], "nginx -t")
+        await link_commands(world["entry"], execution_id, version=2)
+        await make_worked(world["entry"], session.id, world["server"], version=2)
+        [listed] = (await admin.get("/api/kb/entries")).json()["items"]
+        read = (await admin.get(path)).json()
+        verified = (await admin.post(f"{path}/verify", json={"version": 2})).json()
+
+    assert (before["worked_count"], before["worked"], before["commands"]) == (0, [], [])
+    assert before["agent_session"] is None
+    assert listed["worked_count"] == read["worked_count"] == verified["worked_count"] == 1
+    for entry in (listed, verified):
+        assert not {"worked", "commands", "agent_session"} & set(entry)
+    [worked] = read["worked"]
+    assert datetime.fromisoformat(worked.pop("at")).tzinfo is not None
+    assert worked == {
+        "version": 2,
+        "evidence": "The page answers 200 again.",
+        "server": "web-1",
+        "group": "kb routes",
+        "profile_name": "probe",
+        "agent_session_id": str(session.id),
+    }
+    [command] = read["commands"]
+    assert datetime.fromisoformat(command.pop("finished_at")).tzinfo is not None
+    assert command == {
+        "execution_id": str(execution_id),
+        "server": "web-1",
+        "command": "nginx -t",
+        "exit_status": 0,
+        "error": None,
+        "timed_out": False,
+        "linked_version": 2,
+        "audit_event": event.seq,
+    }
+
+
+async def test_an_entry_opens_without_its_commands_text_while_the_vault_is_down(api, clock, world):
+    async with as_role(api, clock, world, "operator") as (user, reader):
+        session = (await agent_author(user)).session
+        execution_id, _ = await ran(user, session.id, world["server"], f"login '{GROUP_KEY}'")
+        await link_commands(world["entry"], execution_id, version=2)
+        use_door(refusing_door())
+        answer = await reader.get(f"/api/kb/entries/{world['entry']}")
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["body"] == "Port 80 was free."
+    assert [(c["execution_id"], c["command"]) for c in answer.json()["commands"]] == [(str(execution_id), None)]
+    assert GROUP_KEY not in answer.text
+
+
+async def test_a_summary_names_its_session(api, clock, world):
+    async with as_role(api, clock, world, "operator") as (user, reader):
+        summary = await make_summary(user, [world["group"]])
+        ended_at = await as_owner(
+            "UPDATE agent_sessions SET ended_at = now() WHERE id = :id RETURNING ended_at",
+            {"id": summary.agent_session_id},
+        )
+        read = (await reader.get(f"/api/kb/entries/{summary.id}")).json()
+
+    session = read["agent_session"]
+    assert datetime.fromisoformat(session.pop("ended_at")) == ended_at
+    assert session == {"id": str(summary.agent_session_id), "title": "How are the servers?"}
+
+
+@pytest.mark.parametrize(("seconds", "out_of_date"), [(0, False), (1, True)])
+async def test_facts_are_out_of_date_more_than_three_days_after_the_server_told_them(
+    api, clock, world, seconds, out_of_date
+):
+    async with as_role(api, clock, world, "operator") as (_, operator):
+        server = await monitored(world["group"], "app-1")
+        await checked(server.id, clock.now - timedelta(days=3, seconds=seconds))
+        await facts.run_pass()
+        [listed] = (await operator.get("/api/kb/entries", params={"type": "server_profile"})).json()["items"]
+        profile = (await operator.get(f"/api/kb/entries/{listed['id']}")).json()
+
+    assert listed["facts_out_of_date"] is profile["facts_out_of_date"] is out_of_date
+    assert profile["facts"]["out_of_date"] is out_of_date
+
+
+async def test_verifying_a_profile_answers_the_entry_without_its_notes_and_facts(api, clock, world):
+    async with as_role(api, clock, world, "admin") as (_, admin):
+        server = await monitored(world["group"], "app-1")
+        new = new_entry(world["group"], type="server_profile", server_ids=[str(server.id)])
+        profile = (await admin.post("/api/kb/entries", json=new)).json()
+        await facts.run_pass()
+        verified = await admin.post(f"/api/kb/entries/{profile['id']}/verify", json={"version": 1})
+
+    assert verified.status_code == 200, verified.text
+    assert set(verified.json()) == set(EntryOut.model_fields)

@@ -5,14 +5,18 @@ server and a missing one answer alike; no answer holds a server's address, port,
 import json
 
 import pytest
+from agents_helpers import make_write_up, proposing
 from approvals_helpers import as_role
+from auth_helpers import events
 from conftest import owner_session
-from gateway_helpers import call, gateway_settings, make_inventory, mcp_client, running
+from gateway_helpers import TEST_KEY, call, gateway_settings, make_inventory, mcp_client, running
 from sqlalchemy import select
 from vault_helpers import make_secret
 
 from app.agents.models import ToolCall
+from app.gateway import tokens
 from app.gateway.main import create_app
+from app.gateway.tools import TOOLS
 
 HIDDEN_KEYS = {"address", "port", "connection_settings", "host_key"}
 
@@ -186,6 +190,61 @@ async def test_an_unknown_tool_is_refused(world):
     assert (is_error, answer) == (True, {"error": "unknown_tool"})
 
 
+async def test_each_purpose_lists_its_own_tools(world):
+    url, inventory = world
+    await make_write_up(inventory.admin_session)
+
+    listed = {}
+    for purpose in tokens.PURPOSES:
+        async with mcp_client(url, tokens.make(TEST_KEY, inventory.admin_session, purpose)) as session:
+            listed[purpose] = {tool.name for tool in (await session.list_tools()).tools}
+
+    assert listed == {
+        "agent": set(TOOLS),
+        "platform": {"recall"},
+        "write_up": {"kb_search", "kb_read", "kb_write", "resolution_worked"},
+    }
+    assert "resolution_worked" not in TOOLS
+
+
+async def test_a_write_up_token_searches_the_knowledge_base_as_the_agent(world):
+    url, inventory = world
+    await make_write_up(inventory.admin_session)
+    token = tokens.make(TEST_KEY, inventory.admin_session, "write_up")
+
+    is_error, _ = await call_as(url, token, "kb_search", {"query": "disk full"})
+
+    assert not is_error
+    [event] = await events("tool_call.run")
+    assert (event.actor_type, event.on_behalf_of_id) == ("agent", str(inventory.admin))
+
+
+async def test_a_write_up_token_cannot_propose(world):
+    url, inventory = world
+    await make_write_up(inventory.admin_session)
+    token = tokens.make(TEST_KEY, inventory.admin_session, "write_up")
+    [proposal] = proposing("uptime")["tool_calls"]
+
+    is_error, answer = await call_as(url, token, proposal["name"], proposal["arguments"] | {"servers": ["web-1"]})
+
+    assert (is_error, answer) == (True, {"error": "unknown_tool"})
+    assert await as_role("SELECT count(*) FROM tool_calls") == 0
+    assert await as_role("SELECT count(*) FROM approvals") == 0
+
+
+async def test_a_call_with_a_platform_token_is_the_gateways_own_on_behalf_of_the_person(world):
+    url, inventory = world
+    token = tokens.make(TEST_KEY, inventory.admin_session, "platform")
+
+    is_error, answer = await call_as(url, token, "list_servers", {})
+
+    assert (is_error, answer) == (True, {"error": "unknown_tool"})
+    [event] = await events("tool_call.failed")
+    assert (event.actor_type, event.actor_name) == ("system", "gateway")
+    assert event.on_behalf_of_id == str(inventory.admin)
+    assert event.context == {"agent_session_id": str(inventory.admin_session)}
+
+
 @pytest.fixture
 async def vault_world(clean_vault, gateway_sessions):
     """The world with secrets: a platform secret allowed on both servers, a group secret allowed on production only,
@@ -235,6 +294,9 @@ async def test_tools_list_names_the_read_tools_and_the_server_tools_each_with_a_
         "kb_write",
     }
     assert all(tool.input_schema["type"] == "object" for tool in listed)
+    # An agent learns from the description that a search also finds summaries, and whose.
+    [kb_search] = [tool for tool in listed if tool.name == "kb_search"]
+    assert "the summaries of earlier sessions that the person you work for may read" in kb_search.description
 
 
 async def test_list_secrets_shows_a_staging_person_only_their_servers(vault_world):

@@ -3,7 +3,15 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
 import { Conversation } from "@/components/assistant/conversation";
-import type { Proposal, ProposalSummary, Reader, SessionHeader, Step, TranscriptRow } from "@/lib/assistant/api";
+import type {
+  Proposal,
+  ProposalSummary,
+  Reader,
+  SessionHeader,
+  Step,
+  TranscriptRow,
+  WriteUp,
+} from "@/lib/assistant/api";
 import { Chat } from "@/lib/assistant/chat";
 
 vi.mock("@/lib/auth/navigate", () => ({ goTo: vi.fn() }));
@@ -22,6 +30,7 @@ const HEADER: SessionHeader = {
   input_tokens: 1200,
   output_tokens: 340,
   cost_microusd: 12300,
+  write_ups: [],
 };
 
 const BASE = {
@@ -69,6 +78,33 @@ const NOTE_ROW: TranscriptRow = {
   seq: 5,
   role: "system",
   content: { event: "turn_stopped", reason: null },
+};
+
+const GIVEN_ROW: TranscriptRow = {
+  ...BASE,
+  seq: 2,
+  role: "system",
+  content: {
+    event: "knowledge_given",
+    reason: null,
+    entries: [
+      { entry_id: "e1", version: 2, type: "resolution", title: "Disk full", state: "verified", servers: ["web-1"] },
+    ],
+  },
+};
+const WRITE_UP: WriteUp = {
+  id: "w1",
+  state: "done",
+  reason: null,
+  attempt: 1,
+  started_at: "2026-12-13T10:20:00Z",
+  finished_at: "2026-12-13T10:21:00Z",
+  entry_id: "e2",
+  entry_title: "Logs filled the disk",
+  entry_version: 1,
+  input_tokens: 900,
+  output_tokens: 120,
+  cost_microusd: 4200,
 };
 
 const READER: Reader = {
@@ -328,6 +364,48 @@ describe("Conversation", () => {
     expect(partial).toHaveTextContent("Almost");
   });
 
+  it("shows what was given after its message, and each write-up after the last item", () => {
+    const running: WriteUp = { ...WRITE_UP, id: "w2", state: "running", finished_at: null, entry_id: null };
+    renderOn({
+      rows: [USER_ROW, GIVEN_ROW, { ...AGENT_ROW, seq: 3, content: { text: "Done.", tool_calls: [] } }],
+      header: { write_ups: [WRITE_UP, running] },
+    });
+
+    const parts = within(screen.getByRole("log")).getAllByTestId(/^(item-|write-up)/);
+    expect(parts.map((part) => part.dataset.testid)).toEqual([
+      "item-user",
+      "item-given",
+      "item-agent",
+      "write-up",
+      "write-up",
+    ]);
+    expect(parts[1]).toHaveTextContent("Given before the start: 1 resolution");
+    expect(parts[1]).not.toHaveTextContent("knowledge_given");
+    expect(parts[3]).toHaveTextContent("Wrote a resolution: Logs filled the disk");
+    expect(parts[4]).toHaveTextContent("Writing down what fixed this…");
+  });
+
+  it("lets the person type and send while a write-up runs", async () => {
+    const { user } = renderOn();
+    act(() =>
+      latest().receive({
+        type: "rows",
+        rows: [],
+        turn_in_progress: false,
+        totals: { input_tokens: 10, output_tokens: 5, cost_microusd: 100 },
+        ended_at: null,
+        write_ups: [{ ...WRITE_UP, state: "running", finished_at: null, entry_id: null, entry_title: null }],
+      }),
+    );
+
+    expect(screen.getByText("Writing down what fixed this…")).toBeInTheDocument();
+    const input = screen.getByRole("textbox", { name: "Message" });
+    expect(input).toBeEnabled();
+    await user.type(input, "One more thing");
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Stop" })).not.toBeInTheDocument();
+  });
+
   describe("at a moment", () => {
     // The person asks at 10:00, the agent answers with its calls at 10:02, and the turn stops at 10:06.
     const ROWS = [
@@ -360,6 +438,7 @@ describe("Conversation", () => {
           turn_in_progress: true,
           totals: { input_tokens: 10, output_tokens: 5, cost_microusd: 100 },
           ended_at: null,
+          write_ups: [],
         }),
       );
       expect(within(screen.getByRole("log")).getAllByTestId(/^item-/)).toHaveLength(7);
@@ -517,6 +596,7 @@ describe("Conversation", () => {
         turn_in_progress: true,
         totals: { input_tokens: 10, output_tokens: 5, cost_microusd: 100 },
         ended_at: null,
+        write_ups: [],
       });
     });
 

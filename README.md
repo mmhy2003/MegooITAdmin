@@ -133,6 +133,7 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   more, and a new `.env` never gets one. (With nothing to re-seal the event is not written, and the line can go at
   once.) A value that the key in `.env` cannot open is left as it is: put the right key back and restart the
   backend to re-seal it.
+- Agent sessions that ended before the upgrade that brings interaction summaries get no summary and no write-up.
 - To stay on a release, set `MEGOOITADMIN_VERSION=0.1.0` in `.env`. `make upgrade` then pulls that version until
   the line changes.
 - Each release note's "Upgrading" says what else the release needs.
@@ -468,13 +469,49 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   platform's own. Every entry an agent writes or changes waits as unreviewed in the Knowledge base page's
   Review queue. An agent never changes a platform entry, and never verifies, restores or deletes one.
 - **The embedding model.** `kb_search` finds exact words, such as an error code, on its own. To find entries by
-  meaning too, the Owner sets up an embedding model in Settings → Embedding model, which can be a local one. It is
-  off at first. While it is on, the text of every entry and every search an agent makes go to that model's provider,
-  for every server group. A new model name or API base prepares every entry again; until an entry is ready, only its
-  words find it.
+  meaning too, the Owner sets up an embedding model in Settings → Embedding model, which can be a local one. It is off
+  at first. While it is on, the text of every entry and every search an agent makes go to that model's provider, for
+  every server group. So does the start of each message a person sends to a LiteLLM agent, with its evidence, to find
+  the entries to give it. Secret-like text in it is masked first. A new model name or API base prepares every entry
+  again; until an entry is ready, only its words find it.
 - **A tool call waits for the decision.** Give every MCP client an agent uses a tool timeout of 20 minutes or more,
   or it gives up before a person decides. A proposal whose call ends, or that waits while the gateway restarts, is
   withdrawn and never runs.
+- **What an agent knows before it starts.** A LiteLLM agent is given what the knowledge base knows about each message
+  of a person: the profiles of the servers the message is about (at most 5) and the closest resolutions (at most 3). A
+  resolution says what was wrong, what fixed it and how that was checked. One that nobody has reviewed is given too,
+  and says so. The chat shows what was given. An ACP agent is given nothing: its rules tell it to call `kb_search`
+  before it proposes anything. An entry is only a hint: every server action still waits for a person, whatever an entry
+  says. Only the exact commands on a server's allowlist run without one, as before.
+- **The write-up.** After a session that changed something on a server, the platform asks its agent to write down the
+  fix. This starts after 10 quiet minutes, or when the session ends. The agent updates the resolution it followed or
+  wrote, or writes a new one, which waits for review. It has only the knowledge base tools then, and at most 8 model
+  calls and 5 minutes. Its tokens count towards the session's total and its token budget. A new message from the person
+  stops the write-up, and it comes again later. The platform, not the agent, links the commands that ran. The entry's
+  page shows them with known secrets and secret-like text replaced, and only the path of a written file.
+- **A resolution that worked.** During a write-up the agent can report with `resolution_worked` that the problem is
+  gone. The platform checks the report against its own records. The session must have written the resolution or
+  received its text, and a change it made must have succeeded, after it received that text. Each session counts once,
+  the one that wrote the resolution included. After two sessions, the Owner or an Admin of the group can promote it to
+  a runbook: "Promote to runbook" on the entry's page opens the editor, filled in. The resolution stays, and the two
+  link to each other.
+- **Interaction summaries.** Every agent session that ends leaves a summary: what was asked, what was done and how it
+  ended. The platform writes it from its records, without a model, and waits up to 30 minutes for a write-up. The
+  people who can read the session's chat can read it: the session's person, Owners and Auditors. An agent finds only
+  the summaries its own person may read. With an embedding model on, summaries go to that model's provider, as other
+  entries do.
+- **Server facts.** Every monitored Linux server has a server profile. The platform makes a missing one, and fills in
+  its facts: the OS, kernel, CPUs, memory, disks, listening ports, containers, services, updates and certificates. It
+  refreshes them every 6 hours and never changes the notes that people and agents write. Facts older than 3 days are
+  marked as out of date, for example when the server cannot be reached. The collector's `system` check reads the OS,
+  the kernel, the CPUs, the memory, the disks and the ports each hour. It needs no extra rights on the server (see
+  [Slow checks](docs/server-setup.md#slow-checks)).
+- **Switching the two loops off.** The backend writes the summaries and refreshes the facts. `KB_SUMMARIES` and
+  `KB_FACTS` switch these off, and both are on by default. Like `APPROVAL_SWEEPER`, they are variables of the backend's
+  container that `docker-compose.yml` does not pass on, so a line in `.env` alone changes nothing.
+- **Before a release,** a person runs the staged fault twice by hand on the dev stack, with a real model. The automatic
+  check uses a stand-in for the model. It proves that the second run takes fewer steps, not that a real model gets
+  faster.
 - **ACP agents run in sandboxes.** With `SANDBOXES=on` (see [First start](#first-start)), the agent worker asks the
   launcher for one sandbox for each turn of an agent session, and removes it when the turn ends. Its only way to a
   server is the gateway's tools, so every command still waits for an approval, and its only way to its model is the

@@ -14,7 +14,12 @@ the Authorization header. A message holding a secret-like token is refused, evid
 agent's secret in several forms is stored redacted, and the reply written through the session socket leaves neither
 canary in any place, the socket's messages included. An agent that writes, searches and reads the knowledge base with
 its secret and a token in the arguments, while the gateway's loop prepares the entry for the embedding model, leaves
-neither of them, nor that model's key, in any place; the key reaches the model only in the Authorization header."""
+neither of them, nor that model's key, in any place; the key reaches the model only in the Authorization header.
+A secret that a person typed into a message and a command stays in the chat and the command's record: the session's
+interaction summary holds neither it nor a part of it. A secret in a container's name is in no server's facts, one in
+the evidence that a resolution worked is stored redacted, one in a command or a written file behind a resolution is in no
+answer to a colleague who reads the entry, and the text of an entry an agent was given is in the
+transcript's row alone, not in a log, an event or the chat's API."""
 
 import ast
 import asyncio
@@ -33,11 +38,13 @@ from pathlib import Path
 
 import pytest
 from acp_helpers import acp_world, make_acp_profile
-from agents_helpers import ASK, ASKED, LIST_SERVERS, make_session, pending, profile_body, roles_of
+from agents_helpers import ASK, ASKED, LIST_SERVERS, add_row, make_session, pending, profile_body, roles_of
 from alerts_helpers import make_alert, make_rule
+from approvals_helpers import as_role
 from auth_helpers import (
     PASSWORD,
     add_grant,
+    audit_rows,
     code_for,
     events,
     make_group,
@@ -56,6 +63,7 @@ from canary import (
     audit_events,
     fresh,
     log_records,
+    search_vectors,
     ssh_canaries,
     tables,
 )
@@ -76,8 +84,10 @@ from gateway_helpers import (
     mcp_client,
     running,
 )
+from gateway.test_resolution_worked import changed, writing_up
 from httpx import AsyncClient
-from kb_helpers import agent_author, draft, save_as
+from kb.test_facts import runs
+from kb_helpers import agent_author, draft, link_commands, monitored, ran, save_as
 from kb_tools_helpers import KbWorld, kb_world  # noqa: F401  (kb_world is a fixture)
 from logs_helpers import log_file
 from model_stub import ModelStub
@@ -86,7 +96,7 @@ from relay_helpers import relay_app
 from remote_helpers import next_text, open_terminal, terminal_server
 from sinks import HttpSink, SmtpSink
 from socket_helpers import connect, serving
-from sqlalchemy import delete, text, update
+from sqlalchemy import delete, func, text, update
 from vault_door_helpers import (
     AGENT_TOKEN,
     BACKEND_TOKEN,
@@ -115,11 +125,14 @@ from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.core.valkey import valkey_client
 from app.decision.client import TEST_TIMEOUT_SECONDS
+from app.executor import files
 from app.gateway import tokens as gateway_tokens
 from app.gateway.classifier import classify
 from app.gateway.decision import DecisionModels, LiteLlmModel
 from app.gateway.passage_loop import PassageLoop
+from app.kb import facts, summaries
 from app.kb import service as kb_service
+from app.kb.models import KbEntry
 from app.logs.sources import SOURCES, source_key
 from app.logs.worker.links import Links
 from app.logs.worker.source import Limits, RunningSource
@@ -366,6 +379,13 @@ async def _in_a_socket_message(canary: Canary, bench: Bench) -> None:
             bench.seen.socket_messages.append(await asyncio.wait_for(ws.recv(), 5))
 
 
+async def _in_a_search_vector(canary: Canary, bench: Bench) -> None:
+    async with owner_session() as session:
+        words = func.to_tsvector("simple", canary.value.decode().replace("-", " "))
+        session.add(KbEntry(type="runbook", title="Disk full", current_version=1, state="verified", search=words))
+        await session.commit()
+
+
 async def _in_the_old_key_folder(canary: Canary, bench: Bench) -> None:
     leftover = Path(get_settings().ssh_key_file).parent / "id_ed25519.leftover"
     leftover.parent.mkdir(parents=True, exist_ok=True)
@@ -383,6 +403,7 @@ LEAKS = [
     (_in_a_prompt, "prompts"),
     (_in_a_transcript, "transcripts"),
     (_in_a_socket_message, "socket_messages"),
+    (_in_a_search_vector, "search_vectors"),
     (_in_the_old_key_folder, "old_key_folder"),
 ]
 
@@ -788,6 +809,225 @@ async def test_no_canary_leaks_through_the_kb_tools(api, clock, seen, kb_world: 
     await assert_nowhere([agent, embedding_key, github], seen)
 
 
+async def _kb_rows(seen: Seen) -> list[tuple[str, str]]:
+    """Every row of the knowledge base's tables."""
+    return [(table, row) for table, row in await tables(seen) if table.startswith("kb_")]
+
+
+async def _kb_events(seen: Seen) -> list[tuple[str, str]]:
+    """Every event of the knowledge base's own actions."""
+    return [("audit_log", row) for row in await audit_rows() if json.loads(row)["action"].startswith("kb_entry.")]
+
+
+async def _summary_after(api, clock, seen: Seen, message: str, *, command: str) -> str:
+    """The body of the interaction summary of a session started with the message and ended through the API, in which
+    the command ran."""
+    server = await make_server((await make_group("summaries")).id, "web-1")
+    async with signed_in(api, clock, "asker@example.com", "owner") as (person, browser):
+        seen.watch(browser)
+        _, stored = await plant_provider_key(browser, "https://models.example.com")
+        start = {"agent_profile_id": str(stored.row_id), "message": message}
+        started = await browser.post("/api/agent-sessions", json=start)
+        assert started.status_code == 200, started.text
+        session_id = uuid.UUID(started.json()["id"])
+        await ran(person, session_id, server, command)
+        await add_row(session_id, "assistant", {"text": "Done.", "tool_calls": []})
+        ended = await browser.post(f"/api/agent-sessions/{session_id}/end")
+        assert ended.status_code == 200, ended.text
+    # Past the wait for a write-up, which nobody runs here.
+    await as_role(
+        "UPDATE agent_sessions SET ended_at = now() - interval '31 minutes' WHERE id = :id", {"id": session_id}
+    )
+
+    assert await summaries.run_pass() == 1
+
+    return await _owner_scalar(
+        "SELECT v.body FROM kb_versions v JOIN kb_entries e ON e.id = v.entry_id WHERE e.agent_session_id = :id",
+        id=session_id,
+    )
+
+
+async def test_a_canary_in_a_session_is_in_no_summary(api, clock, seen, vault_door):
+    canary = fresh("typed")
+    value = canary.value.decode()
+    # A secret of another group than the one the session worked in: a summary is redacted against the whole vault.
+    await stored_secret("TYPED_CANARY", canary.value, group_id=(await make_group("elsewhere")).id)
+
+    body = await _summary_after(api, clock, seen, f"Log in with {value} please", command=f"mysql -p'{value}' -e 'x'")
+
+    assert "- Log in with [REDACTED:TYPED_CANARY] please" in body
+    assert "`mysql -p'[REDACTED:TYPED_CANARY]' -e 'x'`" in body
+    # The chat and the command's record keep what the person typed: what is checked is what the platform made of it.
+    await assert_nowhere([canary], seen, [_kb_rows, search_vectors, _kb_events, log_records])
+    assert len(await _kb_events(seen)) == 1
+
+
+@pytest.mark.parametrize(
+    ("before", "between"),
+    [("x" * 58 + " ", "-"), ("", "  ")],
+    ids=["cut-by-the-title", "folded-by-the-title"],
+)
+async def test_no_part_of_a_canary_is_in_a_summarys_title(api, clock, seen, vault_door, before, between):
+    """A session's title is the start of its first message, folded and cut: what is left of a secret there is one
+    that no redaction knows."""
+    first, second = os.urandom(6).hex(), os.urandom(6).hex()
+    canary = Canary("typed", f"{first}{between}{second}".encode())
+    await stored_secret("TYPED_CANARY", canary.value)
+
+    body = await _summary_after(api, clock, seen, f"{before}{canary.value.decode()} is refused", command="uptime")
+
+    assert "[REDACTED:TYPED_CANARY] is refused" in body
+    halves = [Canary("first half", first.encode()), Canary("second half", second.encode())]
+    await assert_nowhere(halves, seen, [_kb_rows, search_vectors, _kb_events])
+
+
+async def test_a_canary_in_a_containers_name_is_in_no_facts(api, clock, seen, vault_door):
+    canary = fresh("container")
+    group = await make_group("facts")
+    await stored_secret("NAME_CANARY", canary.value, group_id=group.id)
+    server = await monitored(group.id, "web-1")
+    await runs(server.id, f"job-{canary.value.decode()}")
+
+    assert await facts.run_pass() == 1
+
+    entry_id = await _owner_scalar("SELECT entry_id FROM kb_facts WHERE server_id = :id", id=server.id)
+    async with signed_in(api, clock, "reader@example.com", "owner") as (_, browser):
+        seen.watch(browser)
+        read = await browser.get(f"/api/kb/entries/{entry_id}")
+        assert read.status_code == 200, read.text
+    assert "job-[REDACTED:NAME_CANARY] (nginx:1.27)" in read.text
+    stored = await _owner_scalar("SELECT data::text || text FROM kb_facts WHERE entry_id = :id", id=entry_id)
+    assert stored.count("job-[REDACTED:NAME_CANARY]") == 2
+    assert len(await events("kb_entry.facts_changed")) == 1
+    # The collector's own table keeps the name as Docker told it.
+    await assert_nowhere([canary], seen, [_kb_rows, search_vectors, audit_events, log_records, api_answers])
+
+
+async def test_a_canary_in_the_evidence_is_masked(api, clock, seen, kb_world: KbWorld):
+    staging = kb_world.inventory.staging
+    secret = fresh("evidence")
+    github = Canary("github-token", b"ghp_" + os.urandom(18).hex().encode())
+    await stored_secret("EVIDENCE_CANARY", secret.value, group_id=staging.server_group_id)
+    session_id = await writing_up(kb_world)
+    await changed(kb_world, session_id)
+    token = gateway_tokens.make(TEST_KEY, session_id, "write_up")
+    evidence = (
+        f"Signed in with {secret.value.decode()} ({secret.value.hex()},"
+        f" {base64.b64encode(secret.value).decode()}) and {github.value.decode()}."
+    )
+
+    async def asked(name: str, arguments: dict) -> tuple[bool, dict]:
+        # As the agent worker calls a tool: with its own client, whose log is a place to look too.
+        async with gateway_client.connect(kb_world.url, token) as gateway:
+            called = await gateway.call(name, arguments)
+        seen.answers.append((uuid.uuid4().hex, f"{name} answer", json.dumps(called.answer)))
+        return called.is_error, called.answer
+
+    new = {"type": "resolution", "title": "Login fails", "body": "Restart the login service.", "servers": ["web-1"]}
+    is_error, written = await asked("kb_write", new)
+    assert not is_error, written
+    report = {"entry_id": written["id"], "evidence": evidence}
+    # Refused by the schema, for a server that is no argument, then taken.
+    assert await asked("resolution_worked", {**report, "server": "web-1"}) == (True, {"error": "invalid_arguments"})
+    is_error, worked = await asked("resolution_worked", report)
+    assert not is_error, worked
+
+    stored = await _owner_scalar("SELECT evidence FROM kb_worked")
+    marker = "[REDACTED:EVIDENCE_CANARY]"
+    assert stored == f"Signed in with {marker} ({marker}, {marker}) and [SECRET-LIKE]."
+    calls = "SELECT count(*) FROM tool_calls WHERE tool = 'resolution_worked' AND arguments ? 'evidence_length'"
+    assert await _owner_scalar(calls) == 2
+    assert len(await events("kb_entry.worked")) == 1
+    use_door(kb_world.backend_door)
+    async with signed_in(api, clock, "reader@example.com", "owner") as (_, browser):
+        seen.watch(browser)
+        read = await browser.get(f"/api/kb/entries/{written['id']}")
+        assert read.status_code == 200 and marker in read.text, read.text
+    await assert_nowhere([secret, github], seen)
+
+
+async def test_a_canary_in_a_command_behind_a_resolution_reaches_no_colleague(api, clock, seen, vault_door):
+    """An Operator who may read neither the proposal nor its event reads the resolution that links the commands."""
+    canary, written = fresh("command"), Canary("written", os.urandom(12).hex().encode())
+    github = Canary("github-token", b"ghp_" + os.urandom(18).hex().encode())
+    group = await make_group("proof")
+    await stored_secret("COMMAND_CANARY", canary.value, group_id=group.id)
+    server = await make_server(group.id, "web-1")
+    author, _ = await make_user(email="author@example.com", name="author", platform_role=None)
+    await add_grant(author.id, group.id, "operator")
+    agent = await agent_author(author)
+    entry = (await save_as(agent, kb_service.create, group.id, "resolution", draft(server_ids=[server.id]))).entry
+    content = files.canonical("/etc/app.conf", True, content=f"word {written.value.decode()}\n")
+    typed = f"mysql -p'{canary.value.decode()}' -e '{github.value.decode()}'"
+    ids = [
+        (await ran(author, agent.session.id, server, typed))[0],
+        (await ran(author, agent.session.id, server, content, kind="file_write"))[0],
+    ]
+    await link_commands(entry.id, *ids)
+
+    async with signed_in(api, clock, "colleague@example.com") as (colleague, browser):
+        await add_grant(colleague.id, group.id, "operator")
+        seen.watch(browser)
+        read = await browser.get(f"/api/kb/entries/{entry.id}")
+        assert read.status_code == 200, read.text
+
+    assert [(command["command"], command["audit_event"]) for command in read.json()["commands"]] == [
+        ("mysql -p'[REDACTED:COMMAND_CANARY]' -e '[SECRET-LIKE]'", None),
+        ("/etc/app.conf", None),
+    ]
+    # The commands' own records keep what ran: what is checked is what the knowledge base makes of them.
+    places = [_kb_rows, search_vectors, _kb_events, log_records, api_answers]
+    await assert_nowhere([canary, github, written], seen, places)
+
+
+async def test_a_canary_in_a_given_entry_reaches_neither_the_log_nor_the_chats_api(
+    api, clock, seen, kb_world: KbWorld, worker_sessions, executor_sessions
+):
+    """The word is no secret, so nothing redacts it: only the code keeps an entry's text where it belongs."""
+    word = Canary("entry-text", b"zebra" + os.urandom(8).hex().encode())
+    text_of_entry = f"ENOSPC: remove the old logs of {word.value.decode()}."
+    entry = await kb_world.write_entry(None, type="resolution", title="Disk full", body=text_of_entry)
+    settings = get_settings().model_copy(update={"gateway_url": kb_world.url, "gateway_session_key": TEST_KEY})
+
+    use_door(kb_world.backend_door)
+    async with ModelStub() as stub, signed_in(api, clock, "asker@example.com", "owner") as (_, browser):
+        seen.watch(browser)
+        _, stored = await plant_provider_key(browser, stub.url)
+        started = await browser.post(
+            "/api/agent-sessions", json={"agent_profile_id": str(stored.row_id), "message": "web-1 says ENOSPC"}
+        )
+        assert started.status_code == 200, started.text
+        session_id = uuid.UUID(started.json()["id"])
+        stub.script = [{"text": "I will remove the old logs."}]
+        vault = caller_door(vault_app(executor_sessions), AGENT_TOKEN)
+        async with serving(create_app()) as base, connect(base, SESSION_SOCKET, browser.cookies.get(COOKIE)) as ws:
+            async with recording(ws, seen):
+                await ws.send(json.dumps({"type": "watch", "session_id": str(session_id), "after": 0}))
+                use_door(kb_world.gateway_door)
+                client = valkey_client()
+                try:
+                    runner = Runner(worker_sessions, settings, vault=lambda: vault, live=Live(client))
+                    await asyncio.wait_for(runner.run_turn(session_id), 60)
+                finally:
+                    await client.aclose()
+                await eventually(lambda: _socket_got_the_reply(seen))
+        read = await browser.get(f"/api/agent-sessions/{session_id}")
+        assert read.status_code == 200, read.text
+
+    # It was given: the transcript's row and the model have it, and the chat names the entry.
+    roles = await roles_of(session_id)
+    assert [role for role, _ in roles] == ["user", "system", "assistant"]
+    assert roles[1][1]["event"] == "knowledge_given"
+    assert [given["text"] for given in roles[1][1]["entries"]] == [text_of_entry]
+    assert word.value.decode() in json.dumps(stub.requests[0]["body"])
+    [told] = [row["content"] for row in read.json()["messages"] if row["role"] == "system"]
+    assert [given["entry_id"] for given in told["entries"]] == [str(entry.id)]
+    places = [PLACE[name] for name in ("audit_events", "log_records", "api_answers", "socket_messages", "valkey")]
+    await assert_nowhere([word], seen, places)
+    holding = {table for table, row in await tables(seen) if word.value.decode() in row}
+    assert holding == {"agent_messages", "kb_versions", "kb_entries"}
+
+
 SEALED_COLUMNS = (
     ("server_desktop_accounts", "password"),
     ("notification_channels", "secret"),
@@ -957,8 +1197,10 @@ async def test_no_provider_key_or_agent_secret_leaks_through_an_agent_session(
     [tested_event] = await events(agent_actions.AGENT_PROFILE_TESTED)
     assert tested_event.result == "success"
     async with owner_session() as session:
-        openings = (await session.execute(text("SELECT caller FROM vault_openings WHERE kind = 'agent-key'"))).all()
-    assert sorted(caller for caller, in openings) == ["agent", "backend"]
+        openings = await session.scalars(
+            text("SELECT caller FROM vault_openings WHERE kind = 'agent-key' AND target_id = :id"), {"id": profile_id}
+        )
+        assert sorted(openings) == ["agent", "backend"]
 
     await assert_nowhere([provider_key, agent], seen)
 

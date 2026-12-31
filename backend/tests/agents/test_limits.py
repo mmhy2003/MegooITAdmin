@@ -117,6 +117,11 @@ def test_model_calls_stop_past_fifty():
     assert b.take_model_call() == "model_calls"
 
 
+def test_a_budget_with_its_own_cap_stops_past_it():
+    b = TurnBudget(timeout_seconds=None, token_budget=None, tokens_used=0, model_calls=2)
+    assert [b.take_model_call() for _ in range(3)] == [None, None, "model_calls"]
+
+
 def test_the_session_tokens_run_out_at_the_budget():
     b = budget(FakeClock(), token_budget=1000, tokens_used=990)
     assert b.tokens_exhausted() is False

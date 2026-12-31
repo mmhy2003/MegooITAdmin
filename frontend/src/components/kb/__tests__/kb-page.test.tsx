@@ -45,6 +45,8 @@ function entry(id: string, title: string, over: Partial<KbHit> = {}): KbHit {
     servers: [],
     state: "verified",
     stale: false,
+    facts_out_of_date: false,
+    worked_count: 0,
     last_verified: null,
     current_version: 1,
     author_type: "human",
@@ -61,17 +63,21 @@ function entry(id: string, title: string, over: Partial<KbHit> = {}): KbHit {
 
 const AGENT = entry("e-agent", "Nginx restarts after a reload", { state: "unreviewed", author_type: "agent" });
 const STALE = entry("e-stale", "Postgres profile", { stale: true });
-const REVIEW: KbReview = { unreviewed: [AGENT, entry("e-2", "Another")], stale: [STALE] };
+const REVIEW: KbReview = { unreviewed: [AGENT, entry("e-2", "Another")], stale: [STALE], ready_to_promote: [] };
 
 let replace: ReturnType<typeof vi.fn>;
 let push: ReturnType<typeof vi.fn>;
 
-function mockApi({ who = OWNER, pages = [{ items: [AGENT, STALE], has_more: false }] as Page[] } = {}) {
+function mockApi({
+  who = OWNER,
+  pages = [{ items: [AGENT, STALE], has_more: false }] as Page[],
+  review = REVIEW,
+} = {}) {
   vi.mocked(apiFetch).mockImplementation(async (path: string) => {
     if (path === "/auth/me") return who;
     if (path === "/server-groups") return [STAGING];
     if (path === "/servers") return [WEB];
-    if (path === "/kb/review") return REVIEW;
+    if (path === "/kb/review") return review;
     if (path.startsWith("/kb/entries")) {
       const page = Number(new URLSearchParams(path.split("?")[1]).get("page") ?? "1");
       return pages[page - 1];
@@ -131,6 +137,14 @@ describe("KbPage", () => {
     expect(await within(tab).findByText("3")).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Entries" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("link", { name: /New entry/ })).toHaveAttribute("href", "/knowledge-base/new");
+  });
+
+  it("counts each entry of the review queue once, those ready to promote too", async () => {
+    mockApi({ who: ADMIN, review: { ...REVIEW, ready_to_promote: [AGENT, STALE, entry("e-ready", "Swap fills")] } });
+    render(<KbPage />);
+
+    const tab = await screen.findByRole("tab", { name: /Review queue/ });
+    expect(await within(tab).findByText("4")).toBeInTheDocument();
   });
 
   it("shows the Owner New entry and the Review queue", async () => {

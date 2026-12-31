@@ -28,6 +28,7 @@ const HEADER: SessionHeader = {
   input_tokens: 0,
   output_tokens: 0,
   cost_microusd: null,
+  write_ups: [],
 };
 
 /** Opens one chat tab on `target` and draws its pane from the workspace's snapshot. */

@@ -1,7 +1,8 @@
 """The worker's runner, as the worker's role, against the model stub, the real gateway with the executor and the vault
 door seen with the worker's token: it answers an owed turn and writes each step to the transcript with its audit event,
 leaves alone a turn that is not owed or that another worker holds, and ends a turn or the session with a note when a
-check, the vault, a limit or a stop says so."""
+check, the vault, a limit or a stop says so. Before the model is asked, what recall finds for the message is stored and
+goes into the prompt."""
 
 import asyncio
 import json
@@ -28,6 +29,7 @@ from approvals_helpers import as_role
 from auth_helpers import events
 from conftest import owner_session
 from gateway_helpers import TEST_KEY, fake_server_in, gateway_with_executor, make_inventory, make_person
+from kb_helpers import draft, person_author, save_as
 from model_stub import ModelStub
 from sqlalchemy import text
 from valkey.exceptions import ValkeyError
@@ -35,9 +37,14 @@ from vault_door_helpers import AGENT_TOKEN, caller_door, refusing_door, vault_ap
 
 from app.agents import actions, live
 from app.agents.live import Live
-from app.agents.worker.runner import LOCK_CLASS, Runner
+from app.agents.prompt import knowledge_block
+from app.agents.worker import knowledge
+from app.agents.worker.lock import LOCK_CLASS
+from app.agents.worker.runner import Runner
+from app.auth.models import User
 from app.core.config import get_settings
 from app.core.valkey import valkey_client
+from app.kb import service
 from app.vault.door import use_door
 
 
@@ -422,3 +429,132 @@ async def test_a_runner_without_live_still_runs_a_turn(world, listen):
 
     assert (await roles_of(session_id))[-1] == ("assistant", {"text": "All is well.", "tool_calls": []})
     assert await received() == []
+
+
+ENTRY = {
+    "entry_id": "6f1c0000-0000-0000-0000-000000000002",
+    "version": 1,
+    "type": "resolution",
+    "title": "Disk full",
+    "state": "unreviewed",
+    "group": "staging",
+    "servers": ["app-1"],
+    "text": "Remove the old logs.",
+    "note": "No person has checked this entry.",
+}
+
+
+class Recall:
+    """Stands in for knowledge.ask: answers `entries`, and keeps the session and transcript of each call."""
+
+    def __init__(self, entries: list[dict] | None) -> None:
+        self.entries = entries
+        self.asked: list[tuple] = []
+
+    async def __call__(self, settings, session_id, transcript) -> list[dict] | None:
+        self.asked.append((session_id, transcript))
+        return self.entries
+
+
+def recalling(world, recall: Recall, **over) -> Runner:
+    return Runner(world[2].sessions, world[2].settings, recall=recall, **over)
+
+
+async def test_the_answer_of_recall_is_stored_and_reaches_the_model(world, client, listen):
+    stub = world[0]
+    stub.script = [LIST_SERVERS, {"text": "All is well.", "pieces": ["All is well."]}]
+    session_id = await owed(world)
+    received = await listen(session_id)
+    recall = Recall([ENTRY])
+
+    await recalling(world, recall, live=Live(client)).run_turn(session_id)
+
+    [(asked_for, transcript)] = recall.asked
+    assert asked_for == session_id
+    assert [(role, content) for _, role, content in transcript] == [ASK]
+    roles = await roles_of(session_id)
+    assert [role for role, _ in roles] == ["user", "system", "assistant", "tool", "assistant"]
+    given = roles[1][1]
+    assert given == {"event": "knowledge_given", "reason": None, "nonce": given["nonce"], "entries": [ENTRY]}
+    assert len(given["nonce"]) == 16
+    message = {"role": "user", "content": ASK[1]["text"] + "\n\n" + knowledge_block(given)}
+    assert [request["body"]["messages"][1] for request in stub.requests] == [message] * 2
+    assert kinds(await received()) == ["changed", "changed", "changed", "text", "changed"]
+
+
+@pytest.mark.parametrize("down", [False, True])
+async def test_a_turn_goes_on_when_recall_fails(world, down, monkeypatch):
+    # recall gives None; and the real ask, whose gateway takes too long, does as well.
+    stub, _, runner = world
+    stub.script = [{"text": "All is well."}]
+    session_id = await owed(world)
+    if down:
+        monkeypatch.setattr(knowledge, "RECALL_SECONDS", 0)
+    else:
+        runner = recalling(world, Recall(None))
+
+    await runner.run_turn(session_id)
+
+    assert await roles_of(session_id) == [ASK, ("assistant", {"text": "All is well.", "tool_calls": []})]
+
+
+async def test_nothing_found_stores_no_row(world):
+    stub = world[0]
+    stub.script = [{"text": "All is well."}]
+    session_id = await owed(world)
+    recall = Recall([])
+
+    await recalling(world, recall).run_turn(session_id)
+
+    assert len(recall.asked) == 1
+    assert [role for role, _ in await roles_of(session_id)] == ["user", "assistant"]
+    assert stub.requests[0]["body"]["messages"][1:] == [{"role": "user", "content": ASK[1]["text"]}]
+
+
+async def test_a_message_is_looked_up_once(world):
+    # A worker that stopped after the row and before the model leaves the turn owed: the row is used again. The
+    # person's next message is looked up by itself.
+    stub, inventory, _ = world
+    stub.script = [{"text": "All is well."}, {"text": "Still well."}]
+    given = {"event": "knowledge_given", "reason": None, "nonce": "f1f1f1f1f1f1f1f1", "entries": [ENTRY]}
+    session_id = await owed(world, ("system", given))
+    recall = Recall([ENTRY | {"version": 2}])
+    runner = recalling(world, recall)
+
+    await runner.run_turn(session_id)
+
+    assert recall.asked == []
+    stored = (await roles_of(session_id))[1][1]
+    assert stored == given
+    assert stub.requests[0]["body"]["messages"][1]["content"].endswith(knowledge_block(stored))
+
+    await add_row(session_id, "user", {"text": "And now?"}, user_id=inventory.admin)
+    await runner.run_turn(session_id)
+
+    assert len(recall.asked) == 1
+    assert [role for role, _ in await roles_of(session_id)] == ["user", "system", "assistant"] * 2
+
+
+async def test_the_real_recall_gives_an_agent_an_earlier_fix(world, executor_sessions):
+    stub, inventory, runner = world
+    stub.script = [{"text": "I will remove the old logs."}]
+    async with owner_session() as session:
+        author = await person_author(await session.get(User, inventory.owner))
+    app = vault_app(executor_sessions)
+    use_door(caller_door(app))
+    fix = draft(title="Disk full", body="ENOSPC: remove the old logs.")
+    entry = (await save_as(author, service.create, None, "resolution", fix)).entry
+    use_door(caller_door(app, AGENT_TOKEN))
+    profile_id = await make_profile(api_base=stub.url, key="sk-provider")
+    session_id = await make_session(inventory.admin, profile_id, ("user", {"text": "app-1 says ENOSPC"}))
+
+    await runner.run_turn(session_id)
+
+    roles = await roles_of(session_id)
+    assert [role for role, _ in roles] == ["user", "system", "assistant"]
+    [given] = roles[1][1]["entries"]
+    assert (given["entry_id"], given["version"], given["text"]) == (str(entry.id), 1, "ENOSPC: remove the old logs.")
+    assert knowledge_block(roles[1][1]) in stub.requests[0]["body"]["messages"][1]["content"]
+    # The worker's own call is recorded for the session, with no audit event for the row.
+    ran = [event for event in await events("tool_call.run") if event.result_detail["tool"] == "recall"]
+    assert [event.context["agent_session_id"] for event in ran] == [str(session_id)]

@@ -196,10 +196,13 @@ def require_secret_manager(*, scope: Callable[..., Awaitable[SecretScope]]):
 
 @dataclass(frozen=True)
 class KbScope:
-    """The group a knowledge base request acts in (None: a platform entry), and whether it names an existing entry."""
+    """The group a knowledge base request acts in (None: a platform entry), and whether it names an existing entry. An
+    interaction summary has no group either: `reader_id` is the person who reads it beside Owners and Auditors."""
 
     group_id: UUID | None
     existing: bool
+    summary: bool = False
+    reader_id: UUID | None = None
 
 
 def require_kb_manager(*, scope: Callable[..., Awaitable[KbScope]]):
@@ -226,12 +229,17 @@ def require_kb_manager(*, scope: Callable[..., Awaitable[KbScope]]):
 
 
 def require_kb_reader(*, scope: Callable[..., Awaitable[KbScope]]):
-    """A dependency: a group's entry needs the group seen, else 404; everyone signed in reads a platform entry."""
+    """A dependency: a group's entry needs the group seen, else 404; everyone signed in reads a platform entry. An
+    interaction summary needs its reader or a platform role, else 404."""
     required = "kb_reader"
 
     async def kb_reader_guard(
         request: Request, user: CurrentUser, access: CurrentAccess, target: Annotated[KbScope, Depends(scope)]
     ) -> Access:
+        if target.summary:
+            if access.platform_role is None and target.reader_id != access.user_id:
+                await deny(request, user, required=required, status=404, detail=NOT_FOUND)
+            return access
         if target.group_id is not None and not access.sees(target.group_id):
             await deny(request, user, required=required, status=404, detail=NOT_FOUND, group_id=target.group_id)
         return access

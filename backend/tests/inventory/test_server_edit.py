@@ -2,12 +2,14 @@ from uuid import uuid4
 
 import pytest
 import asyncssh
-from auth_helpers import add_grant, certificate_line, events, make_group, make_server, signed_in
+from auth_helpers import actions, add_grant, certificate_line, events, make_group, make_server, signed_in
 from conftest import owner_session
+from kb_helpers import monitored
 from sqlalchemy import func, select, update
 
 from app.core.db import SessionLocal
 from app.inventory.models import Server
+from app.kb import facts
 from app.ssh import hostkeys
 
 OWNER = "owner@example.com"
@@ -271,6 +273,21 @@ async def test_changing_tags_records_server_tags_changed(api, clock):
     assert tags_changed.action == "server.tags_changed"
     assert tags_changed.change == {"tags": {"before": ["eu-west", "web"], "after": ["app", "db", "web"]}}
     assert tags_changed.result_detail is None
+
+
+async def test_a_move_records_the_automatic_profile_it_removes_before_itself(api, clock):
+    staging = await make_group("staging")
+    production = await make_group("production")
+    server = await monitored(staging.id, "db-01")
+    await facts.run_pass()
+    async with signed_in(api, clock, OWNER, "owner") as (_, owner):
+        renamed = await owner.patch(f"/api/servers/{server.id}", json={"name": "db-02"})
+        assert (renamed.status_code, await events("kb_entry.deleted")) == (200, [])
+        moved = await owner.patch(f"/api/servers/{server.id}", json={"group_id": str(production.id)})
+
+    assert moved.status_code == 200, moved.text
+    recorded = [action for action in await actions() if action in ("kb_entry.deleted", "server.moved")]
+    assert recorded == ["kb_entry.deleted", "server.moved"]
 
 
 async def test_one_save_with_fields_group_and_tags_records_three_events_in_order(api, clock):

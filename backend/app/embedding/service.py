@@ -17,6 +17,7 @@ from app.embedding.client import EmbeddingFailed
 from app.embedding.models import EmbeddingModelSettings
 from app.embedding.schemas import EmbeddingModelIn, EmbeddingModelOut, EmbeddingTestOut
 from app.kb.models import KbEntry, KbPassage
+from app.kb.service import has_notes
 from app.vault import keys
 from app.vault.crypto import VaultError
 from app.vault.door import door
@@ -41,13 +42,14 @@ async def _row(db: AsyncSession, *, for_update: bool = False) -> EmbeddingModelS
 
 
 async def _ready(db: AsyncSession, generation: int) -> tuple[int, int]:
-    """How many entries are ready, of how many: their current version has passages of this generation."""
+    """How many entries are ready, of how many: their current version has passages of this generation. An entry without
+    a body has nothing to prepare and is not counted."""
     passages = exists().where(
         KbPassage.entry_id == KbEntry.id,
         KbPassage.version == KbEntry.current_version,
         KbPassage.generation == generation,
     )
-    counted = select(func.count().filter(passages), func.count()).select_from(KbEntry)
+    counted = select(func.count().filter(passages), func.count()).select_from(KbEntry).where(has_notes())
     ready, total = (await db.execute(counted)).one()
     return ready, total
 

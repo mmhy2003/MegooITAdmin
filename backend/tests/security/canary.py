@@ -204,6 +204,23 @@ async def socket_messages(seen: Seen) -> list[tuple[str, str]]:
     return [("session socket", message) for message in seen.socket_messages]
 
 
+async def search_vectors(seen: Seen) -> list[tuple[str, str]]:
+    """The words of every knowledge base entry's search vector, in their order. The vector breaks a value at its
+    punctuation, so no form of one is in the row's text: the words are joined again with each mark a canary has."""
+    found = []
+    async with owner_session() as session:
+        for mark in ("-", "_"):
+            rows = await session.execute(
+                text(
+                    "SELECT e.id, string_agg(word.lexeme, :mark ORDER BY place) FROM kb_entries e,"
+                    " unnest(e.search) word, unnest(word.positions) place GROUP BY e.id"
+                ),
+                {"mark": mark},
+            )
+            found += [(f"kb_entries.search of {entry_id}", words) for entry_id, words in rows]
+    return found
+
+
 async def _read_key(client, key: bytes) -> list[bytes]:
     kind = (await client.type(key)).decode()
     if kind == "string":
@@ -243,10 +260,9 @@ async def old_key_folder(seen: Seen) -> list[tuple[str, str]]:
     return []
 
 
-# Phase 6 adds the search index here.
 PLACES: list[Place] = [
-    tables, audit_events, log_records, api_answers, door_refusals, prompts, transcripts, socket_messages, valkey,
-    old_key_folder,
+    tables, search_vectors, audit_events, log_records, api_answers, door_refusals, prompts, transcripts,
+    socket_messages, valkey, old_key_folder,
 ]
 
 

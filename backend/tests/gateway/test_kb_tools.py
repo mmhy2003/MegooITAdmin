@@ -1,29 +1,40 @@
 """kb_search and kb_read over MCP: an entry is found by an exact error code and by meaning, a model that is off, down
-or slow never fails a search, and a session reaches only platform entries and those of the groups it works in. What is
-recorded of a search, and what of it goes to the embedding model, holds no secret-like text."""
+or slow never fails a search, and a session reaches only platform entries, those of the groups it works in and the
+summaries its person may read. What is recorded of a search, and what of it goes to the embedding model, holds no
+secret-like text."""
 
 import asyncio
 import json
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
-from agents_helpers import make_profile
 from approvals_helpers import as_role
 from auth_helpers import audit_rows, events
 from conftest import owner_session
 from gateway_helpers import TEST_KEY, make_agent_session, make_person
-from kb_tools_helpers import EMBEDDING_KEY, KbWorld, kb_world, model_on  # noqa: F401  (kb_world is a fixture)
+from kb_helpers import SEEN, checked
+from kb_tools_helpers import (  # noqa: F401  (kb_world is a fixture)
+    EMBEDDING_KEY,
+    KbWorld,
+    close_staging,
+    kb_world,
+    model_on,
+)
 from sqlalchemy import select
 from vault_door_helpers import refusing_door
 
 from app.agents.models import ToolCall
 from app.core.db_roles import GATEWAY_ROLE
 from app.gateway import tokens
+from app.kb import facts
+from app.kb.models import KbEntry
+from app.metrics.overview import iso
 from app.vault.door import use_door
 
 VIEW = {
-    "id", "title", "type", "group", "servers", "tags", "state", "stale", "last_verified_at", "updated_at",
+    "id", "title", "type", "group", "servers", "tags", "author_type", "state", "stale", "last_verified_at",
+    "updated_at", "facts_as_of",
 }  # fmt: skip
 TOKEN = "ghp_" + "aB3dE6gH9jK2" * 3  # a token's shape, and nobody's
 MASKED = "[SECRET-LIKE]"
@@ -44,19 +55,6 @@ def titles(answer: dict) -> list[str]:
 async def tool_calls() -> list[ToolCall]:
     async with owner_session() as session:
         return list(await session.scalars(select(ToolCall).order_by(ToolCall.created_at)))
-
-
-async def close_staging(world: KbWorld) -> None:
-    """Staging lists no profile, so it is closed to the Owner's session."""
-    profile = await make_profile("trusted")
-    await as_role(
-        "UPDATE agent_sessions SET agent_profile_id = :profile WHERE user_id = :user",
-        {"profile": profile, "user": world.inventory.owner},
-    )
-    await as_role(
-        "UPDATE server_groups SET agent_profile_rule = 'listed' WHERE id = :id",
-        {"id": world.inventory.staging.server_group_id},
-    )
 
 
 async def test_an_error_code_finds_its_entry_with_the_model_off(kb_world):
@@ -107,7 +105,8 @@ async def test_a_model_in_trouble_leaves_the_search_by_words(kb_world, monkeypat
     if trouble == "down":
         kb_world.stub.status = 500
     elif trouble == "slow":
-        monkeypatch.setattr("app.gateway.tools.kb.QUERY_SECONDS", 0.2)
+        # Long enough to open the key and send the request, which takes 0.3 s in a new process.
+        monkeypatch.setattr("app.gateway.tools.kb.QUERY_SECONDS", 1)
         kb_world.stub.delay = 3
     else:
         use_door(refusing_door())
@@ -144,12 +143,14 @@ async def test_a_result_has_exactly_these_fields(kb_world):
         "group": "staging",
         "servers": ["web-1"],
         "tags": ["nginx"],
+        "author_type": "human",
         "state": "verified",
         "stale": True,
+        "facts_as_of": None,
     }
     assert ours["last_verified_at"].startswith("2025-01-02T03:04:05")
     assert ours["updated_at"] is not None
-    assert (platform["group"], platform["servers"]) == (None, [])
+    assert (platform["group"], platform["servers"], platform["author_type"]) == (None, [], "agent")
     assert (platform["state"], platform["stale"], platform["last_verified_at"]) == ("unreviewed", False, None)
 
 
@@ -328,9 +329,10 @@ async def test_kb_read_gives_the_whole_entry(kb_world):
     )
 
     assert not is_error
-    assert set(answer) == VIEW | {"author_type", "version", "body"}
+    assert set(answer) == VIEW | {"version", "body", "facts"}
     assert {name: answer[name] for name in VIEW} == {name: found[name] for name in VIEW}
     assert (answer["author_type"], answer["version"], answer["body"]) == ("agent", 1, body)
+    assert (answer["facts_as_of"], answer["facts"]) == (None, None)
     row = (await tool_calls())[-1]
     assert (row.state, row.arguments, row.risk_class) == ("run", {"entry_id": str(entry.id)}, "platform_read")
     event = (await events("tool_call.run"))[-1]
@@ -341,6 +343,54 @@ async def test_kb_read_gives_the_whole_entry(kb_world):
         "version": 1,
         "truncated": False,
     }
+
+
+async def facts_read(world: KbWorld) -> None:
+    """The collector read web-1, and the backend's pass stored its facts."""
+    await checked(world.inventory.staging.id)
+    use_door(world.backend_door)
+    try:
+        assert await facts.run_pass() == 1
+    finally:
+        use_door(world.gateway_door)
+
+
+async def test_a_profile_is_found_and_read_by_its_facts(kb_world):
+    await facts_read(kb_world)
+    token = kb_world.inventory.operator_token
+
+    [found] = (await search(kb_world, "6.8.0-149-generic", token=token))["results"]
+    is_error, read = await kb_world.call(token, "kb_read", {"entry_id": found["id"]})
+
+    assert (found["title"], found["state"], found["matched_by"]) == ("web-1", "platform", ["words"])
+    assert "Kernel: 6.8.0-149-generic" in found["excerpt"]
+    assert not is_error
+    assert found["facts_as_of"] == read["facts_as_of"] == iso(SEEN)
+    assert read["body"] == ""
+    assert read["facts"][:2] == ["OS: Debian GNU/Linux 12 (bookworm)", "Kernel: 6.8.0-149-generic"]
+
+
+async def test_an_excerpt_shows_the_notes_unless_only_the_facts_hold_the_words(kb_world):
+    staging = kb_world.inventory.staging
+    await kb_world.write_entry(
+        staging.server_group_id,
+        type="server_profile",
+        title="The shop",
+        body="No space left on the disk. Runs bookworm.",
+        server_ids=[staging.id],
+    )
+    await facts_read(kb_world)
+    await model_on(kb_world.stub)
+    await kb_world.fill()
+
+    async def shown(query: str) -> tuple[list[str], str]:
+        [result] = (await search(kb_world, query))["results"]
+        return result["matched_by"], result["excerpt"]
+
+    notes = "No space left on the disk. Runs bookworm."
+    assert (await shown("bookworm"))[1] == notes  # in both
+    assert await shown("storage is full") == (["meaning"], notes)  # in neither
+    assert "Kernel: 6.8.0-149-generic" in (await shown("6.8.0-149-generic"))[1]
 
 
 async def test_everyone_reads_a_platform_entry(kb_world):
@@ -380,6 +430,116 @@ async def test_missing_hidden_and_closed_entries_answer_alike(kb_world):
         (str(hidden.id), str(hidden.server_group_id)),
         (str(closed.id), str(closed.server_group_id)),
     ]
+
+
+async def assert_hidden(world: KbWorld, token: str, entry: KbEntry, detail: str, group_id: UUID | None) -> None:
+    """The entry is neither found nor read with the token, and the read is recorded as blocked, with the group it was
+    about if there is one."""
+    assert str(entry.id) not in [result["id"] for result in (await search(world, "port", token=token))["results"]]
+
+    assert await world.call(token, "kb_read", {"entry_id": str(entry.id)}) == (True, {"error": "entry_not_found"})
+
+    row = (await tool_calls())[-1]
+    assert (row.state, row.detail) == ("blocked", detail)
+    event = (await events("tool_call.blocked"))[-1]
+    assert event.result_detail == {"tool": "kb_read", "reason": detail, "entry_id": str(entry.id)}
+    assert event.context.get("server_group_id") == (None if group_id is None else str(group_id))
+
+
+async def test_a_session_finds_its_persons_own_summary(kb_world):
+    inventory = kb_world.inventory
+    staging = inventory.staging
+    summary = await kb_world.write_summary(
+        inventory.operator, [staging.server_group_id], title="Mine", server_ids=[staging.id]
+    )
+
+    [found] = (await search(kb_world, "port", token=inventory.operator_token))["results"]
+    is_error, read = await kb_world.call(inventory.operator_token, "kb_read", {"entry_id": str(summary.id)})
+
+    assert not is_error
+    assert {name: found[name] for name in VIEW} == {name: read[name] for name in VIEW}
+    assert (read["id"], read["type"], read["group"]) == (str(summary.id), "interaction_summary", None)
+    assert (read["servers"], read["author_type"], read["state"]) == (["web-1"], "platform", "platform")
+    assert read["body"] == "Port 80 was taken."
+
+
+async def test_another_persons_summary_is_neither_found_nor_read(kb_world):
+    inventory = kb_world.inventory
+    # The Admin manages the group the Operator's session touched, and still does not read what was asked there.
+    touched = await kb_world.write_summary(inventory.operator, [inventory.staging.server_group_id])
+    untouched = await kb_world.write_summary(inventory.operator)
+
+    for summary in (touched, untouched):
+        await assert_hidden(kb_world, inventory.admin_token, summary, "not_visible", None)
+
+
+async def test_an_owner_finds_every_summary(kb_world):
+    inventory = kb_world.inventory
+    auditor = await make_person("auditor@example.com", platform_role="auditor")
+    auditor_token = tokens.make(TEST_KEY, await make_agent_session(auditor))
+    summaries = [
+        await kb_world.write_summary(inventory.owner, title="Owner's"),
+        await kb_world.write_summary(inventory.admin, [inventory.staging.server_group_id], title="Admin's"),
+        await kb_world.write_summary(inventory.operator, title="Operator's"),
+    ]
+
+    for token in (inventory.owner_token, auditor_token):
+        assert set(titles(await search(kb_world, "port", token=token))) == {"Owner's", "Admin's", "Operator's"}
+        for summary in summaries:
+            is_error, read = await kb_world.call(token, "kb_read", {"entry_id": str(summary.id)})
+            assert (is_error, read["title"]) == (False, summary.title)
+
+
+async def test_a_summary_that_touched_a_closed_group_stays_hidden(kb_world):
+    inventory = kb_world.inventory
+    staging, production = inventory.staging.server_group_id, inventory.production.server_group_id
+    owners = await kb_world.write_summary(inventory.owner, [production, staging], title="Both groups")
+    open_one = await kb_world.write_summary(inventory.owner, [production], title="Production only")
+    admins = await kb_world.write_summary(inventory.admin, [staging], title="Staging")
+    await close_staging(kb_world)
+
+    await assert_hidden(kb_world, inventory.owner_token, owners, "profile_not_allowed", staging)
+    await assert_hidden(kb_world, inventory.owner_token, admins, "profile_not_allowed", staging)
+    await assert_hidden(kb_world, inventory.admin_token, admins, "profile_not_allowed", staging)
+    assert titles(await search(kb_world, "port")) == [open_one.title]
+
+
+async def test_a_summary_that_touched_a_group_its_person_left_stays_hidden(kb_world):
+    inventory = kb_world.inventory
+    staging, production = inventory.staging.server_group_id, inventory.production.server_group_id
+    summary = await kb_world.write_summary(inventory.operator, [staging, production])
+
+    await assert_hidden(kb_world, inventory.operator_token, summary, "not_visible", production)
+
+
+async def test_a_summary_that_touched_no_group_is_found(kb_world):
+    inventory = kb_world.inventory
+    nobody = await make_person("nobody@example.com")
+    token = tokens.make(TEST_KEY, await make_agent_session(nobody))
+    await kb_world.write_summary(nobody, title="A question")
+    await kb_world.write_summary(inventory.operator, title="Another question")
+    await close_staging(kb_world)
+
+    assert titles(await search(kb_world, "port", token=token)) == ["A question"]
+    assert titles(await search(kb_world, "port", token=inventory.operator_token)) == ["Another question"]
+
+
+async def test_a_search_that_names_a_server_finds_its_summaries_only(kb_world):
+    inventory = kb_world.inventory
+    staging, production = inventory.staging, inventory.production
+    groups = [staging.server_group_id, production.server_group_id]
+    await kb_world.write_summary(inventory.owner, groups[:1], title="Of web-1", server_ids=[staging.id])
+    await kb_world.write_summary(inventory.owner, groups[1:], title="Of db-1", server_ids=[production.id])
+    await kb_world.write_summary(inventory.owner, groups, title="Of both", server_ids=[staging.id, production.id])
+    await kb_world.write_summary(inventory.owner, title="Of no server")
+    await kb_world.write_entry(None, title="Of the platform")
+
+    async def found(**arguments) -> set[str]:
+        return set(titles(await search(kb_world, "port", **arguments)))
+
+    assert await found(servers=["web-1"]) == {"Of web-1", "Of both", "Of the platform"}
+    assert await found(servers=["db-1"], type="interaction_summary") == {"Of db-1", "Of both"}
+    assert await found() == {"Of web-1", "Of db-1", "Of both", "Of no server", "Of the platform"}
 
 
 async def test_an_id_that_is_none_is_refused(kb_world):

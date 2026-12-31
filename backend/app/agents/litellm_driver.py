@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 from app.agents import gateway_client, model_client, prompt
 from app.agents.driver import AgentSaid, AgentWriting, ProfileNow, ToolAnswered, Turn, TurnEnded, TurnEvent
-from app.agents.limits import TurnBudget
+from app.agents.limits import MODEL_CALLS_PER_TURN, TurnBudget
 from app.agents.model_client import ModelAnswer, ModelFailed, ToolCallAsked
 from app.agents.models import PROPOSAL_TOOLS
 
@@ -28,6 +28,7 @@ class LiteLlmDriver:
             timeout_seconds=profile.timeout_seconds,
             token_budget=profile.token_budget,
             tokens_used=turn.tokens_used,
+            model_calls=turn.max_model_calls or MODEL_CALLS_PER_TURN,
         )
         if budget.tokens_exhausted():
             yield _ended(turn, "limit_reached", "token_budget", end_session=True)

@@ -11,10 +11,14 @@ from pathlib import Path
 import httpx
 import pytest
 import yaml
-from incident import FIND
-from model_stub import ModelStub, Seen, served
+from incident import FIND, PLATFORM_ASKS, known_writer
+from model_stub import SEARCH_FIRST, SEEN, ModelStub, Seen, served
 
-from app.agents.prompt import evidence_block
+from app.agents.models import KNOWLEDGE_GIVEN
+from app.agents.prompt import build, evidence_block, knowledge_block
+from app.agents.replay import ACP_RULES, first_prompt, instructions
+from app.agents.write_up_request import REQUEST, with_request
+from app.gateway.tools.kb import KbSearchArgs, KbWriteArgs, ResolutionWorkedArgs
 from app.relay.usage import ANTHROPIC_MESSAGES, OPENAI_CHAT, OPENAI_RESPONSES, UsageReader
 
 LISTED = {"servers": [{"name": "acp-lab"}]}
@@ -441,6 +445,171 @@ def test_alert_evidence_wins_over_the_knowledge_bases_tour():
 def test_a_text_that_only_names_the_knowledge_base_gets_the_tour():
     [call] = served(Seen(tools=KB_TOOLS, user_texts=["Look in the knowledge base: is the disk full?"]))["tool_calls"]
     assert call["name"] == "mcp__megooitadmin__list_servers"
+
+
+# The write-up: the platform asks for a resolution after the staged incident
+
+WRITTEN = "/var/tmp/runaway-ab.bin"
+FAULT = {**ALERT, "label": "Alert: Disk filling",
+         "text": "Rule: Disk filling\nMetric: disk.used_percent\nInstance: /"}
+EVIDENCE = "The runaway process is gone and its file is deleted."
+SEARCH, WRITE, WORKED = (f"mcp__megooitadmin__{name}" for name in ("kb_search", "kb_write", "resolution_worked"))
+WRITE_UP_TOOLS = [SEARCH, "mcp__megooitadmin__kb_read", WRITE, WORKED]
+FOLLOWED = {"entry_id": LISTENER_ID, "version": 1, "type": "resolution", "title": "Disk filling",
+            "text": "the process runaway-writer keeps writing /var/tmp/old.bin."}
+WROTE = {"id": LOGS_ID, "version": 1, "state": "unreviewed", "linked_commands": 4}
+
+
+def _did(seq: int, tool: str, arguments: dict, answer: dict) -> list[tuple]:
+    """A call of the session and its answer, as two rows of its transcript."""
+    call = {"id": f"s{seq}", "name": tool, "arguments": arguments}
+    told = {"call_id": f"s{seq}", "tool": tool, "nonce": f"n{seq}", "is_error": False, "answer": answer}
+    return [(seq, "assistant", {"text": None, "tool_calls": [call]}), (seq + 1, "tool", told)]
+
+
+def _ran(output: str) -> dict:
+    return {"outcome": "run", "failed_at": None, "steps": [
+        {"step": 1, "command": "c", "results": [{"server": "fault-lab", "exit_status": 0, "output": output}]}]}
+
+
+def _session(given: bool = False, extra: str = "") -> list[tuple]:
+    """The transcript of a solved incident: a knowledge base search, the three proposals and the last text."""
+    listed = f"132 524288 -rw-r--r-- 1 ops ops 536870912 Dec 15 10:01 {WRITTEN}\n"
+    row = {"pid": 4242, "user": "ops", "command": f"/bin/sh /usr/local/bin/runaway-writer {WRITTEN} 512"}
+    rows = [(1, "user", {"text": "fault-lab is alerting." + extra, "evidence": [FAULT]})]
+    if given:
+        rows.append((2, "system", {"event": KNOWLEDGE_GIVEN, "reason": None, "nonce": "k1", "entries": [FOLLOWED]}))
+    return [
+        *rows,
+        *_did(3, "kb_search", {"query": "Disk filling"}, {"results": []}),
+        *_did(5, "run_command", {"servers": ["fault-lab"], "command": FIND.format(mount="/")}, _ran(listed)),
+        *_did(7, "list_processes", {"server": "fault-lab"}, {"outcome": "run", "processes": [row]}),
+        *_did(9, "run_command", {"servers": ["fault-lab"], "steps": ["sudo -n kill 4242", "sudo -n rm"]}, _ran("")),
+        (11, "assistant", {"text": "Done.", "tool_calls": []}),
+    ]
+
+
+def _write_up_request(agent: str, given: bool) -> tuple[str, str, dict]:
+    """(family, path, body) of the first request of a write-up. LiteLLM's holds the session as messages; an ACP
+    agent's holds it as text in its first prompt, and gets no knowledge of the platform's, so a test puts it there."""
+    if agent == "litellm":
+        tools = [{"type": "function", "function": {"name": name}} for name in WRITE_UP_TOOLS]
+        return "chat", "/v1/chat/completions", _chat(build(None, with_request(_session(given))), tools=tools)
+    block = "\n\n" + knowledge_block({"nonce": "k1", "entries": [FOLLOWED]}) if given else ""
+    path, body = _asking(agent, first_prompt(with_request(_session(extra=block))))
+    if agent == "chat":
+        return agent, path, body | {"tools": [{"type": "function", "function": {"name": n}} for n in WRITE_UP_TOOLS]}
+    return agent, path, body | {"tools": [{"type": "function", "name": name} for name in WRITE_UP_TOOLS]}
+
+
+async def _played(family: str, path: str, body: dict, answers: dict[str, dict]) -> tuple[list[tuple[str, dict]], str]:
+    """The stub's calls, as (name, arguments), and its last text, each call answered from `answers` by its name."""
+    calls: list[tuple[str, dict]] = []
+    turns = body["input" if family == "responses" else "messages"]
+    async with ModelStub() as stub:
+        stub.policy = served
+        while True:
+            assert len(calls) < 6, calls
+            answer = (await _post(stub, path, body)).json()
+            if family == "anthropic":
+                [block] = answer["content"]
+                if block["type"] == "text":
+                    return calls, block["text"]
+            elif family == "responses":
+                [item] = answer["output"]
+                if item["type"] == "message":
+                    return calls, item["content"][0]["text"]
+            else:
+                message = answer["choices"][0]["message"]
+                if not message.get("tool_calls"):
+                    return calls, message["content"]
+            name, arguments = _first_call(family, answer)
+            calls.append((name, arguments))
+            told = json.dumps(answers[name])
+            if family == "anthropic":
+                turns += [{"role": "assistant", "content": [block]},
+                          {"role": "user", "content": [
+                              {"type": "tool_result", "tool_use_id": block["id"], "content": told}]}]
+            elif family == "responses":
+                turns += [item, {"type": "function_call_output", "call_id": item["call_id"], "output": told}]
+            else:
+                turns += [message, {"role": "tool", "tool_call_id": message["tool_calls"][0]["id"], "content": told}]
+
+
+AGENTS = ["litellm", "chat", "anthropic", "responses"]
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+async def test_a_write_up_searches_writes_a_resolution_and_says_it_worked(agent):
+    answers = {SEARCH: {"results": []}, WRITE: WROTE, WORKED: {"entry_id": LOGS_ID, "version": 1, "worked": 1}}
+    calls, text = await _played(*_write_up_request(agent, given=False), answers)
+    assert [name for name, _ in calls] == [SEARCH, WRITE, WORKED]
+    search, write, worked = (arguments for _, arguments in calls)
+    assert search == {"query": "Disk filling"}
+    assert {key: write[key] for key in ("type", "title", "servers")} == {
+        "type": "resolution", "title": "Disk filling: runaway-writer fills /", "servers": ["fault-lab"]}
+    headings = [line for line in write["body"].splitlines() if line.startswith("#")]
+    assert headings == ["## Symptom", "## Cause", "## Fix", "## How it was checked"]
+    assert f"the process runaway-writer keeps writing {WRITTEN}" in write["body"]
+    assert worked == {"entry_id": LOGS_ID, "evidence": EVIDENCE}
+    assert text
+    # The gateway takes each call, and the next session finds the writer in what this one wrote.
+    KbSearchArgs.model_validate(search)
+    KbWriteArgs.model_validate(write)
+    ResolutionWorkedArgs.model_validate(worked)
+    block = knowledge_block({"nonce": "k2", "entries": [{**FOLLOWED, "text": write["body"]}]})
+    assert known_writer(Seen(user_texts=[block])) == "runaway-writer"
+
+
+@pytest.mark.parametrize("agent", AGENTS)
+async def test_a_write_up_of_a_followed_resolution_only_says_it_worked(agent):
+    answers = {WORKED: {"entry_id": LISTENER_ID, "version": 1, "worked": 2}}
+    calls, text = await _played(*_write_up_request(agent, given=True), answers)
+    assert calls == [(WORKED, {"entry_id": LISTENER_ID, "evidence": EVIDENCE})]
+    assert text
+
+
+async def test_a_write_up_whose_resolution_exists_says_that_one_worked():
+    exists = {"error": "resolution_exists", "entry_id": LISTENER_ID}
+    answers = {SEARCH: {"results": []}, WRITE: exists, WORKED: {"entry_id": LISTENER_ID}}
+    calls, _ = await _played(*_write_up_request("litellm", given=False), answers)
+    assert calls[-1] == (WORKED, {"entry_id": LISTENER_ID, "evidence": EVIDENCE})
+
+
+async def test_a_refused_write_ends_the_write_up():
+    answers = {SEARCH: {"results": []}, WRITE: {"error": "not_allowed"}}
+    calls, text = await _played(*_write_up_request("litellm", given=False), answers)
+    assert [name for name, _ in calls] == [SEARCH, WRITE]
+    assert text
+
+
+@pytest.mark.parametrize("text", [REQUEST, f"{evidence_block(FAULT)}\n\n{REQUEST}"], ids=["no_alert", "no_answers"])
+def test_a_write_up_with_nothing_to_tell_writes_nothing(text):
+    assert set(served(Seen(tools=WRITE_UP_TOOLS, user_texts=[text]))) == {"text"}
+
+
+# The stub reads the product's own texts
+
+
+@pytest.mark.parametrize("family", ["anthropic", "responses", "chat"])
+def test_an_acp_agents_prompt_says_to_search_first_in_every_family(family):
+    _, body = _asking(family, USER)
+    assert SEEN[family](body).search_first is False
+    rules = instructions("Be brief.")
+    if family == "chat":
+        body["messages"].insert(0, {"role": "system", "content": rules})
+    else:
+        body["system" if family == "anthropic" else "instructions"] = rules
+    assert SEARCH_FIRST in ACP_RULES
+    assert SEEN[family](body).search_first is True
+
+
+def test_litellms_prompt_does_not_say_to_search_first():
+    assert SEEN["chat"](_chat(build("Be brief.", _session(given=True)))).search_first is False
+
+
+def test_the_platforms_request_holds_the_sentence_the_stub_looks_for():
+    assert PLATFORM_ASKS in REQUEST
 
 
 def test_the_stub_and_the_incident_file_need_only_the_standard_library():

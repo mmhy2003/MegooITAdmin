@@ -133,6 +133,10 @@ class Settings(BaseSettings):
     recording_sweeper: bool = True
     # The backend's task that expires approvals no one decided in time. The tests turn it off.
     approval_sweeper: bool = True
+    # The backend's task that writes an interaction summary of each agent session that ended. The tests turn it off.
+    kb_summaries: bool = True
+    # The backend's task that keeps the facts of each monitored server's profile fresh. The tests turn it off.
+    kb_facts: bool = True
     # Lets a webhook use http://. On in the dev, e2e and stack stacks only, whose sinks have no TLS.
     webhook_allow_http: bool = False
 

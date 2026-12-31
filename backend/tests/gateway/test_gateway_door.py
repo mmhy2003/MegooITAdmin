@@ -1,10 +1,12 @@
 """The gateway's door (PRD §8.1): POST /mcp admits only a token signed with the gateway's key, for an open agent
-session whose person is not disabled. Each refusal answers 401, writes gateway.access_denied and no tool call. The
-health route needs no token, and a body past 256 KiB is refused before anything is read."""
+session whose person is not disabled; a write-up's token works while its write-up runs, on an ended session too. Each
+refusal answers 401, writes gateway.access_denied and no tool call. The health route needs no token, and a body past
+256 KiB is refused before anything is read."""
 
 import uuid
 
 import pytest
+from agents_helpers import make_write_up
 from approvals_helpers import as_role
 from auth_helpers import audit_rows, events
 from gateway_helpers import (
@@ -100,6 +102,60 @@ async def test_a_disabled_person_gives_401_person_disabled(gateway):
     assert (response.status_code, response.json()) == (401, {"error": "person_disabled"})
     await assert_denied_once("person_disabled")
     assert all(token not in row for row in await audit_rows())
+
+
+async def test_a_platform_token_is_refused_on_an_ended_session(gateway):
+    session_id = await make_agent_session(await make_person("ana@example.com"), ended=True)
+    await make_write_up(session_id)
+    token = tokens.make(TEST_KEY, session_id, "platform")
+
+    response = await post_mcp(gateway, bearer(token))
+
+    assert (response.status_code, response.json()) == (401, {"error": "session_ended"})
+    await assert_denied_once("session_ended")
+
+
+async def test_a_write_up_token_works_on_an_ended_session_only_while_its_write_up_runs(gateway):
+    ana = await make_person("ana@example.com")
+    session_id = await make_agent_session(ana, ended=True)
+    await make_write_up(session_id, "failed")
+    await make_write_up(await make_agent_session(ana))  # another session's
+    token = tokens.make(TEST_KEY, session_id, "write_up")
+
+    before = await post_mcp(gateway, bearer(token))
+    await assert_denied_once("no_write_up")
+    write_up_id = await make_write_up(session_id)
+    async with running(gateway) as url, mcp_client(url, token) as session:
+        assert (await session.list_tools()).tools
+    agents = await post_mcp(gateway, bearer(tokens.make(TEST_KEY, session_id)))
+    await as_role(
+        "UPDATE agent_write_ups SET state = 'done', finished_at = now() WHERE id = :id RETURNING id",
+        {"id": write_up_id},
+    )
+    after = await post_mcp(gateway, bearer(token))
+
+    for refused, reason in ((before, "no_write_up"), (agents, "session_ended"), (after, "no_write_up")):
+        assert (refused.status_code, refused.json()) == (401, {"error": reason})
+    assert all(token not in row for row in await audit_rows())
+
+
+async def test_a_write_up_token_is_refused_on_an_open_session_without_a_write_up(gateway):
+    token = tokens.make(TEST_KEY, await make_agent_session(await make_person("ana@example.com")), "write_up")
+
+    response = await post_mcp(gateway, bearer(token))
+
+    assert (response.status_code, response.json()) == (401, {"error": "no_write_up"})
+    await assert_denied_once("no_write_up")
+
+
+async def test_a_disabled_persons_write_up_token_is_refused(gateway):
+    session_id = await make_agent_session(await make_person("ana@example.com", disabled=True))
+    await make_write_up(session_id)
+
+    response = await post_mcp(gateway, bearer(tokens.make(TEST_KEY, session_id, "write_up")))
+
+    assert (response.status_code, response.json()) == (401, {"error": "person_disabled"})
+    await assert_denied_once("person_disabled")
 
 
 async def test_health_needs_no_token(gateway):

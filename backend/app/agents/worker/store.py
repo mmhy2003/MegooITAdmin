@@ -1,30 +1,37 @@
 """What the worker reads and writes, as its own role: the session with its person, the profile, the transcript, the
-session's tool calls and usage count, and the transcript's new rows, each committed with its audit event. The profile,
-the person and the tool calls are read by the columns the role may select, never as whole rows: it may not read a
-provider key."""
+session's tool calls and usage count, the transcript's new rows, each committed with its audit event, and the session's
+write-ups. The profile, the person and the tool calls are read by the columns the role may select, never as whole rows:
+it may not read a provider key."""
 
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import select, update
+from sqlalchemy import insert, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
-from app.agents import audit
+from app.agents import audit, prompt
+from app.agents.changed import MAX_ATTEMPTS, last_change
 from app.agents.driver import AgentSaid, ProfileNow, SandboxEnded, SandboxStarted, ToolAnswered
 from app.agents.models import (
+    KNOWLEDGE_GIVEN,
     TURN_END_EVENTS,
     AgentMessage,
     AgentProfile,
     AgentSession,
     AgentSessionUsage,
+    AgentWriteUp,
     ToolCall,
 )
 from app.agents.transcript import totals
 from app.audit import record
 from app.auth.models import User
+
+# The tools of a write-up that write: the last one that ran names the write-up's entry.
+WRITING_TOOLS = ("kb_write", "resolution_worked")
 
 
 @dataclass(frozen=True)
@@ -105,11 +112,13 @@ async def read_transcript(db: AsyncSession, session_id: UUID) -> tuple[tuple[int
 
 
 async def read_totals(db: AsyncSession, session_id: UUID) -> tuple[int, int, int | None]:
-    """The session's input and output tokens so far, and their cost: None when no row has one."""
-    query = select(AgentMessage.input_tokens, AgentMessage.output_tokens, AgentMessage.cost_microusd).where(
-        AgentMessage.session_id == session_id
+    """The input and output tokens of the session's messages and write-ups so far, and their cost: None when no row
+    has one."""
+    messages, write_ups = (
+        select(table.input_tokens, table.output_tokens, table.cost_microusd).where(table.session_id == session_id)
+        for table in (AgentMessage, AgentWriteUp)
     )
-    return totals((await db.execute(query)).all())
+    return totals((await db.execute(messages.union_all(write_ups))).all())
 
 
 @dataclass(frozen=True)
@@ -189,6 +198,15 @@ async def write_answered(db: AsyncSession, s: SessionNow, answered: ToolAnswered
     return seq
 
 
+async def write_given(db: AsyncSession, s: SessionNow, entries: list[dict[str, Any]]) -> int:
+    """What the platform gave the agent for the person's message, as a note. The gateway's tool_call event covers it.
+    Returns its seq."""
+    content = {"event": KNOWLEDGE_GIVEN, "reason": None, "nonce": prompt.new_nonce(), "entries": entries}
+    seq = await _added(db, AgentMessage(session_id=s.id, role="system", content=content))
+    await db.commit()
+    return seq
+
+
 async def write_note(
     db: AsyncSession, s: SessionNow, event: str, reason: str | None = None, *, end_session: bool = False
 ) -> int:
@@ -220,3 +238,88 @@ async def write_sandbox_event(db: AsyncSession, s: SessionNow, event: SandboxSta
     else:
         await record(db, audit.sandbox_ended(s, event))
     await db.commit()
+
+
+async def next_attempt(db: AsyncSession, session_id: UUID) -> int:
+    """2 when the session's newest write-up failed at its first attempt and began after the last change, else 1."""
+    query = (
+        select(
+            AgentWriteUp.state,
+            AgentWriteUp.attempt,
+            (AgentWriteUp.started_at >= last_change(AgentWriteUp.session_id)).label("since_the_change"),
+        )
+        .where(AgentWriteUp.session_id == session_id)
+        .order_by(AgentWriteUp.started_at.desc())
+        .limit(1)
+    )
+    newest = (await db.execute(query)).one_or_none()
+    if newest is None or newest.state != "failed" or newest.attempt >= MAX_ATTEMPTS or not newest.since_the_change:
+        return 1
+    return newest.attempt + 1
+
+
+async def begin_write_up(db: AsyncSession, s: SessionNow, attempt: int) -> UUID:
+    """A running write-up of the session, committed: from then on its token works. Returns its ID."""
+    write_up_id = uuid4()
+    await db.execute(insert(AgentWriteUp).values(id=write_up_id, session_id=s.id, state="running", attempt=attempt))
+    await db.commit()
+    return write_up_id
+
+
+async def add_write_up_usage(db: AsyncSession, write_up_id: UUID, said: AgentSaid) -> None:
+    """Adds an answer's tokens and cost to the write-up's. An answer without a price leaves the cost as it is."""
+    usage: dict[str, Any] = {
+        "input_tokens": AgentWriteUp.input_tokens + said.input_tokens,
+        "output_tokens": AgentWriteUp.output_tokens + said.output_tokens,
+    }
+    if said.cost_microusd is not None:
+        usage["cost_microusd"] = func.coalesce(AgentWriteUp.cost_microusd, 0) + said.cost_microusd
+    await _set_write_up(db, write_up_id, usage)
+    await db.commit()
+
+
+async def finish_write_up(
+    db: AsyncSession, s: SessionNow, write_up_id: UUID, state: str, reason: str | None
+) -> None:
+    """Ends the write-up with agent_session.write_up_ended, in one commit. The entry is the one the gateway recorded
+    for the last write since it began; with one the state is done, unless the write-up was stopped."""
+    query = select(
+        AgentWriteUp.attempt, AgentWriteUp.started_at, AgentWriteUp.input_tokens, AgentWriteUp.output_tokens
+    )
+    row = (await db.execute(query.where(AgentWriteUp.id == write_up_id))).one()
+    written = await db.scalar(
+        select(ToolCall.arguments)
+        .where(
+            ToolCall.session_id == s.id,
+            ToolCall.state == "run",
+            ToolCall.tool.in_(WRITING_TOOLS),
+            ToolCall.created_at >= row.started_at,
+        )
+        .order_by(ToolCall.created_at.desc(), ToolCall.id)
+        .limit(1)
+    )
+    entry_id = version = None
+    if written is not None:
+        entry_id, version = UUID(written["entry_id"]), written["version"]
+        if state != "stopped":
+            state, reason = "done", None
+    ended = {"state": state, "reason": reason, "finished_at": func.now(), "entry_version": version}
+    try:
+        async with db.begin_nested():
+            await _set_write_up(db, write_up_id, {**ended, "entry_id": entry_id})
+    except IntegrityError:  # the entry was deleted meanwhile, as it would be after the end: ON DELETE SET NULL
+        await _set_write_up(db, write_up_id, ended)
+    event = audit.write_up_ended(
+        s, state, reason, row.attempt, entry_id, version, row.input_tokens, row.output_tokens
+    )
+    await record(db, event)
+    await db.commit()
+
+
+async def _set_write_up(db: AsyncSession, write_up_id: UUID, values: dict[str, Any]) -> None:
+    await db.execute(
+        update(AgentWriteUp)
+        .where(AgentWriteUp.id == write_up_id)
+        .values(values)
+        .execution_options(synchronize_session=False)
+    )

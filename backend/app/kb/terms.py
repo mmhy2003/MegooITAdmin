@@ -11,6 +11,13 @@ CODE_CAPITALS = 4  # a term with a digit, or this many capitals (ENOSPC), is a c
 EXCERPT = 240  # characters of an excerpt, without its "…"
 LEAD = 60  # characters of it before the first match
 
+# Words that say nothing of a problem: a greeting, a question's own words, an alert's labels.
+COMMON = frozenset(
+    """a an and any are as at be by can check critical do does fix for from has have hello help hi how i in info
+    instance is it its me my new no not now of off on or out please problem rule server servers severity show
+    since so some that the there this to up value warning was we what when where which why will with you""".split()
+)
+
 _WORD = re.compile(r"[^\W_]+")
 _SPACE = re.compile(r"\s+")
 
@@ -51,6 +58,16 @@ def terms_of(query: str) -> list[Term]:
             code = any(c.isdigit() for c in part) or sum(c.isupper() for c in part) >= CODE_CAPITALS
             found.setdefault(parts, Term(parts, code))
     return list(found.values())[:MAX_TERMS]
+
+
+def has_letter(term: Term) -> bool:
+    """False for a bare number, such as 90 or 10.0.0.5."""
+    return any(character.isalpha() for character in term.text)
+
+
+def is_code(term: Term) -> bool:
+    """A code that names a problem: a code term that is no bare number."""
+    return term.code and has_letter(term)
 
 
 def _matches(body: str, terms: Sequence[Term]) -> list[tuple[int, int, int]]:

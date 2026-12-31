@@ -30,6 +30,7 @@ const HEADER: SessionHeader = {
   input_tokens: 0,
   output_tokens: 0,
   cost_microusd: null,
+  write_ups: [],
 };
 
 const ROW: TranscriptRow = {

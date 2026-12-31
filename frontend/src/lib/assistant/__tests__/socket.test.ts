@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FakeWebSocket, installFakeWebSocket } from "@/__tests__/helpers/fake-websocket";
+import type { SessionHeader, WriteUp } from "@/lib/assistant/api";
 import {
   AgentSessionSocket,
   type AgentSocketStatus,
@@ -82,6 +83,50 @@ describe("AgentSessionSocket", () => {
     latest().receive("not json");
     latest().receive({ type: "text", text: "Checking" });
     expect(messages).toEqual([{ type: "text", text: "Checking" }]);
+  });
+
+  it("brings the write-ups in the session and in its changes", () => {
+    const writeUp: WriteUp = {
+      id: "w1",
+      state: "done",
+      reason: null,
+      attempt: 1,
+      started_at: "2026-12-13T10:20:00Z",
+      finished_at: "2026-12-13T10:21:00Z",
+      entry_id: "e1",
+      entry_title: "Disk full on web-1",
+      entry_version: 1,
+      input_tokens: 900,
+      output_tokens: 120,
+      cost_microusd: 4200,
+    };
+    const totals = { input_tokens: 900, output_tokens: 120, cost_microusd: 4200 };
+    const session: SessionHeader = {
+      id: "s1",
+      user_id: "u1",
+      agent_profile_id: "p1",
+      profile_name: "Ops",
+      backend: "litellm",
+      model: "gpt-x",
+      title: null,
+      started_at: "2026-12-13T10:00:00Z",
+      ended_at: null,
+      turn_in_progress: false,
+      ...totals,
+      write_ups: [writeUp],
+    };
+    const sent: SessionMessage[] = [
+      { type: "session", session, rows: [], proposals: [], open: [] },
+      { type: "rows", rows: [], turn_in_progress: false, totals, ended_at: null, write_ups: [writeUp] },
+    ];
+    start().watch("s1", 0);
+    latest().open();
+    for (const message of sent) latest().receive(message);
+    const held = messages.map((m) => {
+      if (m.type === "session") return m.session.write_ups;
+      return m.type === "rows" ? m.write_ups : null;
+    });
+    expect(held).toEqual([[writeUp], [writeUp]]);
   });
 
   it("reconnects after a close and watches from the latest seq", () => {

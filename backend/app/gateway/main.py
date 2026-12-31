@@ -8,7 +8,7 @@ the door sets when the caller goes away. At its start the gateway ends the tool 
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -34,7 +34,8 @@ from app.gateway.dispatch import CallContext, ToolSpec
 from app.gateway.embedding import EmbeddingModels
 from app.gateway.executor_door import ExecutorDoor
 from app.gateway.identity import INVALID_TOKEN, Refused, identify
-from app.gateway.tools import TOOLS
+from app.gateway.tokens import Purpose
+from app.gateway.tools import tools_for
 
 logger = logging.getLogger("app.gateway")
 
@@ -42,6 +43,8 @@ MAX_BODY = 256 * 1024
 BEARER = "Bearer "
 # The result's _meta key that names the call's tool_calls row, so the transcript can link it.
 META_KEY = "megooitadmin/tool_call_id"
+
+ToolsFor = Callable[[Purpose], Mapping[str, ToolSpec]]
 
 
 class TooLarge(Exception):
@@ -88,12 +91,12 @@ class McpDoor:
             return
         request = Request(scope)
         sent = request.headers.get("authorization", "")
-        session_id = tokens.session_of(self.key, sent[len(BEARER) :]) if sent.startswith(BEARER) else None
+        named = tokens.read(self.key, sent[len(BEARER) :]) if sent.startswith(BEARER) else None
         async with self.sessions() as session:
             try:
-                if session_id is None:
+                if named is None:
                     raise Refused(INVALID_TOKEN)
-                identity = await identify(session, session_id)
+                identity = await identify(session, *named)
             except Refused as refused:
                 # record() last: it holds the audit chain lock until the commit.
                 await record(session, audit.access_denied(source_of(request), refused.reason))
@@ -131,25 +134,29 @@ class McpDoor:
             watcher.cancel()
 
 
-def list_tools(tools: Mapping[str, ToolSpec]):
+def list_tools(tools: ToolsFor):
+    """The tools/list handler: the tools the caller's token opens."""
+
     async def handle(ctx: ServerRequestContext[Any], params: PaginatedRequestParams | None) -> ListToolsResult:
         return ListToolsResult(
             tools=[
                 Tool(name=spec.name, description=spec.description, input_schema=spec.arguments.model_json_schema())
-                for spec in tools.values()
+                for spec in tools(ctx.request.state.identity.purpose).values()
             ]
         )
 
     return handle
 
 
-def call_tool(sessions: async_sessionmaker[AsyncSession], tools: Mapping[str, ToolSpec]):
-    """The tools/call handler: one dispatch per call, as the caller the door found. The answer is one JSON text, an
-    MCP tool error when the tool refused, and its _meta names the call's tool_calls row when it has one."""
+def call_tool(sessions: async_sessionmaker[AsyncSession], tools: ToolsFor):
+    """The tools/call handler: one dispatch per call, as the caller the door found. A tool the caller's token does not
+    open is an unknown one. The answer is one JSON text, an MCP tool error when the tool refused, and its _meta names
+    the call's tool_calls row when it has one."""
 
     async def handle(ctx: ServerRequestContext[Any], params: CallToolRequestParams) -> CallToolResult:
         request = ctx.request
         state = request.app.state
+        identity = request.state.identity
         context = CallContext(
             model=state.model or await state.decision_models.model_now(),
             caller_gone=request.state.caller_gone,
@@ -158,11 +165,11 @@ def call_tool(sessions: async_sessionmaker[AsyncSession], tools: Mapping[str, To
         )
         answer = await dispatch.call(
             sessions,
-            request.state.identity,
+            identity,
             params.name,
             params.arguments,
             source_of(request),
-            tools,
+            tools(identity.purpose),
             context=context,
         )
         return CallToolResult(
@@ -182,13 +189,14 @@ def create_app(
     door: ExecutorDoor | None = None,
     tools: Mapping[str, ToolSpec] | None = None,
 ) -> FastAPI:
+    """The app. `tools`, which a test gives, are served for every purpose instead of each purpose's own."""
     settings = settings or get_settings()
     key = tokens.check_key_setting(settings)
     sessions = sessions or SessionLocal
-    tools = TOOLS if tools is None else tools
+    by_purpose: ToolsFor = tools_for if tools is None else lambda purpose: tools
 
     server = Server(
-        "megooitadmin-gateway", on_list_tools=list_tools(tools), on_call_tool=call_tool(sessions, tools)
+        "megooitadmin-gateway", on_list_tools=list_tools(by_purpose), on_call_tool=call_tool(sessions, by_purpose)
     )
     manager = StreamableHTTPSessionManager(
         app=server,

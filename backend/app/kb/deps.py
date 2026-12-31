@@ -12,7 +12,7 @@ from sqlalchemy import select
 
 from app.access.deps import NOT_FOUND, KbScope
 from app.core.db import DbSession
-from app.kb.models import KbEntry
+from app.kb.models import SUMMARY, KbEntry
 from app.kb.schemas import EntryIn
 
 
@@ -22,11 +22,15 @@ async def entry_in(body: EntryIn) -> EntryIn:
 
 
 async def scope_of_entry(entry_id: UUID, db: DbSession) -> KbScope:
-    """The group of the path's entry. An entry that does not exist answers 404."""
-    row = (await db.execute(select(KbEntry.server_group_id).where(KbEntry.id == entry_id))).first()
+    """The group of the path's entry, and who reads it when it is an interaction summary. An entry that does not exist
+    answers 404."""
+    query = select(KbEntry.server_group_id, KbEntry.type, KbEntry.reader_user_id).where(KbEntry.id == entry_id)
+    row = (await db.execute(query)).first()
     if row is None:
         raise HTTPException(404, NOT_FOUND)
-    return KbScope(group_id=row.server_group_id, existing=True)
+    return KbScope(
+        group_id=row.server_group_id, existing=True, summary=row.type == SUMMARY, reader_id=row.reader_user_id
+    )
 
 
 async def scope_of_new_entry(body: Annotated[EntryIn, Depends(entry_in)]) -> KbScope:

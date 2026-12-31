@@ -7,10 +7,10 @@ Anything else stays as the agent reported it. Pure."""
 from typing import Any
 
 SERVER = "megooitadmin"  # the gateway's name in session/new (acp_client.SERVER_NAME)
-# The gateway's tools (app.gateway.tools.TOOLS); a test keeps them equal.
+# The gateway's tools an agent may call (app.gateway.tools.TOOLS and WRITE_UP_TOOLS); a test keeps them equal.
 GATEWAY_TOOLS = frozenset(
     {"list_servers", "get_server", "query_metrics", "list_secrets", "run_command", "read_file", "write_file",
-     "read_logs", "list_processes", "kb_search", "kb_read", "kb_write"}
+     "read_logs", "list_processes", "kb_search", "kb_read", "kb_write", "resolution_worked"}
 )
 
 

@@ -35,9 +35,10 @@ async def make_user(email: str) -> UUID:
     )
 
 
-async def make_tool_call(user_id: UUID, risk_class: str = "change") -> UUID:
-    """Inserts a conversation of the person and one pending tool call in it as the owner, and returns the call's ID."""
-    session_id = await as_role(
+async def make_tool_call(user_id: UUID, risk_class: str = "change", session_id: UUID | None = None) -> UUID:
+    """Inserts one pending tool call as the owner, in the agent session or in a new one of the person, and returns the
+    call's ID."""
+    session_id = session_id or await as_role(
         "INSERT INTO agent_sessions (id, user_id, profile_name, backend, model)"
         " VALUES (gen_random_uuid(), :user, 'probe', 'litellm', 'probe-model') RETURNING id",
         {"user": user_id},
@@ -163,6 +164,7 @@ async def insert_execution(
     allowlist_id: UUID | None = None,
     tool_call_id: UUID | None = None,
     kind: str = "command",
+    server_name: str = "probe",
     role: str | None = EXECUTOR_ROLE,
 ) -> UUID:
     """Inserts an execution as `role`, or as the owner when None, and returns its ID. Without `tool_call_id` it takes
@@ -174,7 +176,7 @@ async def insert_execution(
     return await as_role(
         "INSERT INTO executions (id, approval_id, allowlist_id, tool_call_id, kind, server_id, server_name, command,"
         " secret_names)"
-        " VALUES (gen_random_uuid(), :approval, :allowlist, :tool_call, :kind, :server, 'probe', :command,"
+        " VALUES (gen_random_uuid(), :approval, :allowlist, :tool_call, :kind, :server, :server_name, :command,"
         " CAST(:names AS text[])) RETURNING id",
         {
             "approval": approval_id,
@@ -182,6 +184,7 @@ async def insert_execution(
             "tool_call": tool_call_id,
             "kind": kind,
             "server": server_id,
+            "server_name": server_name,
             "command": command,
             "names": list(secret_names),
         },

@@ -4,11 +4,11 @@ unwrapped, and a built-in tool or an unknown name is left as the agent reported 
 import pytest
 
 from app.agents.acp_names import GATEWAY_TOOLS, gateway_call, gateway_tool
-from app.gateway.tools import TOOLS
+from app.gateway.tools import TOOLS, WRITE_UP_TOOLS
 
 
 def test_gateway_tools_are_the_gateways():
-    assert GATEWAY_TOOLS == set(TOOLS)
+    assert GATEWAY_TOOLS == set(TOOLS) | set(WRITE_UP_TOOLS)
 
 
 @pytest.mark.parametrize(

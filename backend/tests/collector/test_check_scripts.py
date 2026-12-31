@@ -14,6 +14,7 @@ from app.collector.checks.parse import (
     ProcessesResult,
     ServicesResult,
     Source,
+    SystemResult,
     UpdatesResult,
     read,
 )
@@ -285,4 +286,46 @@ async def test_certificates_without_openssl(fake_server):
 async def test_certificates_leaves_nothing_behind(fake_server):
     assert (await run(fake_server, "certificates")).status == "ok"
 
+    assert leftovers(fake_server) == []
+
+
+async def test_system_names_the_server_and_its_open_ports(fake_server):
+    fake_server.clear_tool_log()
+
+    outcome = await run(fake_server, "system")
+
+    assert outcome.status == "ok"
+    assert isinstance(outcome.result, SystemResult)
+    system = outcome.result
+    pretty_name = fake_server.exec("sh", "-c", '. /etc/os-release; echo "$PRETTY_NAME"').stdout.strip()
+    assert pretty_name.startswith("Debian")
+    assert (system.os, system.kernel) == (pretty_name, fake_server.exec("uname", "-r").stdout.strip())
+    assert system.cpus == int(fake_server.exec("getconf", "_NPROCESSORS_ONLN").stdout)
+    assert system.memory_bytes > 0
+    # The fake server's / is an overlay, which only / may be.
+    mounts = [disk.mount for disk in system.disks]
+    assert mounts.count("/") == 1
+    in_memory = fake_server.exec("findmnt", "-rn", "-o", "TARGET", "-t", "tmpfs,devtmpfs").stdout.split()
+    assert in_memory
+    assert not set(mounts) & set(in_memory)
+    assert 22 in system.ports
+    # No sudo, and none of the stubbed tools.
+    assert fake_server.tool_log() == []
+
+
+async def test_system_without_an_os_release_names_the_kernel(fake_server):
+    with fake_server.hidden("/etc/os-release"):
+        outcome = await run(fake_server, "system")
+
+    assert isinstance(outcome.result, SystemResult)
+    assert outcome.result.os == "Linux"
+
+
+async def test_system_leaves_nothing_behind(fake_server):
+    assert fake_server.exec("touch", "/tmp/marker").returncode == 0
+    before = new_files(fake_server)
+
+    assert (await run(fake_server, "system")).status == "ok"
+
+    assert new_files(fake_server) == before
     assert leftovers(fake_server) == []

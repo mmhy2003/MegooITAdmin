@@ -6,10 +6,11 @@ Browser to backend, each message at most 1 kB:
         the one before it, of the same session or another.
 Backend to browser:
     {"type":"session","session","rows","proposals","open"}: the answer to each accepted watch. session is the session
-        without its rows, rows are its rows after `after`, proposals its proposals' summaries, newest first (at most
-        200), and open the whole proposals of those that wait or are approved.
-    {"type":"rows","rows","turn_in_progress","totals":{"input_tokens","output_tokens","cost_microusd"},"ended_at"}: the
-        rows added since, sent when there are some or when the turn, the totals or ended_at changed.
+        without its rows and with its write-ups, rows are its rows after `after`, proposals its proposals' summaries,
+        newest first (at most 200), and open the whole proposals of those that wait or are approved.
+    {"type":"rows","rows","turn_in_progress","totals":{"input_tokens","output_tokens","cost_microusd"},"ended_at",
+        "write_ups"}: the rows added since and every write-up, sent when there are new rows or when the turn, the
+        totals, ended_at or a write-up changed.
     {"type":"proposal","proposal"}: a whole proposal, new or changed since it was last sent.
     {"type":"text","text"}: the next piece of the partial reply, as the worker publishes it. It is shown, never stored:
         the answer's row follows.
@@ -32,6 +33,7 @@ and error classes, never rows, text or proposals.
 """
 
 import asyncio
+import json
 import logging
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
@@ -96,6 +98,7 @@ class _Watched:
     turn_in_progress: bool = False
     totals: dict | None = None
     ended_at: datetime | None = None
+    write_ups: str = "[]"  # as JSON
     summaries: dict[UUID, str] = field(default_factory=dict)  # each proposal's summary, as JSON
     sent: dict[UUID, str] = field(default_factory=dict)  # each whole proposal last sent, as JSON
 
@@ -225,11 +228,13 @@ async def _read(socket: _Socket, first: bool = False) -> None:
         "output_tokens": session.output_tokens,
         "cost_microusd": session.cost_microusd,
     }
+    shown = session.model_dump(mode="json", exclude={"messages"})
+    write_ups = json.dumps(shown["write_ups"])
     if first:
         socket.enqueue(
             {
                 "type": "session",
-                "session": session.model_dump(mode="json", exclude={"messages"}),
+                "session": shown,
                 "rows": rows,
                 "proposals": [summary.model_dump(mode="json") for summary in summaries.values()],
                 "open": [proposal.model_dump(mode="json") for proposal in changed.values()],
@@ -238,15 +243,16 @@ async def _read(socket: _Socket, first: bool = False) -> None:
         for proposal_id, proposal in changed.items():
             watched.sent[proposal_id] = proposal.model_dump_json()
     else:
-        state = (session.turn_in_progress, totals, session.ended_at)
-        if rows or state != (watched.turn_in_progress, watched.totals, watched.ended_at):
+        state = (session.turn_in_progress, totals, session.ended_at, write_ups)
+        if rows or state != (watched.turn_in_progress, watched.totals, watched.ended_at, watched.write_ups):
             socket.enqueue(
                 {
                     "type": "rows",
                     "rows": rows,
                     "turn_in_progress": session.turn_in_progress,
                     "totals": totals,
-                    "ended_at": session.model_dump(mode="json", include={"ended_at"})["ended_at"],
+                    "ended_at": shown["ended_at"],
+                    "write_ups": shown["write_ups"],
                 }
             )
         for proposal_id, proposal in changed.items():
@@ -258,6 +264,7 @@ async def _read(socket: _Socket, first: bool = False) -> None:
     if session.messages:
         watched.after = session.messages[-1].seq
     watched.turn_in_progress, watched.totals, watched.ended_at = session.turn_in_progress, totals, session.ended_at
+    watched.write_ups = write_ups
 
 
 async def _watch(socket: _Socket, asked: WatchIn) -> None:

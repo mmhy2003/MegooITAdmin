@@ -264,7 +264,7 @@ server. `<interval>` is the server's sampling interval, 1 to 10 seconds (5 by de
 
 ### Slow checks
 
-The collector also runs six short read-only scripts from `backend/app/collector/checks/`. Each is sent on stdin to
+The collector also runs seven short read-only scripts from `backend/app/collector/checks/`. Each is sent on stdin to
 `sh -s` on a second channel of the same connection, one at a time. Nothing is installed and no file is written,
 and every command is bounded with `timeout`.
 
@@ -276,6 +276,7 @@ and every command is bounded with `timeout`.
 | Failed logins | 5 min | `journalctl -q --no-pager -o cat --since=-24h -t sshd -t sshd-session`, counted with awk on the server: only counts and source addresses leave it, never user names. |
 | Pending updates | 60 min | `apt-get -s -o Debug::NoLocking=1 upgrade`, or `dnf check-update -C -q` and `dnf updateinfo -C -q list --security`. dnf answers only from its cache; it never downloads. |
 | Certificates | 6 h | `openssl s_client` to 127.0.0.1 on ports 443, 465, 636, 853, 993, 995, 5671, 6443, 8443, 8883 and 9443, 5 seconds each, with the server's registered host name as SNI. |
+| System | 60 min | Reads `/etc/os-release`, `/proc/meminfo`, `/proc/net/tcp` and `/proc/net/tcp6`, and runs `uname`, `getconf _NPROCESSORS_ONLN`, `df -kP /` and `df -kPl` without in-memory, overlay and image filesystems. Only the OS, the kernel, the CPU count, the memory, the disk sizes and the listening TCP ports leave the server. |
 
 - The certificate check needs `openssl` on the server. A check whose tool is missing shows "Not available".
 - Podman containers are not discovered yet.

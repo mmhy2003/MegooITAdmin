@@ -3,9 +3,10 @@ the three API families the relay counts, by the path's ending (its query and a t
 `…/chat/completions` with an OpenAI chat completion, `…/messages` with an Anthropic message, `…/responses` with an
 OpenAI response, and `…/messages/count_tokens` with {"input_tokens": 11}; any other path is 404. Standard library
 only, so the stack runs this file as a script in a plain Python image, with `incident.py` beside it:
-`python model_stub.py` serves `served` on 0.0.0.0:8091 (the incident policy of `incident.py` when a person's text
-carries alert evidence, the knowledge base's tour when it holds "knowledge base: <query> | <query> | <group>", the
-tour otherwise), and `GET /received` tells what it has received.
+`python model_stub.py` serves `served` on 0.0.0.0:8091 (the write-up policy of `incident.py` when the platform asks
+for a resolution, its incident policy when a person's text carries alert evidence, the knowledge base's tour when it
+holds "knowledge base: <query> | <query> | <group>", the tour otherwise), and `GET /received` tells what it has
+received.
 
 A reply is {"text": str} and/or {"tool_calls": [{"name", "arguments"}]}, with an optional
 "usage": {"prompt_tokens", "completion_tokens"} (11 and 7 by default; Anthropic and Responses answers give them as
@@ -33,7 +34,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from incident import alert_of, incident_policy
+from incident import PLATFORM_ASKS, alert_of, asks_for_write_up, incident_policy, write_up_policy
 
 USAGE = {"prompt_tokens": 11, "completion_tokens": 7}
 COUNTED = {"input_tokens": 11}
@@ -41,6 +42,7 @@ NO_TOOLS = {"text": "megoo stub"}
 TOOL_LINE = re.compile(r'<tool-data[^>\n]*\btool="([^"]*)"')
 KB_ASK = re.compile(r"knowledge base:([^|\n]+)\|([^|\n]+)\|([^|\n]+)")
 ENTRY_ID = re.compile(r'\\*"id\\*":\s*\\*"([0-9a-f-]{36})')  # also through JSON inside JSON strings
+SEARCH_FIRST = "Before you propose anything, call kb_search"  # only app.agents.replay.ACP_RULES has it
 PIECE = re.compile(r"\S+\s*|\s+")
 NAMESPACE = "."  # between a Responses namespace tool's name and its function's: a function's name has no "."
 STREAM_ERROR = {"error": {"message": "The stub failed mid-answer.", "type": "stub"}}
@@ -60,6 +62,19 @@ class Seen:
     tools: list[str] = field(default_factory=list)  # the tool names the request offers
     results: list[tuple[str, str]] = field(default_factory=list)  # (tool name, result text), in order
     user_texts: list[str] = field(default_factory=list)
+    search_first: bool = False  # the agent's rules say to search the knowledge base before anything else
+    before_request: int = 0  # how many results came before the platform's request for a write-up
+
+    def heard(self, text):
+        """Adds a person's text; the platform's request comes as one."""
+        self.user_texts.append(text)
+        if PLATFORM_ASKS in text:
+            self.before_request = len(self.results)
+
+
+def _seen(body):
+    """An empty view of the request, but for what its whole JSON says."""
+    return Seen(search_first=SEARCH_FIRST in json.dumps(body))
 
 
 def tour(seen):
@@ -104,8 +119,10 @@ def kb_asked(seen):
 
 
 def served(seen):
-    """The script's policy: the staged incident's when a person's text holds alert evidence, the knowledge base's tour
-    when one asks for it, the tour otherwise."""
+    """The script's policy: the write-up's when the platform asks for one, the staged incident's when a person's text
+    holds alert evidence, the knowledge base's tour when one asks for it, the tour otherwise."""
+    if asks_for_write_up(seen):
+        return write_up_policy(seen)
     if alert_of(seen) is not None:
         return incident_policy(seen)
     asked = kb_asked(seen)
@@ -183,7 +200,7 @@ def _dicts(items):
 
 def chat_seen(body):
     """A Chat Completions request's view: a result's tool is its `<tool-data>` line's, else its call's."""
-    seen, names = Seen(), {}
+    seen, names = _seen(body), {}
     seen.tools = [(tool.get("function") or {}).get("name") or "" for tool in _dicts(body.get("tools"))]
     for message in _dicts(body.get("messages")):
         role = message.get("role")
@@ -195,19 +212,19 @@ def chat_seen(body):
             found = TOOL_LINE.search(text)
             seen.results.append((found.group(1) if found else names.get(message.get("tool_call_id"), ""), text))
         elif role == "user":
-            seen.user_texts.append(_text(message.get("content")))
+            seen.heard(_text(message.get("content")))
     return seen
 
 
 def anthropic_seen(body):
     """An Anthropic Messages request's view, from the messages' tool_use and tool_result blocks."""
-    seen, names = Seen(), {}
+    seen, names = _seen(body), {}
     seen.tools = [tool.get("name") or "" for tool in _dicts(body.get("tools"))]
     for message in _dicts(body.get("messages")):
         content = message.get("content")
         if isinstance(content, str):
             if message.get("role") == "user":
-                seen.user_texts.append(content)
+                seen.heard(content)
             continue
         for block in _dicts(content):
             kind = block.get("type")
@@ -216,13 +233,13 @@ def anthropic_seen(body):
             elif kind == "tool_result":
                 seen.results.append((names.get(block.get("tool_use_id"), ""), _text(block.get("content"))))
             elif kind == "text" and message.get("role") == "user":
-                seen.user_texts.append(block.get("text") or "")
+                seen.heard(block.get("text") or "")
     return seen
 
 
 def responses_seen(body):
     """An OpenAI Responses request's view, from its input items; a string input is the person's text."""
-    seen, names = Seen(), {}
+    seen, names = _seen(body), {}
     for tool in _dicts(body.get("tools")):
         if tool.get("type") == "function":
             seen.tools.append(tool.get("name") or "")
@@ -231,7 +248,7 @@ def responses_seen(body):
             seen.tools += [prefix + (inner.get("name") or "") for inner in _dicts(tool.get("tools"))]
     items = body.get("input")
     if isinstance(items, str):
-        seen.user_texts.append(items)
+        seen.heard(items)
         return seen
     for item in _dicts(items):
         kind = item.get("type", "message")
@@ -240,7 +257,7 @@ def responses_seen(body):
         elif kind == "function_call_output":
             seen.results.append((names.get(item.get("call_id"), ""), _text(item.get("output"))))
         elif kind == "message" and item.get("role") == "user":
-            seen.user_texts.append(_text(item.get("content")))
+            seen.heard(_text(item.get("content")))
     return seen
 
 

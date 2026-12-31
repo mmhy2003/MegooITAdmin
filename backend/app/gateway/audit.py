@@ -18,7 +18,8 @@ ACCESS_DENIED = "gateway.access_denied"
 
 
 def access_denied(source: Source, reason: str) -> Event:
-    """A caller at the door with a missing or wrong token, or one for an ended session or a disabled person."""
+    """A caller at the door with a missing or wrong token, or one for an ended session, a write-up that does not run or
+    a disabled person."""
     return Event(
         action=ACCESS_DENIED, actor=GATEWAY, result=Result.FAILURE, source=source, result_detail={"reason": reason}
     )
@@ -37,7 +38,8 @@ def tool_call_event(
     group_id: UUID | None = None,
 ) -> Event:
     """One tool call, by the agent on behalf of its person, in the context of the one server it named, if any, or of
-    the server group of its several servers. An unknown tool has no tool call ID and no risk class."""
+    the server group of its several servers. A platform token's call is the gateway's own, on behalf of the same
+    person. An unknown tool has no tool call ID and no risk class."""
     context = {"agent_session_id": str(identity.session_id)}
     if tool_call_id is not None:
         context["tool_call_id"] = str(tool_call_id)
@@ -49,7 +51,7 @@ def tool_call_event(
         context["server_group_id"] = str(group_id)
     return Event(
         action=action,
-        actor=actor(identity),
+        actor=GATEWAY if identity.purpose == "platform" else actor(identity),
         on_behalf_of=identity.person,
         result=result,
         target=target,

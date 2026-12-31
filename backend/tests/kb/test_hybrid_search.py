@@ -128,6 +128,23 @@ async def test_without_an_embedding_only_words_are_searched(world, clock):
     assert (hit.entry_id, hit.words, hit.meaning, hit.passage) == (entry.id, True, False, None)
 
 
+async def test_a_hit_says_how_strong_its_match_is(world, clock):
+    entry = await create(world.person, world.a, "Night job", "A runaway filled the disk: ORA-12541.")
+    near = await create(world.person, world.a, "Uploads", "No space left.")
+    worded = await create(world.person, world.a, "Not prepared", "The runaway came back.")
+    for each in (entry, near):
+        await prepare(each)
+
+    hits = {hit.entry_id: hit for hit in await hits_of(clock, "runaway ORA-12541", "Uploads\n\nNo space left.")}
+
+    assert [(hits[each.id].code, hits[each.id].rare) for each in (entry, near, worded)] == [
+        (True, 2), (False, 0), (False, 1),
+    ]
+    assert hits[near.id].distance == pytest.approx(0, abs=1e-6)
+    assert hits[near.id].distance < hits[entry.id].distance
+    assert hits[worded.id].distance is None
+
+
 async def test_an_entry_without_passages_is_found_by_words(world, clock):
     entry = await create(world.person, world.a, "Backups", "The disk is full.")
 

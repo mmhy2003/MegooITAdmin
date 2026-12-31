@@ -10,6 +10,7 @@ import {
   isSecretLike,
   listEntries,
   listVersions,
+  type NewEntry,
   restoreEntry,
   verifyEntry,
 } from "@/lib/kb/api";
@@ -75,6 +76,12 @@ describe("the reads", () => {
 describe("the writes", () => {
   it("creates an entry", async () => {
     const body = { group_id: "g1", type: "resolution" as const, ...draft };
+    await createEntry(body);
+    expect(sent()).toEqual({ url: "/api/kb/entries", method: "POST", body });
+  });
+
+  it("creates a runbook from the resolution it is promoted from", async () => {
+    const body: NewEntry = { group_id: "g1", type: "runbook", ...draft, promoted_from: "e1" };
     await createEntry(body);
     expect(sent()).toEqual({ url: "/api/kb/entries", method: "POST", body });
   });

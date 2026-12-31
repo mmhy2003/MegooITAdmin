@@ -1526,5 +1526,72 @@ def test_0040_goes_down_and_up_and_fills_the_search_of_existing_entries():
         _execute(f"DELETE FROM kb_entries WHERE id = '{entry}'")
 
 
+def _loop_tables() -> list:
+    return _fetch(
+        "SELECT to_regclass('agent_write_ups') IS NOT NULL, to_regclass('kb_entry_commands') IS NOT NULL,"
+        " to_regclass('kb_worked') IS NOT NULL, to_regclass('kb_facts') IS NOT NULL"
+    )
+
+
+def test_0041_goes_down_and_up_and_marks_the_ended_sessions():
+    person = "00000000-0000-0000-0000-000000000041"
+    ended, still_open = "00000000-0000-0000-0041-000000000001", "00000000-0000-0000-0041-000000000002"
+    platform_only, noted_since = "00000000-0000-0000-0041-000000000003", "00000000-0000-0000-0041-000000000004"
+    entries = f"'{platform_only}', '{noted_since}'"
+
+    def add_version(entry: str, number: int, body: str, author_type: str) -> None:
+        _execute(
+            "INSERT INTO kb_versions (entry_id, number, title, body, tags, servers, author_type, author_name)"
+            f" VALUES ('{entry}', {number}, 'web-01', '{body}', '{{}}', '[]', '{author_type}', 'Probe 0041')"
+        )
+
+    assert _loop_tables() == [(True, True, True, True)]
+    command.downgrade(_config(), "0040")
+    try:
+        assert _loop_tables() == [(False, False, False, False)]
+        _execute(
+            "INSERT INTO users (id, email, name, password_changed_at)"
+            f" VALUES ('{person}', 'probe-0041@example.com', 'Probe 0041', now())"
+        )
+        _execute(
+            "INSERT INTO agent_sessions (id, user_id, profile_name, backend, model, ended_at) VALUES"
+            f" ('{ended}', '{person}', 'Probe', 'litellm', 'openai/gpt-4o-mini', now()),"
+            f" ('{still_open}', '{person}', 'Probe', 'litellm', 'openai/gpt-4o-mini', NULL)"
+        )
+    finally:
+        upgrade_to_head()
+    try:
+        assert _loop_tables() == [(True, True, True, True)]
+        states = f"SELECT summary_state FROM agent_sessions WHERE user_id = '{person}' ORDER BY id"
+        assert _fetch(states) == [("none",), ("due",)]
+
+        _execute(
+            "INSERT INTO kb_entries (id, type, title, current_version, state) VALUES"
+            f" ('{platform_only}', 'server_profile', 'web-01', 1, 'platform'),"
+            f" ('{noted_since}', 'server_profile', 'web-01', 2, 'verified')"
+        )
+        add_version(platform_only, 1, "", "platform")
+        add_version(noted_since, 1, "", "platform")
+        with pytest.raises(IntegrityError, match="kb_versions_body_check"):
+            add_version(noted_since, 2, "", "human")
+        add_version(noted_since, 2, "It runs the shop.", "human")
+
+        command.downgrade(_config(), "0040")
+        try:
+            # What only the platform wrote is gone; what a person wrote since stays.
+            assert [str(row[0]) for row in _fetch(f"SELECT id FROM kb_entries WHERE id IN ({entries})")] == [
+                noted_since
+            ]
+            assert _fetch(f"SELECT number, author_type FROM kb_versions WHERE entry_id IN ({entries})") == [
+                (2, "human")
+            ]
+        finally:
+            upgrade_to_head()
+    finally:
+        _execute(f"DELETE FROM kb_entries WHERE id IN ({entries})")
+        _execute(f"DELETE FROM agent_sessions WHERE user_id = '{person}'")
+        _execute(f"DELETE FROM users WHERE id = '{person}'")
+
+
 def test_the_models_match_the_migrations():
     command.check(_config())

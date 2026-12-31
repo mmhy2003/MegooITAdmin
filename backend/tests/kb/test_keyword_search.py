@@ -3,14 +3,15 @@ the words in the body."""
 
 import pytest
 from auth_helpers import add_grant, make_group, make_user
-from kb_helpers import draft, person_author, save_as
-from sqlalchemy import select, true
+from kb_helpers import draft, make_summary, person_author, save_as
+from sqlalchemy import select, true, update
 
 from app.core.db import SessionLocal
 from app.kb import search, service
 from app.kb.models import KbEntry
 from app.kb.service import EntryFilters
 from app.kb.terms import terms_of
+from conftest import owner_session
 
 
 @pytest.fixture
@@ -110,6 +111,48 @@ async def test_keywords_tell_any_every_and_code_apart(world):
     assert coded == []
 
 
+async def rare_in(query):
+    """By title, how many rare terms of the query each entry holds and whether one of them is a code."""
+    async with SessionLocal() as db:
+        found = await search.keywords(db, [true()], terms_of(query))
+        rows = await db.execute(select(KbEntry.title, found.rare, found.rare_code))
+        return {title: (rare, code) for title, rare, code in rows}
+
+
+async def test_a_word_most_entries_hold_is_not_rare(world):
+    for n in range(6):
+        await create(world, f"Disk {n}", "The disk.")
+    await create(world, "Both", "A runaway filled the disk.")
+    await create(world, "Code", "It failed with ORA-12541.")
+
+    found = await rare_in("disk runaway ORA-12541")
+
+    assert found == {f"Disk {n}": (0, False) for n in range(6)} | {"Both": (1, False), "Code": (1, True)}
+
+
+async def test_a_code_most_entries_hold_is_not_rare(world):
+    for n in range(6):
+        await create(world, f"Code {n}", "It failed with ORA-12541.")
+
+    assert set((await rare_in("ORA-12541")).values()) == {(0, False)}
+
+
+async def test_common_words_and_bare_numbers_are_never_rare(world):
+    await create(world, "Entry", "Please check the server at 90: a runaway.")
+
+    assert await rare_in("please check server 90") == {"Entry": (0, False)}
+    assert await rare_in("please check server 90 runaway") == {"Entry": (1, False)}
+
+
+async def test_among_many_entries_a_tenth_may_hold_a_rare_word(world):
+    for n in range(60):
+        await create(world, f"Entry {n}", "alpha beta" if n < 6 else "beta" if n < 7 else "Nothing.")
+
+    found = await rare_in("alpha beta")
+
+    assert (found["Entry 0"], found["Entry 6"]) == ((1, False), (0, False))
+
+
 async def test_a_part_of_a_tag_or_a_title_is_still_found(world):
     await create(world, "Backups", tags=["postgres"])
     await create(world, "Use -- before a name")
@@ -131,6 +174,20 @@ async def test_an_unseen_groups_entry_is_neither_found_nor_counted(world, clock)
     # For A's Admin alpha is the rarer word. Counting B's entries would make it the common one, and Beta the first.
     assert await titles(world, "alpha beta") == ["Alpha", "Beta"]
     assert set(await titles(world, "alpha", key="b")) == {"Hidden 0", "Hidden 1", "Hidden 2", "Hidden 3"}
+
+
+async def test_a_scope_without_a_reader_leaves_every_summary_out(world):
+    entry = await create(world, "Entry", "The disk was full.")
+    user, _ = await make_user(email="reader@example.com", name="Rea Reader", platform_role=None)
+    await make_summary(user, body="The disk was full.")
+    orphan = await make_summary(user, body="The disk was full.")
+    async with owner_session() as session:  # as after its person was deleted
+        await session.execute(update(KbEntry).where(KbEntry.id == orphan.id).values(reader_user_id=None))
+        await session.commit()
+
+    async with SessionLocal() as db:
+        found = await db.scalars(select(KbEntry.id).where(*search.conditions(search.Scope(groups=None))))
+        assert list(found) == [entry.id]
 
 
 async def test_an_excerpt_shows_where_the_words_are(world):

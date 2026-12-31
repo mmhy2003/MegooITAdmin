@@ -48,7 +48,7 @@ def test_a_bad_token_gives_no_session(case):
 def test_a_gateway_token_is_not_a_relay_token():
     session_id = uuid4()
     assert tokens.session_of(KEY, gateway_tokens.make(KEY, session_id)) is None
-    assert gateway_tokens.session_of(KEY, tokens.make(KEY, session_id)) is None
+    assert gateway_tokens.read(KEY, tokens.make(KEY, session_id)) is None
 
 
 @pytest.mark.parametrize("key", [None, "", "k" * 31])

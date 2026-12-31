@@ -30,7 +30,9 @@ from app.desktop.watch import router as desktop_watch_router
 from app.embedding.router import router as embedding_model_router
 from app.inventory.router import router as inventory_router
 from app.inventory.server_router import router as server_router
+from app.kb.facts import FactsLoop
 from app.kb.router import router as kb_router
+from app.kb.summaries import SummaryLoop
 from app.logs.listing_router import router as log_listing_router
 from app.logs.router import router as logs_allowlist_router
 from app.logs.socket import router as logs_socket_router
@@ -92,6 +94,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         approvals = None
         if settings.approval_sweeper:
             approvals = asyncio.create_task(ApprovalSweeper().run())
+        # The summaries' loop writes the interaction summary of each agent session that ended, every minute. The tests
+        # switch it off (KB_SUMMARIES=false).
+        summaries = None
+        if settings.kb_summaries:
+            summaries = asyncio.create_task(SummaryLoop().run())
+        # The facts' loop refreshes the facts of each monitored server's profile, and makes the missing profiles, every
+        # five minutes. The tests switch it off (KB_FACTS=false).
+        facts = None
+        if settings.kb_facts:
+            facts = asyncio.create_task(FactsLoop().run())
         # The re-seal rewrites the values still encrypted under AUTH_SECRET_KEY as sealed blobs, once the vault has a
         # master key, then stops. The tests switch it off (VAULT_RESEAL=false) and run it themselves.
         resealer = None
@@ -100,7 +112,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             yield
         finally:
-            for running in (task, sweeper, approvals, resealer):
+            for running in (task, sweeper, approvals, summaries, facts, resealer):
                 if running is not None:
                     running.cancel()
                     with suppress(asyncio.CancelledError):

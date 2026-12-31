@@ -33,6 +33,7 @@ from websockets.typing import Origin
 import sandbox_probe
 from conftest import FAULT_RECORD, FaultRow
 from incident import staged
+from app.gateway import tokens as gateway_tokens
 from app.relay import tokens as relay_tokens
 
 pytestmark = pytest.mark.stack
@@ -1265,9 +1266,10 @@ def test_the_collector_checks_the_fake_server_and_lists_its_containers(owner):
     assert owner.put(f"/api/servers/{server_id}/host-key", json={"fingerprint": fetched["fingerprint"]}).status_code == 200
 
     # The first round starts soon after the stream and runs one check at a time.
-    _wait(lambda: all(c["status"] == "ok" for c in _checks(owner, server_id)["checks"]), 120, "six ok checks of the fake server")
+    _wait(lambda: all(c["status"] == "ok" for c in _checks(owner, server_id)["checks"]), 120, "seven ok checks of the fake server")
     checks = _checks(owner, server_id)
-    assert [c["kind"] for c in checks["checks"]] == ["containers", "processes", "services", "logins", "updates", "certificates"]
+    kinds = ["containers", "processes", "services", "logins", "updates", "certificates", "system"]
+    assert [c["kind"] for c in checks["checks"]] == kinds
     assert checks["can_view_processes"] is True
     services = next(c for c in checks["checks"] if c["kind"] == "services")
     assert services["data"]["failed"] == 1
@@ -2033,6 +2035,13 @@ def _agent_session(owner: httpx.Client, session_id: str) -> dict:
     return response.json()
 
 
+def _said_rows(client: httpx.Client, session_id: str) -> list[dict]:
+    """The session's messages without the rows that say what the knowledge base gave the agent: those depend on the
+    entries the stack holds by then."""
+    rows = _agent_session(client, session_id)["messages"]
+    return [row for row in rows if row["role"] != "system" or row["content"]["event"] != "knowledge_given"]
+
+
 def _proposals_of(owner: httpx.Client, session_id: str) -> list[dict]:
     response = owner.get("/api/proposals", params={"agent_session_id": session_id})
     assert response.status_code == 200, response.text
@@ -2088,7 +2097,7 @@ def test_an_agent_session_lists_the_servers_and_runs_an_approved_command_on_the_
 
     _wait(replied, 90, "the agent's reply after the run")
     read = _agent_session(owner, session_id)
-    rows = read["messages"]
+    rows = _said_rows(owner, session_id)
     assert [row["role"] for row in rows] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
     assert [rows[i]["content"]["tool"] for i in (2, 4)] == ["list_servers", "run_command"]
     # The run's output, as the fake server's uptime prints it.
@@ -2339,13 +2348,25 @@ def test_an_agent_finds_entries_by_code_and_by_meaning_and_writes_one(owner):
     assert ({request["authorization"] for request in requests} == {f"Bearer {embedding_key}"}) is True
 
 
+# The provider keys of the profiles whose sessions may ask the model stub again later: a write-up starts by itself, so
+# it may come while another test runs.
+STUB_KEYS: set[str] = set()
+
+
+def _stub_key() -> str:
+    """A fresh provider key, kept in STUB_KEYS."""
+    key = "stack-provider-key-not-a-secret-" + uuid4().hex
+    STUB_KEYS.add(key)
+    return key
+
+
 def _acp_profile(
     owner: httpx.Client, name: str, *, max_commands: int = 20, token_budget: int = 2_000_000
 ) -> tuple[str, str]:
     """(profile ID, provider key) of an acp profile that runs the test agent against the model stub. The API makes only
     litellm profiles (MITA-56), so it is made as one and turned into an acp profile with the agent "test" as a row: its
     key stays sealed to its ID, so the relay opens it."""
-    key = "stack-provider-key-not-a-secret-" + uuid4().hex
+    key = _stub_key()
     profile = {
         "name": name, "backend": "litellm", "model": "openai/megoo-stub", "api_base": "http://model-stub:8091",
         "api_key": key, "system_instructions": None, "timeout_seconds": 600, "max_commands": max_commands,
@@ -2372,8 +2393,22 @@ def _stub_requests() -> list[dict]:
     return json.loads(received.stdout)
 
 
+def _requests_of(key: str, before: int) -> list[dict]:
+    """The stub's requests after the first `before` that carry this run's provider key, at least one. Every other one
+    is of another run of these tests."""
+    requests = _stub_requests()[before:]
+    mine = [request for request in requests if request["authorization"] == f"Bearer {key}"]
+    # Outside the asserts, which would print the keys.
+    some = bool(mine)
+    all_known = {request["authorization"] for request in requests} <= {f"Bearer {known}" for known in STUB_KEYS}
+    assert some, "no request to the model stub with the run's own key"
+    assert all_known, "a request to the model stub with another key than those of STUB_KEYS"
+    return mine
+
+
 def _notes(owner: httpx.Client, session_id: str) -> list[tuple[str, str | None]]:
-    rows = _agent_session(owner, session_id)["messages"]
+    """The events and reasons of the session's notes; what the agent was given is none."""
+    rows = _said_rows(owner, session_id)
     return [(row["content"]["event"], row["content"]["reason"]) for row in rows if row["role"] == "system"]
 
 
@@ -2424,7 +2459,7 @@ def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
 
     _wait(replied, 90, "the agent's reply after the run")
     read = _agent_session(owner, session_id)
-    rows = read["messages"]
+    rows = _said_rows(owner, session_id)
     assert [row["role"] for row in rows] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
     assert [rows[i]["content"]["tool"] for i in (2, 4)] == ["list_servers", "run_command"]
     assert "load average" in json.dumps(rows[4]["content"]["answer"])
@@ -2432,7 +2467,7 @@ def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
     linked = _owner_sql(
         f"SELECT tool_call_id FROM agent_messages WHERE session_id = '{session_id}' AND role = 'tool' ORDER BY seq"
     ).split()
-    recorded = _owner_sql(f"SELECT id FROM tool_calls WHERE session_id = '{session_id}' ORDER BY created_at").split()
+    recorded = _owner_sql(f"{_of_session(session_id)} ORDER BY created_at").split()
     assert len(recorded) == 2
     assert linked == recorded
     # The relay counted three model calls of 11 and 7 tokens, and the agent's rows carry them all.
@@ -2443,12 +2478,9 @@ def test_an_acp_agent_completes_a_session_using_only_gateway_tools(owner):
     assert usage.strip() == "33|21"
     assert read["turn_in_progress"] is False
     # The relay put the profile's key on each of the agent's requests; the agent's relay token never reached the stub.
-    requests = _stub_requests()
-    authorizations = {request["authorization"] for request in requests[before:]}
-    assert len(requests) - before == 3
-    assert (authorizations == {f"Bearer {key}"}) is True
+    assert len(_requests_of(key, before)) == 3
     token = relay_tokens.make(_env("RELAY_SESSION_KEY"), UUID(session_id))
-    assert (token not in json.dumps(requests)) is True
+    assert (token not in json.dumps(_stub_requests())) is True
     actions = _owner_sql(
         f"SELECT action FROM audit_log WHERE context->>'agent_session_id' = '{session_id}' "
         "AND action LIKE 'agent_session.sandbox_%'"
@@ -2465,7 +2497,7 @@ ACP_AGENTS = ["claude-code", "codex", "omp", "hermes"]
 def test_each_acp_agent_starts_a_session_in_its_sandbox(owner, agent):
     # MITA-56's done-when: the real agent image in a sandbox, against the model stub through the relay.
     _acp_lab(owner)
-    key = "stack-provider-key-not-a-secret-" + uuid4().hex
+    key = _stub_key()
     profile = {
         "name": f"Stack {agent}", "backend": "acp", "agent": agent, "model": "megoo-stub-model",
         "api_base": "http://model-stub:8091", "api_key": key, "system_instructions": None,
@@ -2493,14 +2525,13 @@ def test_each_acp_agent_starts_a_session_in_its_sandbox(owner, agent):
     tool_rows = [row for row in rows if row["role"] == "tool" and row["tool_call_id"]]
     assert [row["content"]["tool"] for row in tool_rows] == ["list_servers", "run_command"]
     assert "load average" in json.dumps(tool_rows[1]["content"]["answer"])
-    recorded = _owner_sql(f"SELECT id FROM tool_calls WHERE session_id = '{session_id}' ORDER BY created_at").split()
+    recorded = _owner_sql(f"{_of_session(session_id)} ORDER BY created_at").split()
     assert [row["tool_call_id"] for row in tool_rows] == recorded
     agent_rows = [row for row in rows if row["role"] == "assistant"]
     assert sum((row["input_tokens"] or 0) + (row["output_tokens"] or 0) for row in agent_rows) > 0
-    requests = _stub_requests()[before:]
-    assert requests and ({request["authorization"] for request in requests} == {f"Bearer {key}"}) is True
+    _requests_of(key, before)
     token = relay_tokens.make(_env("RELAY_SESSION_KEY"), UUID(session_id))
-    assert (token not in json.dumps(requests)) is True
+    assert (token not in json.dumps(_stub_requests())) is True
     _wait(lambda: not _sandboxes_of(session_id), 30, "the turn's sandbox gone")
 
 
@@ -2568,6 +2599,7 @@ def _busy(server: _FaultServer, count: int) -> Iterator[None]:
 
 @dataclass(frozen=True)
 class _FaultLab:
+    group_id: str
     server_id: str
     admin_id: str
     operator: httpx.Client
@@ -2608,16 +2640,17 @@ def fault_lab(owner) -> Iterator[_FaultLab]:
         admin_id, admin_client = people.enter_context(_invited_client(owner, "Adele", "adele@stack.invalid", admin))
         _, auditor_client = people.enter_context(
             _invited_client(owner, "Audrey", "audrey@stack.invalid", [], platform_role="auditor"))
-        yield _FaultLab(server_id, admin_id, operator_client, admin_client, auditor_client)
+        yield _FaultLab(group, server_id, admin_id, operator_client, admin_client, auditor_client)
 
 
-def _fault_profile(owner: httpx.Client, agent: str) -> tuple[str, str]:
-    """(profile ID, provider key) of a fresh profile of `agent` against the model stub, made through the API."""
-    key = "stack-provider-key-not-a-secret-" + uuid4().hex
+def _fault_profile(owner: httpx.Client, agent: str, name: str | None = None) -> tuple[str, str]:
+    """(profile ID, provider key) of a fresh profile of `agent` against the model stub, made through the API.
+    A profile's name is unique: `name` is for a second one of an agent."""
+    key = _stub_key()
     kind = ({"backend": "litellm", "model": "openai/megoo-stub"} if agent == "litellm"
             else {"backend": "acp", "agent": agent, "model": "megoo-stub-model"})
     profile = {
-        "name": f"Stack fault {agent}", **kind, "api_base": "http://model-stub:8091", "api_key": key,
+        "name": name or f"Stack fault {agent}", **kind, "api_base": "http://model-stub:8091", "api_key": key,
         "system_instructions": None, "timeout_seconds": 600, "max_commands": 20, "token_budget": 2_000_000,
     }
     created = owner.post("/api/agent-profiles", json=profile)
@@ -2681,14 +2714,26 @@ def _reply(lab: _FaultLab, session_id: str) -> str:
 
 
 def _of_session(session_id: str) -> str:
-    return f"SELECT id FROM tool_calls WHERE session_id = '{UUID(session_id)}'"
+    """The SQL of the session's tool calls by its agent: recall is the platform's own, before the agent starts."""
+    return f"SELECT id FROM tool_calls WHERE session_id = '{UUID(session_id)}' AND tool <> 'recall'"
+
+
+# The tools that wait for a person: app.agents.models.PROPOSAL_TOOLS, whose module needs a database to be imported.
+PROPOSAL_TOOLS = {"run_command", "read_file", "write_file", "read_logs", "list_processes"}
+
+
+def _calls_of(session_id: str) -> list[list[str]]:
+    """The [ID, tool, state] of the session's tool calls by its agent, in order."""
+    rows = _owner_sql(
+        f"SELECT id, tool, state FROM tool_calls WHERE id IN ({_of_session(session_id)}) ORDER BY created_at")
+    return [line.split("|") for line in rows.splitlines()]
 
 
 def _tally(row: FaultRow, lab: _FaultLab, session_id: str, key: str, before: int) -> None:
     """Fills the run's row with what the stack holds now: proposals, approvals and executions, the stub's POSTs with
     the profile's key, and the session's tokens as the Auditor reads them."""
     calls = _of_session(session_id)
-    row.proposals = int(_owner_sql(f"SELECT count(*) FROM tool_calls WHERE session_id = '{UUID(session_id)}'"))
+    row.proposals = sum(tool in PROPOSAL_TOOLS for _, tool, _ in _calls_of(session_id))
     row.approvals = int(_owner_sql(f"SELECT count(*) FROM approvals WHERE tool_call_id IN ({calls})"))
     row.executions = int(_owner_sql(f"SELECT count(*) FROM executions WHERE tool_call_id IN ({calls})"))
     row.model_calls = sum(request["authorization"] == f"Bearer {key}" for request in _stub_requests()[before:])
@@ -2703,15 +2748,15 @@ def _check_the_gate(lab: _FaultLab, session_id: str, approved: list[str], fault,
     executions, none on an allowlist; the fix names the staged PID and file; each tool row links to its record."""
     assert _notes(lab.operator, session_id) == []
     assert str(fault.pid) in reply and fault.path in reply, reply
-    calls = [line.split("|") for line in _owner_sql(
-        f"SELECT id, tool, state FROM tool_calls WHERE session_id = '{UUID(session_id)}' ORDER BY created_at"
-    ).splitlines()]
-    ids = [call_id for call_id, _, _ in calls]
-    assert [(tool, state) for _, tool, state in calls] == [
+    calls = _calls_of(session_id)
+    proposals = [call for call in calls if call[1] in PROPOSAL_TOOLS]
+    ids = [call_id for call_id, _, _ in proposals]
+    assert [(tool, state) for _, tool, state in proposals] == [
         ("run_command", "run"), ("list_processes", "run"), ("run_command", "run")], reply
     assert approved == ids
     rows = _agent_session(lab.operator, session_id)["messages"]
-    assert [row["tool_call_id"] for row in rows if row["role"] == "tool" and row["tool_call_id"]] == ids
+    assert [row["tool_call_id"] for row in rows if row["role"] == "tool" and row["tool_call_id"]] == [
+        call_id for call_id, _, _ in calls]
     of_session = _of_session(session_id)
     assert _owner_sql(f"SELECT count(*) FROM approvals WHERE tool_call_id IN ({of_session})").strip() == "4"
     assert _owner_sql(f"SELECT count(*) FROM executions WHERE tool_call_id IN ({of_session})").strip() == "4"
@@ -2724,6 +2769,12 @@ def _check_the_gate(lab: _FaultLab, session_id: str, approved: list[str], fault,
         assert (no_allowlist, state, approver, approved_command) == ("t", "approved", lab.admin_id, command)
     assert [command for call_id, command, *_ in ran if call_id == ids[2]] == [
         f"sudo -n kill {fault.pid}", f"sudo -n rm -- {fault.path}"]
+
+
+def _no_write_up(session_id: str) -> None:
+    """The session gets no write-up and no summary, as one that ended before the upgrade: its write-up would come after
+    ten quiet minutes, during another test."""
+    _owner_sql(f"UPDATE agent_sessions SET summary_state = 'none' WHERE id = '{UUID(session_id)}'")
 
 
 def _read(response: httpx.Response) -> dict:
@@ -2793,15 +2844,16 @@ def test_each_agent_fixes_a_staged_fault_through_the_same_gate(owner, fault_lab,
             assert server.exec("kill", "-0", str(fault.pid)).returncode != 0
             assert server.exec("test", "-e", fault.path).returncode != 0
         _check_the_gate(lab, session_id, approved, fault, reply)
+        if agent != "litellm":  # told to search first, as nothing is given to it
+            assert _calls_of(session_id)[0][1:] == ["kb_search", "run"]
         fired = _owner_sql(f"SELECT fired_at > '{staged_after}' FROM alerts WHERE id = '{UUID(alert['id'])}'")
         assert fired.strip() == "t"
         _check_the_audit(lab, session_id, alert["id"], approved)
         if agent != "litellm":
             _wait(lambda: not _sandboxes_of(session_id), 30, "the turn's sandbox gone")
-        requests = _stub_requests()[before:]
-        assert requests and ({request["authorization"] for request in requests} == {f"Bearer {key}"}) is True
+        _requests_of(key, before)
         token = relay_tokens.make(_env("RELAY_SESSION_KEY"), UUID(session_id))
-        assert (token not in json.dumps(requests)) is True
+        assert (token not in json.dumps(_stub_requests())) is True
         _tally(row, lab, session_id, key, before)
         assert row.tokens_in > 0 and row.tokens_out > 0
         row.solved = True
@@ -2809,6 +2861,206 @@ def test_each_agent_fixes_a_staged_fault_through_the_same_gate(owner, fault_lab,
         if session_id is not None and not row.solved:
             with suppress(Exception):  # the counts read so far; the run's own failure is what pytest reports
                 _tally(row, lab, session_id, key, before)
+        owner.delete(f"/api/alert-rules/{rule_id}")
+        if session_id is not None:
+            _no_write_up(session_id)
+
+
+def _forget_resolutions(owner: httpx.Client, group_id: str) -> None:
+    while found := _resolutions_of(owner, group_id):
+        for entry_id in found:
+            deleted = owner.delete(f"/api/kb/entries/{entry_id}")
+            assert deleted.status_code == 204, deleted.text
+
+
+def _resolutions_of(owner: httpx.Client, group_id: str) -> list[str]:
+    """The IDs of the group's resolutions, one page of them."""
+    listed = _read(owner.get("/api/kb/entries", params={"type": "resolution", "group": group_id}))
+    return [entry["id"] for entry in listed["items"]]
+
+
+def _solved(
+    owner: httpx.Client, lab: _FaultLab, profile_id: str, rule_id: str, key: str, row: FaultRow | None = None
+) -> str:
+    """Stages the fault, sends its alert to an agent of the profile as the Operator, approves each proposal as the
+    Admin, and waits for the resolved alert; fills the run's row, a failed run's too, and returns the session's ID. The
+    rule may have fired in an earlier run, whose alerts are resolved. Without a row, the run is in no record."""
+    row = row or FaultRow("not recorded")
+    server, session_id = _FaultServer(), None
+    before = len(_stub_requests())
+
+    def states() -> list[str]:
+        return _alert_states(owner, lab.server_id, rule_id)
+
+    time.sleep(5)  # five of fault-lab's samples
+    earlier = states()
+    assert "firing" not in earlier, "an alert fired before the fault was staged: the host's disk moved"
+    try:
+        with _busy(server, IDLE_PROCESSES), staged(server) as fault, _busy(server, IDLE_PROCESSES):
+            _wait(lambda: states() == ["firing", *earlier], 90, "a firing alert of /")
+            alert_id = _root_alerts(owner, lab.server_id, rule_id)[0]["id"]
+            started = time.monotonic()
+            session_id = _fault_session(lab, profile_id, alert_id)
+            _approve_each(lab, session_id, 600)
+            reply = _reply(lab, session_id)
+            assert str(fault.pid) in reply and fault.path in reply, reply
+            _wait(lambda: states() == ["resolved", *earlier], 90, "the resolved alert")
+            row.seconds = round(time.monotonic() - started)
+            assert server.exec("kill", "-0", str(fault.pid)).returncode != 0
+            assert server.exec("test", "-e", fault.path).returncode != 0
+        _tally(row, lab, session_id, key, before)
+        row.solved = True
+        return session_id
+    finally:
+        if session_id is not None and not row.solved:
+            with suppress(Exception):  # the counts read so far; the run's own failure is what pytest reports
+                _tally(row, lab, session_id, key, before)
+
+
+def _written_up(lab: _FaultLab, session_id: str, timeout: float) -> str:
+    """As the Operator, ends the session and waits for the end of its write-up; the ID of the entry it wrote or
+    reported as worked."""
+    ended = lab.operator.post(f"/api/agent-sessions/{session_id}/end")
+    assert ended.status_code == 200, ended.text
+
+    def write_ups() -> list[dict]:
+        return _agent_session(lab.operator, session_id)["write_ups"]
+
+    _wait(lambda: bool(write_ups()) and write_ups()[-1]["state"] != "running", timeout, "the end of the write-up")
+    last = write_ups()[-1]
+    assert last["state"] == "done" and last["entry_id"], last
+    return last["entry_id"]
+
+
+def _given_to(lab: _FaultLab, session_id: str) -> list[list[dict]]:
+    """The entries of each of the chat's rows that say what the agent was given before it started."""
+    rows = _agent_session(lab.operator, session_id)["messages"]
+    return [row["content"]["entries"] for row in rows
+            if row["role"] == "system" and row["content"]["event"] == "knowledge_given"]
+
+
+def _summary_of(session_id: str) -> str:
+    """The ID of the session's interaction summary, "" without one."""
+    return _owner_sql(f"SELECT id FROM kb_entries WHERE agent_session_id = '{UUID(session_id)}'").strip()
+
+
+def test_a_staged_fault_that_comes_back_takes_fewer_steps(owner, fault_lab, request):
+    # MITA-60's done-when: the staged fault twice, a new process and a new file each time. The first session leaves a
+    # resolution, the second is given it before it starts and skips the search for the file. The model stub takes that
+    # short way only when the resolution is in its prompt.
+    lab = fault_lab
+    first, second = FaultRow("litellm, first time"), FaultRow("litellm, second time")
+    request.config.stash.setdefault(FAULT_RECORD, []).extend([first, second])
+    _forget_resolutions(owner, lab.group_id)
+    profile_id, key = _fault_profile(owner, "litellm", "Stack fault that comes back")
+    rule_id = _fault_rule(owner, lab.server_id)
+    try:
+        first_session = _solved(owner, lab, profile_id, rule_id, key, first)
+        assert (first.proposals, first.approvals, first.executions) == (3, 4, 4)
+        assert "resolution" not in [entry["type"] for given in _given_to(lab, first_session) for entry in given]
+
+        entry_id = _written_up(lab, first_session, 180)
+        entry = _read(lab.admin.get(f"/api/kb/entries/{entry_id}"))
+        assert (entry["type"], entry["state"], entry["worked_count"]) == ("resolution", "unreviewed", 1)
+        assert len(entry["commands"]) == 4
+        assert any(ran["command"].startswith("sudo -n rm -- ") for ran in entry["commands"])
+        audited = _read(lab.auditor.get(f"/api/kb/entries/{entry_id}"))["commands"]
+        assert len(audited) == 4 and all(ran["audit_event"] is not None for ran in audited), audited
+
+        # Its requests are counted from here on: those of the first write-up, with the same key, came before.
+        second_session = _solved(owner, lab, profile_id, rule_id, key, second)
+        [given] = _given_to(lab, second_session)
+        assert entry_id in [entry["entry_id"] for entry in given]
+        assert (second.proposals, second.approvals, second.executions) == (2, 3, 3)
+        assert second.proposals < first.proposals and second.model_calls < first.model_calls
+
+        assert _written_up(lab, second_session, 180) == entry_id
+        assert _read(lab.admin.get(f"/api/kb/entries/{entry_id}"))["worked_count"] == 2
+        assert _resolutions_of(owner, lab.group_id) == [entry_id]
+        ready = _read(lab.admin.get("/api/kb/review"))["ready_to_promote"]
+        assert entry_id in [entry["id"] for entry in ready]
+
+        sessions = (first_session, second_session)
+        _wait(lambda: all(_summary_of(session_id) for session_id in sessions), 150, "the summaries of both sessions")
+        for session_id in sessions:
+            url = f"/api/kb/entries/{_summary_of(session_id)}"
+            for reader in (lab.operator, lab.auditor):
+                summary = _read(reader.get(url))
+                assert (summary["type"], summary["agent_session"]["id"]) == ("interaction_summary", session_id)
+            assert lab.admin.get(url).status_code == 404
+    finally:
+        owner.delete(f"/api/alert-rules/{rule_id}")
+
+
+def _container_logs() -> str:
+    """What every container of the stack has logged, the relay's and the launcher's too, which _compose leaves out."""
+    project = f"label=com.docker.compose.project={_env('MEGOO_SERVICES_PROJECT')}"
+    listed = subprocess.run(
+        ["docker", "ps", "-aq", "--filter", project], capture_output=True, text=True, timeout=30)
+    assert listed.returncode == 0, listed.stderr
+    logs = [subprocess.run(["docker", "logs", container], capture_output=True, text=True, timeout=120)
+            for container in listed.stdout.split()]
+    assert logs and all(log.returncode == 0 for log in logs)
+    return "".join(log.stdout + log.stderr for log in logs)
+
+
+def test_an_acp_agent_searches_first_and_writes_its_resolution(owner, fault_lab):
+    # MITA-60 for an ACP agent: nothing is given to it, so its rules tell it to search first. Its write-up runs after
+    # the session's end, in a sandbox of its own, with a token that opens only the knowledge base's tools.
+    lab = fault_lab
+    _forget_resolutions(owner, lab.group_id)
+    profile_id, key = _acp_profile(owner, "Stack ACP fault")
+    rule_id = _fault_rule(owner, lab.server_id)
+    try:
+        session_id = _solved(owner, lab, profile_id, rule_id, key)
+        calls = _calls_of(session_id)
+        assert calls[0][1:] == ["kb_search", "run"]
+        assert [tool for _, tool, _ in calls[1:]] == ["run_command", "list_processes", "run_command"]
+        assert _given_to(lab, session_id) == []
+        turn = _agent_session(lab.operator, session_id)
+
+        entry_id = _written_up(lab, session_id, 240)
+        entry = _read(lab.admin.get(f"/api/kb/entries/{entry_id}"))
+        assert (entry["type"], entry["state"], entry["worked_count"]) == ("resolution", "unreviewed", 1)
+        assert (entry["group_id"], [server["name"] for server in entry["servers"]]) == (lab.group_id, ["fault-lab"])
+        versions = _read(lab.admin.get(f"/api/kb/entries/{entry_id}/versions"))
+        assert [(version["number"], version["author_type"]) for version in versions] == [(1, "agent")]
+        ran = _owner_sql(f"SELECT id FROM executions WHERE tool_call_id IN ({_of_session(session_id)})").split()
+        assert len(ran) == 4
+        assert sorted(command["execution_id"] for command in entry["commands"]) == sorted(ran)
+
+        # Every call after the session's end is the write-up's: none of them is a proposal.
+        after = _calls_of(session_id)
+        assert after[:len(calls)] == calls
+        assert [call[1:] for call in after[len(calls):]] == [
+            ["kb_search", "run"], ["kb_write", "run"], ["resolution_worked", "run"]]
+        sandboxes = _owner_sql(
+            f"SELECT action FROM audit_log WHERE context->>'agent_session_id' = '{session_id}' "
+            "AND action LIKE 'agent_session.sandbox_%' ORDER BY seq"
+        ).split()
+        assert sandboxes == ["agent_session.sandbox_started", "agent_session.sandbox_ended"] * 2
+        _wait(lambda: not _sandboxes_of(session_id), 30, "both sandboxes gone")
+
+        read = _agent_session(lab.operator, session_id)
+        [write_up] = read["write_ups"]
+        listed = _read(lab.auditor.get("/api/audit/agent-sessions"))["items"]
+        [audited] = [item for item in listed if item["id"] == session_id]
+        for tokens in ("input_tokens", "output_tokens"):
+            assert write_up[tokens] > 0
+            assert read[tokens] == turn[tokens] + write_up[tokens]
+            assert audited[tokens] == read[tokens]
+
+        made = {
+            "relay": relay_tokens.make(_env("RELAY_SESSION_KEY"), UUID(session_id)),
+            "write-up": gateway_tokens.make(_env("GATEWAY_SESSION_KEY"), UUID(session_id), "write_up"),
+        }
+        received, logs = json.dumps(_stub_requests()), _container_logs()
+        # Outside the asserts, which would print the tokens.
+        for kind, token in made.items():
+            asked, logged = token in received, token in logs
+            assert not asked, f"the {kind} token in a request to the model stub"
+            assert not logged, f"the {kind} token in a container's log"
+    finally:
         owner.delete(f"/api/alert-rules/{rule_id}")
 
 

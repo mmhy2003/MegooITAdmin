@@ -1,17 +1,17 @@
 """The runner: one owed turn of an agent session at a time per session, under its advisory lock, so a second worker
-leaves it alone. It checks the session, its person and its profile, opens the provider key through the vault door, runs
-the driver of the profile's backend and writes each event to the transcript with its audit event. A check that fails,
-a stop, a limit or an error ends the turn with a note. An ACP turn's sandbox start and end are audit events with no row;
-when a stop or an error cuts the driver short, the runner writes the end itself. With a live channel, the answer being
-written is published in pieces, and "changed" after each row or note. Nothing here logs a message, an answer or a
-key."""
+leaves it alone. It checks the session, its person and its profile, gives a LiteLLM agent what the knowledge base knows
+about the message, opens the provider key through the vault door, runs the driver of the profile's backend and writes
+each event to the transcript with its audit event. A check that fails, a stop, a limit or an error ends the turn with a
+note. An ACP turn's sandbox start and end are audit events with no row; when a stop or an error cuts the driver short,
+the runner writes the end itself. With a live channel, the answer being written is published in pieces, and "changed"
+after each row or note. Nothing here logs a message, an answer or a key."""
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from typing import Any
 from uuid import UUID
 
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.agents.driver import (
@@ -28,18 +28,32 @@ from app.agents.driver import (
     driver_for,
 )
 from app.agents.live import Live, TextGatherer
+from app.agents.models import KNOWLEDGE_GIVEN
 from app.agents.transcript import turn_state
-from app.agents.worker import store
+from app.agents.worker import knowledge, store
+from app.agents.worker.lock import turn_lock
 from app.agents.worker.store import SessionNow
 from app.core.config import Settings
 from app.gateway import tokens
 from app.vault.crypto import VaultError
 from app.vault.door import OpeningNotFound, VaultDoor, door
+from app.vault.value import SecretValue
 
 logger = logging.getLogger(__name__)
 
-# The first key of a session's turn lock; the API's write lock is 4802.
-LOCK_CLASS = 4801
+Transcript = tuple[tuple[int, str, Any], ...]
+Recall = Callable[[Settings, UUID, Transcript], Awaitable[list[dict[str, Any]] | None]]
+
+
+async def provider_key(vault: Callable[[], VaultDoor], profile: ProfileNow) -> SecretValue | None:
+    """The profile's provider key, opened through the vault door, or None when it has none. The relay opens an ACP
+    profile's key: the worker never holds it. Raises VaultError when the door does not give it."""
+    if not profile.key_set or profile.backend == "acp":
+        return None
+    try:
+        return await vault().agent_key(profile.id)
+    except OpeningNotFound:
+        return None
 
 
 class Runner:
@@ -51,15 +65,19 @@ class Runner:
         vault: Callable[[], VaultDoor] = door,
         drivers: Callable[[str], AgentDriver | None] | None = None,
         live: Live | None = None,
+        recall: Recall = knowledge.ask,
     ) -> None:
         self.sessions = sessions
         self.settings = settings
         self._vault = vault
         self._drivers = drivers or (lambda backend: driver_for(backend, settings, sessions))
         self._live = live
+        self._recall = recall
         self._slots = asyncio.Semaphore(settings.agent_max_turns)
         self._stopped: set[UUID] = set()
         self.running: dict[UUID, asyncio.Task] = {}
+        # Awaited before a turn waits for its slot: the worker stops the session's write-up with it.
+        self.before_turn: Callable[[UUID], Awaitable[None]] | None = None
 
     async def offer(self, session_id: UUID) -> None:
         """Starts the session's turn in a task of its own, which waits for one of agent_max_turns slots. A turn that
@@ -78,6 +96,8 @@ class Runner:
             return turn_state(await store.read_transcript(db, session_id)).stop_requested
 
     async def _run(self, session_id: UUID) -> None:
+        if self.before_turn is not None:
+            await self.before_turn(session_id)
         async with self._slots:
             await self.run_turn(session_id)
 
@@ -105,15 +125,9 @@ class Runner:
     async def run_turn(self, session_id: UUID) -> None:
         """Runs the session's owed turn under its advisory lock, held on a connection of its own for the whole turn.
         Returns at once when another worker holds it."""
-        key = {"key": LOCK_CLASS, "id": str(session_id)}
-        async with self.sessions.kw["bind"].connect() as connection:
-            lock = await connection.execution_options(isolation_level="AUTOCOMMIT")
-            if not await lock.scalar(text("SELECT pg_try_advisory_lock(:key, hashtext(:id))"), key):
-                return
-            try:
+        async with turn_lock(self.sessions, session_id) as taken:
+            if taken:
                 await self._turn(session_id)
-            finally:
-                await lock.execute(text("SELECT pg_advisory_unlock(:key, hashtext(:id))"), key)
 
     async def _turn(self, session_id: UUID) -> None:
         s: SessionNow | None = None
@@ -140,6 +154,8 @@ class Runner:
             elif driver is None:
                 await self._note(s, "turn_failed", "backend_unavailable")
             else:
+                if profile.backend == "litellm":
+                    transcript = await self._given(s, transcript, state.last_user_seq)
                 await self._drive(s, profile, driver, transcript, input_tokens + output_tokens)
         except asyncio.CancelledError:
             if s is None or session_id not in self._stopped:
@@ -150,19 +166,32 @@ class Runner:
             if s is not None:
                 await self._note(s, "turn_failed", "error")
 
+    async def _given(self, s: SessionNow, transcript: Transcript, last_user_seq: int | None) -> Transcript:
+        """The transcript with what the knowledge base knows about the person's last message, looked up once and stored
+        as a row when there is any."""
+        asked = last_user_seq or 0
+        if any(
+            seq > asked and role == "system" and content.get("event") == KNOWLEDGE_GIVEN
+            for seq, role, content in transcript
+        ):
+            return transcript
+        entries = await self._recall(self.settings, s.id, transcript)
+        if not entries:
+            return transcript
+        async with self.sessions() as db:
+            await store.write_given(db, s, entries)
+            transcript = await store.read_transcript(db, s.id)
+        await self._changed(s)
+        return transcript
+
     async def _drive(
-        self, s: SessionNow, profile: ProfileNow, driver: AgentDriver, transcript: tuple, tokens_used: int
+        self, s: SessionNow, profile: ProfileNow, driver: AgentDriver, transcript: Transcript, tokens_used: int
     ) -> None:
-        key = None
-        # The relay opens an ACP profile's key: the worker never holds it for an ACP turn.
-        if profile.key_set and profile.backend != "acp":
-            try:
-                key = await self._vault().agent_key(profile.id)
-            except OpeningNotFound:
-                key = None
-            except VaultError:
-                await self._note(s, "turn_failed", "vault_unavailable")
-                return
+        try:
+            key = await provider_key(self._vault, profile)
+        except VaultError:
+            await self._note(s, "turn_failed", "vault_unavailable")
+            return
         turn = Turn(
             session_id=s.id,
             profile=profile,
