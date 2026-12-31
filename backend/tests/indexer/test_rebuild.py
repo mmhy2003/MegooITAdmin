@@ -11,16 +11,24 @@ from audit_helpers import put_event
 from auth_helpers import events, make_group, make_server
 from conftest import owner_session
 from executor_helpers import stored_secret
-from indexer_helpers import door_down, forget_outbox, found, give_bad_geo, make_linked_server, outbox
+from indexer_helpers import (
+    door_down,
+    ended,
+    forget_outbox,
+    found,
+    give_bad_geo,
+    make_linked_server,
+    outbox,
+    requests,
+)
 from sqlalchemy import select, text
 
 from app.audit import ActorType, Result
 from app.indexer import rebuild
-from app.indexer.rebuild import Rebuilder
 from app.search.actions import SEARCH_REINDEXED
 from app.search.client import MeiliMissing, MeiliUnavailable
 from app.search.indexes import INDEXES, Index, next_name
-from app.search.models import SearchIndex, SearchRebuild
+from app.search.models import SearchIndex
 
 # Every item that has a document, by index.
 IDS = {
@@ -37,12 +45,6 @@ IDS = {
 @pytest.fixture(autouse=True)
 def small_pages(monkeypatch):
     monkeypatch.setattr(rebuild, "PAGE", 2)
-
-
-@pytest.fixture
-def rebuilder(search, indexer_sessions):
-    """The rebuilder as the indexer runs it: with its database role and its key."""
-    return Rebuilder(indexer_sessions, search)
 
 
 @pytest.fixture
@@ -65,20 +67,6 @@ def swaps(monkeypatch, search):
 async def nothing(pairs, real) -> int:
     """Answers like a swap that Meilisearch took, and swaps nothing."""
     return 0
-
-
-async def ended(rebuilder: Rebuilder) -> None:
-    """Steps until there is nothing to do."""
-    for _ in range(100):
-        if not await rebuilder.step():
-            return
-    raise AssertionError("the rebuild does not end")
-
-
-async def requests() -> list[SearchRebuild]:
-    """The requests, the oldest first."""
-    async with owner_session() as session:
-        return list(await session.scalars(select(SearchRebuild).order_by(SearchRebuild.asked_at)))
 
 
 async def kept() -> dict[str, SearchIndex]:

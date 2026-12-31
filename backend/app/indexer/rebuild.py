@@ -19,7 +19,7 @@ from app.indexer import documents
 from app.indexer.outbox import VAULT_UNAVAILABLE
 from app.search.actions import reindexed
 from app.search.client import Meili, MeiliError, MeiliMissing, MeiliRefused, MeiliUnavailable, TaskFailed
-from app.search.indexes import INDEXES, next_name
+from app.search.indexes import INDEXES, Index, next_name
 from app.search.models import SearchIndex, SearchOutbox, SearchRebuild
 from app.vault.crypto import VaultError
 
@@ -58,6 +58,38 @@ class Rebuilder:
     def beside(self) -> frozenset[str]:
         """The indexes being built now: the outbox writes each change to them too."""
         return frozenset(self._build.indexes) if self._build else frozenset()
+
+    async def resume(self) -> None:
+        """At the start: a rebuild that was cut short begins again, as nothing knows which pages it had written."""
+        async with self._sessions.begin() as db:
+            await db.execute(
+                update(SearchRebuild)
+                .where(SearchRebuild.state == "running")
+                .values(state="waiting", started_at=None, progress={})
+            )
+
+    async def ensure_live(self) -> None:
+        """Creates each live index that is missing. It has to run before the outbox writes: Meilisearch would create
+        an unknown index by itself, without settings, and searches with a filter would then fail."""
+        await self._create({name: index for name, index in INDEXES.items() if await self._meili.index(name) is None})
+
+    async def check(self) -> None:
+        """Asks for a rebuild of each live index that is not the one the indexer built with today's settings."""
+        await self.ensure_live()
+        created = dict(zip(INDEXES, await self._created_at(INDEXES), strict=True))
+        async with self._sessions() as db:
+            kept = {row.name: row for row in await db.scalars(select(SearchIndex))}
+        needed: dict[str, list[str]] = {}
+        for name, index in INDEXES.items():
+            row = kept.get(name)
+            if row is None:
+                needed.setdefault("first_start", []).append(name)
+            elif row.settings_version != index.version:
+                needed.setdefault("settings_changed", []).append(name)
+            elif row.index_created_at != created[name]:  # a wiped volume, or a swap that was undone
+                needed.setdefault("drift", []).append(name)
+        for reason, names in needed.items():
+            await self.ask(reason, names)
 
     async def ask(self, reason: str, indexes: Iterable[str]) -> None:
         """Asks for a rebuild of those indexes that no waiting or running request covers."""
@@ -126,18 +158,22 @@ class Rebuilder:
     async def _prepare(self, build: Build) -> None:
         """Empty _next indexes with the settings from code. What an earlier build left behind goes first."""
         await self._drop(build)
-        tasks = []
-        for name in build.indexes:
-            tasks.append(await self._meili.create_index(next_name(name)))
-            tasks.append(await self._meili.set_settings(next_name(name), INDEXES[name].settings()))
-        for task in tasks:
-            await self._meili.wait(task)
+        await self._create({next_name(name): INDEXES[name] for name in build.indexes})
         created = await self._created_at([next_name(name) for name in build.indexes])
         async with self._sessions.begin() as db:
             progress = {name: [0, await documents.count(db, name, build.began)] for name in build.indexes}
             await self._save(db, build, progress=progress)
         build.progress = progress
         build.created = dict(zip(build.indexes, created, strict=True))
+
+    async def _create(self, wanted: dict[str, Index]) -> None:
+        """Creates an empty index under each name, with its settings from code."""
+        tasks = []
+        for name, index in wanted.items():
+            tasks.append(await self._meili.create_index(name))
+            tasks.append(await self._meili.set_settings(name, index.settings()))
+        for task in tasks:
+            await self._meili.wait(task)
 
     async def _write_page(self, build: Build) -> None:
         """The next page of the first entity in the queue."""

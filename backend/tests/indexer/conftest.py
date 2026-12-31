@@ -48,3 +48,11 @@ def worker(search, indexer_sessions):
     from app.indexer.outbox import Outbox
 
     return Outbox(indexer_sessions, search)
+
+
+@pytest.fixture
+def rebuilder(search, indexer_sessions):
+    """The rebuilder as the indexer runs it: with its database role and its key."""
+    from app.indexer.rebuild import Rebuilder
+
+    return Rebuilder(indexer_sessions, search)

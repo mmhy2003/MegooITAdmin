@@ -1,5 +1,5 @@
-"""Shared helpers of the indexer's tests: what waits in the outbox, working it off, what a search finds, a server that
-documents follow, a vault door that is down, and a document Meilisearch refuses."""
+"""Shared helpers of the indexer's tests: what waits in the outbox, working it off, the rebuilds and their end, what a
+search finds, a server that documents follow, a vault door that is down, and a document Meilisearch refuses."""
 
 import os
 from collections.abc import Iterator
@@ -15,10 +15,11 @@ from vault_door_helpers import refusing_door
 
 from app.indexer import documents
 from app.indexer.outbox import Outbox
+from app.indexer.rebuild import Rebuilder
 from app.kb import service
 from app.search.client import Meili
 from app.search.keys import SEARCH, value
-from app.search.models import SearchOutbox
+from app.search.models import SearchOutbox, SearchRebuild
 from app.vault.door import door, use_door
 
 
@@ -61,6 +62,20 @@ async def found(index: str, q: str) -> set[str]:
         return {hit["id"] for hit in answer["hits"]}
     finally:
         await meili.close()
+
+
+async def ended(rebuilder: Rebuilder) -> None:
+    """Steps until there is nothing to do."""
+    for _ in range(100):
+        if not await rebuilder.step():
+            return
+    raise AssertionError("the rebuild does not end")
+
+
+async def requests() -> list[SearchRebuild]:
+    """The requests, the oldest first."""
+    async with owner_session() as session:
+        return list(await session.scalars(select(SearchRebuild).order_by(SearchRebuild.asked_at)))
 
 
 async def make_linked_server() -> tuple[UUID, UUID, UUID]:
