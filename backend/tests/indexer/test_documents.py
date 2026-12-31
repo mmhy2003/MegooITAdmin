@@ -1,6 +1,7 @@
 """The documents the indexer builds: what each type holds and who may find it, that no text leaves unredacted, and the
 pages and counts a rebuild uses. Everything is read as the indexer's role, so a missing grant fails here."""
 
+import json
 import logging
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta, timezone
@@ -8,13 +9,22 @@ from uuid import UUID, uuid4
 
 import pytest
 from agents_helpers import ASK, add_row, make_session
-from approvals_helpers import as_role, make_approval, make_tool_call
+from approvals_helpers import approve, as_role, decide, end_tool_call, make_approval, make_tool_call
+from audit_helpers import put_event
 from auth_helpers import add_grant, make_group, make_server, make_user
+from conftest import owner_session
 from executor_helpers import stored_secret
 from kb_helpers import draft, make_summary, person_author, save_as
+from sqlalchemy import select
 from vault_door_helpers import INDEXER_TOKEN, caller_door, refusing_door, vault_app
 from vault_helpers import make_secret
 
+from app.agents.models import ToolCall
+from app.approvals.models import Approval
+from app.approvals.views import proposal_state
+from app.audit import Actor, Person, Target, changes
+from app.core.db_roles import API_ROLE
+from app.executor.files import canonical
 from app.indexer import documents
 from app.indexer.documents import Draft
 from app.kb import service
@@ -376,6 +386,282 @@ async def test_a_remote_session_before_and_after_it_ends(read):
     }
 
 
+async def proposed(user_id: UUID, arguments: object = None) -> UUID:
+    """A tool call that gives the agent's arguments, and no approval yet."""
+    call = await make_tool_call(user_id)
+    await as_role(
+        "UPDATE tool_calls SET arguments = CAST(:arguments AS jsonb) WHERE id = :id",
+        {"id": call, "arguments": json.dumps({} if arguments is None else arguments)},
+    )
+    return call
+
+
+async def test_a_proposal_of_two_servers_and_two_steps(read):
+    """One document, with each command, server and secret name once, in the order they run."""
+    person, _ = await make_user(email="ann@example.com", enrolled=False, platform_role=None)
+    group = await make_group("Web")
+    servers = [await make_server(group.id, name) for name in ("web-02", "Web-01")]
+    call = await proposed(person.id, {"reason": "Disk is full", "undo": "Nothing to undo"})
+    for step, command, names in ((2, "systemctl restart nginx", ["TOKEN", "DB_KEY"]), (1, "df -h", ["DB_KEY"])):
+        for server in servers:
+            await make_approval(call, server.id, command, names, step=step, server_name=server.name)
+    newest = await as_role("SELECT max(created_at) FROM approvals WHERE tool_call_id = :id", {"id": call})
+
+    assert await document(read, "proposal", call) == {
+        "id": str(call),
+        "type": "proposal",
+        "title": "df -h",
+        "commands": ["df -h", "systemctl restart nginx"],
+        "servers": ["Web-01", "web-02"],
+        "secret_names": ["DB_KEY", "TOKEN"],
+        "reason": ["Disk is full"],
+        "state": "waiting",
+        "readers": ["platform", f"user:{person.id}", f"group_admin:{group.id}"],
+        "group_ids": [str(group.id)],
+        "updated_at": int(newest.timestamp()),
+    }
+
+
+async def test_each_proposal_keeps_its_own_rows(read):
+    group = await make_group("Web")
+    server = await make_server(group.id, "web-01")
+    expected = {}
+    for name in ("ann", "bob"):
+        person, _ = await make_user(email=f"{name}@example.com", enrolled=False, platform_role=None)
+        call = await proposed(person.id, {"reason": f"{name} asks"})
+        await make_approval(call, server.id, f"echo {name}", server_name=f"{name}-server")
+        expected[str(call)] = ([f"echo {name}"], [f"{name}-server"], [f"{name} asks"], f"user:{person.id}")
+
+    drafts = await documents.build(read, "proposal", list(expected), NOW)
+
+    assert {
+        i: (d.texts["commands"], d.texts["servers"], d.texts["reason"], d.readers[1]) for i, d in drafts.items()
+    } == expected
+
+
+@pytest.mark.parametrize(
+    ("written", "shown"),
+    [
+        (canonical("/etc/motd", False, content="Welcome\nto \"web\""), '/etc/motd\nWelcome\nto "web"'),
+        (canonical("/etc/empty", False, content=""), "/etc/empty"),
+        (
+            canonical("/etc/hosts", True, edits=[("old one", "new one"), ("old two", "")]),
+            "/etc/hosts\nnew one\nold one\nold two",
+        ),
+    ],
+)
+async def test_a_file_write_shows_its_path_and_text(read, written, shown):
+    person, _ = await make_user(enrolled=False)
+    server = await make_server((await make_group("Web")).id, "web-01")
+    call = await proposed(person.id)
+    await make_approval(call, server.id, written, kind="file_write", server_name="web-01")
+
+    found = await document(read, "proposal", call)
+
+    assert (found["commands"], found["title"]) == ([shown], " ".join(shown.split()))
+
+
+async def test_an_edited_command_shows_only_the_new_one(read):
+    """The replaced row is history, yet its server's group still counts for who may read, as on the page."""
+    person, _ = await make_user(enrolled=False)
+    before, after = await make_group("Before"), await make_group("After")
+    call = await proposed(person.id)
+    old = await make_approval(
+        call, (await make_server(before.id, "old-01")).id, "rm -rf /tmp/a", ["OLD_KEY"], server_name="old-01"
+    )
+    await decide(old, "replaced", person.id)
+    await make_approval(
+        call, (await make_server(after.id, "new-01")).id, "rm /tmp/a", ["NEW_KEY"], server_name="new-01",
+        replaces_id=old, edited_by_id=person.id, role=API_ROLE,
+    )
+
+    found = await document(read, "proposal", call)
+
+    assert (found["title"], found["commands"]) == ("rm /tmp/a", ["rm /tmp/a"])
+    assert (found["servers"], found["secret_names"]) == (["new-01"], ["NEW_KEY"])
+    assert set(found["readers"]) == {
+        "platform", f"user:{person.id}", f"group_admin:{before.id}", f"group_admin:{after.id}",
+    }
+    assert found["group_ids"] == sorted([str(before.id), str(after.id)])
+
+
+async def test_a_proposal_whose_server_is_gone_keeps_its_name(read):
+    person, _ = await make_user(enrolled=False)
+    server = await make_server((await make_group("Web")).id, "web-01")
+    call = await proposed(person.id)
+    await make_approval(call, server.id, "df -h", server_name="web-01")
+    await as_role("DELETE FROM servers WHERE id = :id", {"id": server.id})
+
+    found = await document(read, "proposal", call)
+
+    assert (found["servers"], found["group_ids"]) == (["web-01"], [])
+    assert found["readers"] == ["platform", f"user:{person.id}"]
+
+
+@pytest.mark.parametrize(
+    ("decided", "ended", "state"),
+    [
+        (None, None, "waiting"),
+        ("approved", None, "approved"),
+        ("approved", ("run", "completed"), "run"),
+        ("rejected", ("rejected", "rejected"), "rejected"),
+        ("expired", None, "expired"),
+        (None, ("rejected", "expired"), "expired"),
+        (None, ("failed", "caller_gone"), "withdrawn"),
+    ],
+)
+async def test_a_proposals_state_is_the_pages(read, decided, ended, state):
+    person, _ = await make_user(enrolled=False)
+    server = await make_server((await make_group("Web")).id, "web-01")
+    call = await proposed(person.id)
+    # A replaced row must not count: with it no proposal would be approved.
+    old = await make_approval(call, server.id, "df", server_name="web-01")
+    await decide(old, "replaced", person.id)
+    row = await make_approval(
+        call, server.id, "df -h", server_name="web-01", replaces_id=old, edited_by_id=person.id, role=API_ROLE
+    )
+    if decided == "approved":
+        await approve(row, person.id)
+    elif decided is not None:
+        await decide(row, decided, person.id)
+    if ended is not None:
+        await end_tool_call(call, *ended)
+
+    found = await document(read, "proposal", call)
+
+    async with owner_session() as session:
+        live = select(Approval).where(Approval.tool_call_id == call, Approval.state != "replaced")
+        on_page = proposal_state(await session.get(ToolCall, call), (await session.scalars(live)).all())
+    assert found["state"] == on_page == state
+
+
+async def test_a_rejected_proposals_reason_and_time(read):
+    """Beside the agent's own reason, once however many servers it was asked for, and dated by the decision."""
+    person, _ = await make_user(enrolled=False)
+    group = await make_group("Web")
+    call = await proposed(person.id, {"reason": "Disk is full"})
+    later = datetime.now(UTC) + timedelta(hours=1)
+    for name in ("web-01", "web-02"):
+        row = await make_approval(call, (await make_server(group.id, name)).id, "df -h", server_name=name)
+        await as_role(
+            "UPDATE approvals SET state = 'rejected', rejected_by_id = :by, reason = 'Not now', decided_at = :at"
+            " WHERE id = :id",
+            {"id": row, "by": person.id, "at": later},
+        )
+
+    found = await document(read, "proposal", call)
+
+    assert (found["reason"], found["updated_at"]) == (["Disk is full", "Not now"], int(later.timestamp()))
+
+
+@pytest.mark.parametrize("arguments", [{}, {"reason": 7}, ["reason"], "reason"])
+async def test_a_proposal_without_a_reason(read, arguments):
+    person, _ = await make_user(enrolled=False)
+    call = await proposed(person.id, arguments)
+    await make_approval(call, None, "df -h")
+
+    assert (await document(read, "proposal", call))["reason"] == []
+
+
+async def test_a_tool_call_without_an_approval_has_no_document(read):
+    person, _ = await make_user(enrolled=False)
+    bare, asked = await make_tool_call(person.id), await make_tool_call(person.id)
+    await make_approval(asked, None, "df -h", step=1)
+    await make_approval(asked, None, "uptime", step=2)
+
+    assert list(await documents.build(read, "proposal", [str(bare), str(asked)], NOW)) == [str(asked)]
+    assert await documents.page(read, "proposal", None, 5, NOW) == [str(asked)]
+    assert await documents.count(read, "approvals", NOW) == 1
+
+
+async def test_an_audit_event(read):
+    person, group = str(uuid4()), str(uuid4())
+    event = await put_event(
+        time=WHEN,
+        action="execution.started",
+        actor=Actor.system("executor"),
+        on_behalf_of=Person(id=person, name="Ann"),
+        target=Target(type="server", id=str(uuid4()), name="web-01"),
+        context={"server_group_id": group},
+        reason="Disk alert",
+        result_detail={"command": "df -h"},
+    )
+
+    assert await document(read, "audit_event", event.seq) == {
+        "id": str(event.seq),
+        "type": "audit_event",
+        "title": "execution.started web-01",
+        "actor": "executor",
+        "on_behalf_of": "Ann",
+        "target": "web-01",
+        "reason": "Disk alert",
+        "command": "df -h",
+        "action": "execution.started",
+        "result": "success",
+        "readers": ["platform", f"user:{person}", f"group_admin:{group}"],
+        "group_ids": [group],
+        "updated_at": int(WHEN.timestamp()),
+    }
+
+
+async def test_a_bare_audit_event(read):
+    event = await put_event(time=WHEN, action="auth.signed_in", actor=Actor.human("a-person", "Ann"))
+
+    found = await document(read, "audit_event", event.seq)
+
+    assert (found["title"], found["actor"], found["readers"]) == (
+        "auth.signed_in", "Ann", ["platform", "user:a-person"],
+    )
+    assert [found[name] for name in ("on_behalf_of", "target", "reason", "command")] == [""] * 4
+    assert found["group_ids"] == []
+
+
+async def test_an_event_about_a_group_is_of_that_group(read):
+    group = str(uuid4())
+    event = await put_event(time=WHEN, target=Target(type="server_group", id=group, name="Web"))
+
+    found = await document(read, "audit_event", event.seq)
+
+    assert (found["group_ids"], found["readers"][-1]) == ([group], f"group_admin:{group}")
+
+
+@pytest.mark.parametrize(
+    ("detail", "change", "command"),
+    [
+        ({"command": "df -h"}, None, "df -h"),
+        ({"step": 1}, changes({"command": "rm -rf /tmp/a"}, {"command": "rm /tmp/a"}), "rm /tmp/a"),
+        (None, changes({"command": "uptime"}, {}), ""),
+        ({"command": ["df"]}, {"command": "df"}, ""),
+        ({"step": 1}, {"name": {"before": "a", "after": "b"}}, ""),
+    ],
+)
+async def test_an_audit_events_command(read, detail, change, command):
+    """What ran, or what an edit changed the command to."""
+    event = await put_event(time=WHEN, result_detail=detail, change=change)
+
+    assert (await document(read, "audit_event", event.seq))["command"] == command
+
+
+async def test_an_old_audit_event_has_no_document_and_is_not_counted(read):
+    since = documents.audit_since(NOW)
+    old = await put_event(time=since - timedelta(milliseconds=1))
+    first = await put_event(time=since)
+
+    drafts = await documents.build(read, "audit_event", [str(old.seq), str(first.seq)], NOW)
+
+    assert list(drafts) == [str(first.seq)]
+    assert await documents.page(read, "audit_event", None, 5, NOW) == [str(first.seq)]
+    assert await documents.count(read, "audit", NOW) == 1
+
+
+async def test_pages_of_audit_events_follow_numbers_not_text(read):
+    seqs = [str((await put_event(time=WHEN)).seq) for _ in range(11)]
+    assert seqs == [str(n) for n in range(1, 12)]
+
+    assert await documents.page(read, "audit_event", "8", 2, NOW) == ["9", "10"]
+    assert await documents.page(read, "audit_event", "10", 2, NOW) == ["11"]
+
+
 async def test_a_deleted_item_has_no_document(read):
     group = await make_group("Web")
     kept, gone = await make_server(group.id, "web-01"), await make_server(group.id, "web-02")
@@ -385,10 +671,14 @@ async def test_a_deleted_item_has_no_document(read):
 
 
 @pytest.mark.parametrize(
-    "entity", ["server", "server_group", "kb_entry", "agent_session", "remote_session", "secret", "user"]
+    "entity", ["server", "server_group", "kb_entry", "agent_session", "remote_session", "proposal", "secret", "user"]
 )
 async def test_an_id_nothing_has_gives_no_document(read, entity):
     assert await documents.build(read, entity, [str(uuid4())], NOW) == {}
+
+
+async def test_an_audit_number_nothing_has_gives_no_document(read):
+    assert await documents.build(read, "audit_event", ["1"], NOW) == {}
 
 
 async def test_pages_return_every_id_once(read):

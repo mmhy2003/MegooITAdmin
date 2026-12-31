@@ -3,6 +3,7 @@ what is not redacted: IDs, the reader list and fixed words. finished() redacts a
 
 Queries name their columns, never a whole model: the indexer's role may read only those (migration 0042)."""
 
+import json
 import logging
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
@@ -11,13 +12,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, exists, func, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.access.models import RoleGrant
 from app.agents.models import AgentMessage, AgentSession, ToolCall
 from app.approvals.models import Approval
+from app.approvals.views import proposal_state
+from app.audit.models import AuditEvent
 from app.auth.models import User
 from app.inventory.models import Server, ServerGroup, ServerTag
 from app.kb.models import SUMMARY, KbEntry, KbEntryServer, KbVersion
@@ -262,6 +265,107 @@ async def _remote_sessions(db: AsyncSession, ids: list[UUID], now: datetime) -> 
     ]
 
 
+def _command_text(kind: str, command: str) -> str:
+    """A command as it is; of a file write its path, then its content or the text of its edits."""
+    if kind != "file_write":
+        return command
+    written = json.loads(command)
+    parts = [written["path"], written.get("content") or ""]
+    for edit in written.get("edits") or []:
+        parts += [value for value in edit.values() if isinstance(value, str)]
+    return "\n".join(part for part in parts if part)
+
+
+async def _proposals(db: AsyncSession, ids: list[UUID], now: datetime) -> list[Draft]:
+    rows = defaultdict(list)
+    for r in await db.execute(
+        select(
+            Approval.tool_call_id, Approval.step, Approval.server_name, Approval.command, Approval.secret_names,
+            Approval.kind, Approval.state, Approval.reason, Approval.created_at, Approval.decided_at,
+            Server.server_group_id,
+        )
+        .outerjoin(Server, Server.id == Approval.server_id)
+        .where(Approval.tool_call_id.in_(ids))
+        .order_by(Approval.step, func.lower(Approval.server_name), Approval.id)
+    ):
+        rows[r.tool_call_id].append(r)
+    calls = await db.execute(
+        select(ToolCall.id, ToolCall.arguments, ToolCall.state, ToolCall.detail, AgentSession.user_id)
+        .join(AgentSession, AgentSession.id == ToolCall.session_id)
+        .where(ToolCall.id.in_(ids))
+    )
+    drafts = []
+    for call in calls:
+        every = rows[call.id]
+        if not every:  # not a proposal
+            continue
+        live = [r for r in every if r.state != "replaced"]
+        # A replaced row still counts for who may read, as in app.approvals.views.readable.
+        groups = {r.server_group_id for r in every if r.server_group_id is not None}
+        asked = call.arguments.get("reason") if isinstance(call.arguments, dict) else None
+        commands = list(dict.fromkeys(_command_text(r.kind, r.command) for r in live))
+        reasons = [asked] if isinstance(asked, str) else []
+        reasons += dict.fromkeys(r.reason for r in live if r.reason)
+        drafts.append(
+            Draft(
+                str(call.id), "proposal", readers.of_proposal(groups, call.user_id),
+                max(t for r in every for t in (r.created_at, r.decided_at) if t is not None),
+                {
+                    "title": commands[0] if commands else "",
+                    "commands": commands,
+                    "servers": list(dict.fromkeys(r.server_name for r in live)),
+                    "secret_names": sorted({name for r in live for name in r.secret_names}),
+                    "reason": reasons,
+                },
+                sorted(str(g) for g in groups), {"state": proposal_state(call, live)},
+            )
+        )
+    return drafts
+
+
+def _audit_command(detail: dict | None, change: dict | None) -> str:
+    """The command an event tells of: what ran, or what an edit changed it to."""
+    found = (detail or {}).get("command")
+    if not isinstance(found, str):
+        changed = (change or {}).get("command")
+        found = changed.get("after") if isinstance(changed, dict) else None
+    return found if isinstance(found, str) else ""
+
+
+async def _audit_events(db: AsyncSession, ids: list[int], now: datetime) -> list[Draft]:
+    e = AuditEvent
+    rows = await db.execute(
+        select(
+            e.seq, e.time, e.actor_type, e.actor_id, e.actor_name, e.on_behalf_of_id, e.on_behalf_of_name, e.action,
+            e.target_type, e.target_id, e.target_name, e.context, e.reason, e.change, e.result, e.result_detail,
+        )
+        .where(e.seq.in_(ids), *_all("audit_event", now))
+    )
+    drafts = []
+    for r in rows:
+        context = r.context or {}
+        groups = {context.get("server_group_id"), r.target_id if r.target_type == "server_group" else None} - {None}
+        drafts.append(
+            Draft(
+                str(r.seq), "audit_event",
+                readers.of_audit_event(
+                    r.actor_type, r.actor_id, r.on_behalf_of_id, context, r.target_type, r.target_id
+                ),
+                r.time,
+                {
+                    "title": f"{r.action} {r.target_name or ''}",
+                    "actor": r.actor_name,
+                    "on_behalf_of": r.on_behalf_of_name or "",
+                    "target": r.target_name or "",
+                    "reason": r.reason or "",
+                    "command": _audit_command(r.result_detail, r.change),
+                },
+                sorted(groups), {"action": r.action, "result": r.result},
+            )
+        )
+    return drafts
+
+
 Builder = Callable[[AsyncSession, list, datetime], Awaitable[list[Draft]]]
 BUILDERS: dict[str, Builder] = {
     "server": _servers,
@@ -269,8 +373,10 @@ BUILDERS: dict[str, Builder] = {
     "kb_entry": _kb_entries,
     "agent_session": _agent_sessions,
     "remote_session": _remote_sessions,
+    "proposal": _proposals,
     "secret": _secrets,
     "user": _users,
+    "audit_event": _audit_events,
 }
 _KEYS = {
     "server": Server.id,
@@ -278,20 +384,37 @@ _KEYS = {
     "kb_entry": KbEntry.id,
     "agent_session": AgentSession.id,
     "remote_session": RemoteSession.id,
+    "proposal": ToolCall.id,
     "secret": Secret.id,
     "user": User.id,
+    "audit_event": AuditEvent.seq,
 }
+
+
+def _all(entity: str, now: datetime) -> list[ColumnElement[bool]]:
+    """The conditions that select every item of the entity that has a document."""
+    if entity == "proposal":
+        return [exists(select(Approval.id).where(Approval.tool_call_id == ToolCall.id))]
+    if entity == "audit_event":
+        return [AuditEvent.time >= audit_since(now)]
+    return []
+
+
+def _key(entity: str, item_id: str) -> int | UUID:
+    """An audit event is known by its number, everything else by a UUID."""
+    return int(item_id) if entity == "audit_event" else UUID(item_id)
 
 
 async def build(db: AsyncSession, entity: str, ids: Sequence[str], now: datetime) -> dict[str, Draft]:
     """The drafts by ID. An ID that is not in the result has no document any more."""
-    return {draft.id: draft for draft in await BUILDERS[entity](db, [UUID(i) for i in ids], now)}
+    return {draft.id: draft for draft in await BUILDERS[entity](db, [_key(entity, i) for i in ids], now)}
 
 
 async def page(db: AsyncSession, entity: str, after: str | None, limit: int, now: datetime) -> list[str]:
     """The next IDs of the entity, in the order of its key."""
-    key = _KEYS[entity]
-    where = [] if after is None else [key > UUID(after)]
+    key, where = _KEYS[entity], _all(entity, now)
+    if after is not None:
+        where.append(key > _key(entity, after))
     return [str(i) for i in await db.scalars(select(key).where(*where).order_by(key).limit(limit))]
 
 
@@ -300,5 +423,5 @@ async def count(db: AsyncSession, index: str, now: datetime) -> int:
     total = 0
     for entity, name in INDEX_OF.items():
         if name == index:
-            total += await db.scalar(select(func.count(_KEYS[entity])))
+            total += await db.scalar(select(func.count(_KEYS[entity])).where(*_all(entity, now)))
     return total
