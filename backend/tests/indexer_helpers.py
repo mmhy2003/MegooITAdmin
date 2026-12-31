@@ -1,7 +1,9 @@
-"""Shared helpers of the indexer's tests: what waits in the outbox, working it off, what a search finds, and a server
-that documents follow."""
+"""Shared helpers of the indexer's tests: what waits in the outbox, working it off, what a search finds, a server that
+documents follow, a vault door that is down, and a document Meilisearch refuses."""
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from uuid import UUID
 
 from approvals_helpers import make_approval, make_tool_call
@@ -9,12 +11,15 @@ from auth_helpers import make_group, make_server, make_user
 from conftest import owner_session
 from kb_helpers import draft, person_author, save_as
 from sqlalchemy import delete, select
+from vault_door_helpers import refusing_door
 
+from app.indexer import documents
 from app.indexer.outbox import Outbox
 from app.kb import service
 from app.search.client import Meili
 from app.search.keys import SEARCH, value
 from app.search.models import SearchOutbox
+from app.vault.door import door, use_door
 
 
 async def outbox() -> list[tuple[str, str, bool]]:
@@ -69,3 +74,23 @@ async def make_linked_server() -> tuple[UUID, UUID, UUID]:
     for step in (1, 2):
         await make_approval(call, server.id, "uptime", step=step, server_name="web-01")
     return server.id, entry.id, call
+
+
+@contextmanager
+def door_down() -> Iterator[None]:
+    before = door()
+    use_door(refusing_door())
+    try:
+        yield
+    finally:
+        use_door(before)
+
+
+def give_bad_geo(monkeypatch, item: str) -> None:
+    """Gives the item's document a `_geo` that Meilisearch refuses in an index which may be filtered by it."""
+    finished = documents.finished
+
+    async def finished_badly(drafts):
+        return [{**doc, "_geo": "bad"} if doc["id"] == item else doc for doc in await finished(drafts)]
+
+    monkeypatch.setattr(documents, "finished", finished_badly)

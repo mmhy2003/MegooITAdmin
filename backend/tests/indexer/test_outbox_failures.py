@@ -4,8 +4,6 @@ longer find goes at once, and no text leaves unredacted."""
 import json
 import logging
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -13,30 +11,17 @@ import pytest
 from approvals_helpers import as_role
 from auth_helpers import make_group, make_server
 from executor_helpers import stored_secret
-from indexer_helpers import drained, forget_outbox, found, make_linked_server, outbox, rows
+from indexer_helpers import door_down, drained, forget_outbox, found, give_bad_geo, make_linked_server, outbox, rows
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
-from vault_door_helpers import refusing_door
 
-from app.indexer import documents
 from app.indexer import outbox as outbox_module
 from app.indexer.outbox import Outbox
 from app.search.client import Meili, MeiliForbidden
 from app.search.indexes import INDEXES, next_name
 from app.search.keys import INDEXER, value
-from app.vault.door import door, use_door
 
 VALUE = b"Tr0ub4dor-and-3-horses"
-
-
-@contextmanager
-def door_down() -> Iterator[None]:
-    before = door()
-    use_door(refusing_door())
-    try:
-        yield
-    finally:
-        use_door(before)
 
 
 class Between(httpx.AsyncBaseTransport):
@@ -91,12 +76,7 @@ async def spoil(monkeypatch, meili_master, item: str) -> None:
     """Makes Meilisearch refuse the item's document. It checks _geo only where it may be filtered by."""
     settings = {"filterableAttributes": [*INDEXES["servers"].settings()["filterableAttributes"], "_geo"]}
     await meili_master.wait(await meili_master.set_settings("servers", settings))
-    finished = documents.finished
-
-    async def finished_badly(drafts):
-        return [{**doc, "_geo": "bad"} if doc["id"] == item else doc for doc in await finished(drafts)]
-
-    monkeypatch.setattr(documents, "finished", finished_badly)
+    give_bad_geo(monkeypatch, item)
 
 
 async def test_while_meilisearch_is_down_rows_wait_and_then_go_through(worker, worker_behind):

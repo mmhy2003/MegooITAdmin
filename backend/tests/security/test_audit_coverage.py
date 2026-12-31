@@ -1,5 +1,5 @@
 """Every state-changing route declares the audit events it records, so the guard can roll back one that does not. The
-events of the knowledge loop that no route records are named with the test that covers each."""
+events that no route records are named with the test that covers each."""
 
 import ast
 from pathlib import Path
@@ -25,6 +25,7 @@ from app.launcher.door import create_app as create_launcher_app
 from app.main import create_app
 from app.relay.main import create_app as create_relay_app
 from app.relay.upstream import UpstreamGuard
+from app.search import actions as search_actions
 from app.vault.crypto import generate_master_key
 
 # A POST, PUT, PATCH or DELETE route that needs no audit event, with the reason. Adding one is a visible
@@ -38,8 +39,8 @@ EXEMPT: dict[str, str] = {
 }
 
 TESTS = Path(__file__).resolve().parents[1]
-# An action that the worker, the gateway or a loop of the backend records in its own transaction, so that no route
-# declares it, with the test that reads the event back from the audit log.
+# An action that the worker, the gateway, the indexer or a loop of the backend records in its own transaction, so that
+# no route declares it, with the test that reads the event back from the audit log.
 WITHOUT_A_ROUTE: dict[str, tuple[str, str]] = {
     agent_actions.AGENT_SESSION_WRITE_UP_ENDED: (
         "agents/test_write_ups.py", "test_a_write_up_writes_a_resolution_and_reports_it_worked",
@@ -47,6 +48,9 @@ WITHOUT_A_ROUTE: dict[str, tuple[str, str]] = {
     kb_actions.KB_ENTRY_WORKED: ("gateway/test_resolution_worked.py", "test_no_event_holds_the_evidence"),
     kb_actions.KB_ENTRY_FACTS_CHANGED: (
         "kb/test_facts.py", "test_a_monitored_server_gets_a_profile_with_facts_and_empty_notes",
+    ),
+    search_actions.SEARCH_REINDEXED: (
+        "indexer/test_rebuild.py", "test_a_rebuild_is_audited_with_its_cause_counts_and_result",
     ),
 }
 
@@ -313,9 +317,8 @@ def test_the_agent_session_end_route_declares_its_event():
 def _reads_the_event(file: str, test: str, action: str) -> bool:
     """Whether the test, or a function of its file that it calls, asks events() for the action, by its name or by its
     constant."""
-    constants = {
-        name for module in (agent_actions, kb_actions) for name, value in vars(module).items() if value == action
-    }
+    modules = (agent_actions, kb_actions, search_actions)
+    constants = {name for module in modules for name, value in vars(module).items() if value == action}
     tree = ast.parse((TESTS / file).read_text(), filename=file)
     functions = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
     if test not in functions:
