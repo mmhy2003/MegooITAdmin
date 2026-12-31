@@ -1,15 +1,11 @@
 """Fixtures of the indexer's tests. This folder is a package (__init__.py), so this file is `indexer.conftest` and the
 helpers' `from conftest import ...` still finds the one of the whole suite."""
 
-import os
-
 import pytest
 from conftest import owner_session
 from sqlalchemy import text
 
-from app.search.client import Meili
 from app.search.indexes import INDEXES
-from app.search.keys import INDEXER, KEYS, value
 
 
 @pytest.fixture
@@ -27,19 +23,10 @@ async def search(clean_search, vault_door, meili_master):
     """A client of the test set's Meilisearch with the indexer's key, after an empty outbox. Both keys exist, and so do
     the seven live indexes, empty and with their settings. The vault door answers as it does the backend, so a test may
     also write entries."""
-    for key in KEYS.values():
-        if await meili_master.key(key.uid) is None:
-            await meili_master.create_key(key.body())
-    meili = Meili(os.environ["TEST_MEILI_URL"], value(os.environ["TEST_MEILI_MASTER_KEY"], INDEXER))
-    try:
-        tasks = []
-        for index in INDEXES.values():
-            tasks += [await meili.create_index(index.name), await meili.set_settings(index.name, index.settings())]
-        for task in tasks:
-            await meili.wait(task)
+    from indexer_helpers import live_indexes
+
+    async with live_indexes(meili_master) as meili:
         yield meili
-    finally:
-        await meili.close()
 
 
 @pytest.fixture

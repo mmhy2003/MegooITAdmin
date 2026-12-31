@@ -1,9 +1,10 @@
 """Shared helpers of the indexer's tests: what waits in the outbox, working it off, the rebuilds and their end, what a
-search finds, a server that documents follow, a vault door that is down, and a document Meilisearch refuses."""
+search finds, the live indexes with the indexer's key, a server that documents follow, a vault door that is down, and a
+document Meilisearch refuses."""
 
 import os
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from uuid import UUID
 
 from approvals_helpers import make_approval, make_tool_call
@@ -18,9 +19,29 @@ from app.indexer.outbox import Outbox
 from app.indexer.rebuild import Rebuilder
 from app.kb import service
 from app.search.client import Meili
-from app.search.keys import SEARCH, value
+from app.search.indexes import INDEXES
+from app.search.keys import INDEXER, KEYS, SEARCH, value
 from app.search.models import SearchOutbox, SearchRebuild
 from app.vault.door import door, use_door
+
+
+@asynccontextmanager
+async def live_indexes(master: Meili) -> AsyncIterator[Meili]:
+    """Makes both keys, unless they exist, and the seven live indexes, empty and with their settings, in a Meilisearch
+    that `master` has emptied. Gives a client with the indexer's key."""
+    for key in KEYS.values():
+        if await master.key(key.uid) is None:
+            await master.create_key(key.body())
+    meili = Meili(os.environ["TEST_MEILI_URL"], value(os.environ["TEST_MEILI_MASTER_KEY"], INDEXER))
+    try:
+        tasks = []
+        for index in INDEXES.values():
+            tasks += [await meili.create_index(index.name), await meili.set_settings(index.name, index.settings())]
+        for task in tasks:
+            await meili.wait(task)
+        yield meili
+    finally:
+        await meili.close()
 
 
 async def outbox() -> list[tuple[str, str, bool]]:

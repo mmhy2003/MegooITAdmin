@@ -7,7 +7,8 @@ handshake to guacd, the outgoing message to the mail server, the webhook or Tele
 shows a new authenticator secret once (Seen.allowed), the Authorization header of a request to an agent's model,
 which carries the provider key, and the Authorization (or API key) header of the model relay's request to a provider,
 which carries it in place of the relay token. None of those is a place to look; the bodies of those requests, the
-prompts, are, and so are the relay's answers to a sandbox, through a watched client (api_answers)."""
+prompts, are, and so are the relay's answers to a sandbox, through a watched client (api_answers). Every document of
+every search index is a place to look too, those of an index being built included."""
 
 import asyncio
 import base64
@@ -28,6 +29,7 @@ from sqlalchemy import text
 
 from app.core.config import get_settings
 from app.core.valkey import valkey_client
+from app.search.client import Meili
 
 _REQUEST_ID = "canary_request_id"
 _DRAIN = "canary-drain:"
@@ -221,6 +223,26 @@ async def search_vectors(seen: Seen) -> list[tuple[str, str]]:
     return found
 
 
+PAGE = 1000  # documents of an index read at a time
+
+
+async def search_indexes(seen: Seen) -> list[tuple[str, str]]:
+    """Every document of every index of Meilisearch, those being built too, read with the master key."""
+    found = []
+    meili = Meili(os.environ["TEST_MEILI_URL"], os.environ["TEST_MEILI_MASTER_KEY"])
+    try:
+        for index in (await meili._ask("GET", "/indexes", params={"limit": 1000}))["results"]:
+            name, offset, total = index["uid"], 0, 1
+            while offset < total:
+                paging = {"offset": offset, "limit": PAGE}
+                page = await meili._ask("GET", f"/indexes/{name}/documents", params=paging)
+                found += [(f"{name} {document['id']}", json.dumps(document)) for document in page["results"]]
+                offset, total = offset + PAGE, page["total"]
+    finally:
+        await meili.close()
+    return found
+
+
 async def _read_key(client, key: bytes) -> list[bytes]:
     kind = (await client.type(key)).decode()
     if kind == "string":
@@ -261,7 +283,7 @@ async def old_key_folder(seen: Seen) -> list[tuple[str, str]]:
 
 
 PLACES: list[Place] = [
-    tables, search_vectors, audit_events, log_records, api_answers, door_refusals, prompts, transcripts,
+    tables, search_vectors, search_indexes, audit_events, log_records, api_answers, door_refusals, prompts, transcripts,
     socket_messages, valkey, old_key_folder,
 ]
 
