@@ -1377,6 +1377,95 @@ def test_the_collector_checks_the_fake_server_and_lists_its_containers(owner):
     ]
 
 
+SEARCH_INDEX = """
+import os, sys
+import httpx
+from app.search.keys import SEARCH, value
+
+index, q = sys.argv[1:]
+key = value(os.environ["MEILI_MASTER_KEY"], SEARCH)
+answer = httpx.post(f"http://meilisearch:7700/indexes/{index}/search", json={"q": q, "matchingStrategy": "all"},
+                    headers={"Authorization": f"Bearer {key}"}, timeout=5)
+if answer.status_code != 200:
+    sys.exit(f"The search answered {answer.status_code}")
+print(*(hit["id"] for hit in answer.json()["hits"]), sep="\\n")
+"""
+
+
+def _found(index: str, q: str) -> list[str]:
+    """The IDs a search of the index finds, asked in the backend's container with the key that may only search."""
+    result = _compose("exec", "-T", "backend", "python", "-c", SEARCH_INDEX, index, q)
+    assert result.returncode == 0, result.stderr
+    return result.stdout.split()
+
+
+def _indexed_server(owner: httpx.Client, group_name: str, name: str) -> str:
+    """A new server in a new group, once a search finds it."""
+    response = owner.post("/api/server-groups", json={"name": group_name})
+    assert response.status_code == 200, response.text
+    server = {"name": name, "address": "10.0.0.1", "group_id": response.json()["id"], "os": "linux", "port": 22}
+    response = owner.post("/api/servers", json=server)
+    assert response.status_code == 200, response.text
+    server_id = response.json()["id"]
+    _wait(lambda: _found("servers", name) == [server_id], 30, f"{name} in the search index")
+    return server_id
+
+
+def _rename(owner: httpx.Client, server_id: str, name: str) -> None:
+    response = owner.patch(f"/api/servers/{server_id}", json={"name": name})
+    assert response.status_code == 200, response.text
+
+
+def test_a_server_renamed_through_caddy_is_found_within_5_seconds(owner):
+    server_id = _indexed_server(owner, "search-rename", "marigold")
+    _rename(owner, server_id, "periwinkle")
+    _wait(
+        lambda: _found("servers", "periwinkle") == [server_id] and _found("servers", "marigold") == [],
+        timeout=5, what="the server under its new name only", every=0.25,
+    )
+
+
+def _rebuilds_by_command() -> list[str]:
+    """The result of each rebuild somebody asked for with make reindex, oldest first."""
+    return _owner_sql(
+        "SELECT result FROM audit_log WHERE action = 'search.reindexed' AND result_detail->>'asked_by' = 'cli' "
+        "ORDER BY seq"
+    ).split()
+
+
+def test_make_reindex_succeeds(owner):
+    server_id = _indexed_server(owner, "search-reindex", "chestnut")
+    before = _rebuilds_by_command()
+    result = _compose("exec", "-T", "backend", "python", "-m", "app.search.cli", "reindex")
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert result.stdout.splitlines()[-1] == "Rebuilt 7 indexes."
+    assert _found("servers", "chestnut") == [server_id]
+    assert _rebuilds_by_command() == [*before, "success"]
+
+
+def test_the_indexer_stays_healthy_while_meilisearch_is_down(owner):
+    server_id = _indexed_server(owner, "search-down", "tamarind")
+    try:
+        stopped = _compose("stop", "meilisearch")
+        assert stopped.returncode == 0, stopped.stderr
+        _rename(owner, server_id, "juniper")
+        assert _get("/api/health").status_code == 200
+        time.sleep(35)  # a heartbeat from before the stop is too old by now
+        health = _compose("exec", "-T", "indexer", "python", "-m", "app.indexer.health")
+        assert health.returncode == 0, health.stderr
+        assert _get("/api/health").status_code == 200
+    finally:
+        # Running again even when a check failed, so the checks after this one find it.
+        started = _compose("start", "meilisearch")
+    assert started.returncode == 0, started.stderr
+    _wait(lambda: _running("meilisearch")["State"]["Health"]["Status"] == "healthy", 60, "meilisearch is healthy again")
+    # The indexer's tries are up to a minute apart after this long without an answer.
+    _wait(
+        lambda: _found("servers", "juniper") == [server_id] and _found("servers", "tamarind") == [],
+        120, "the server under its new name only, once meilisearch is back",
+    )
+
+
 READ_DECISION_STUB = """
 import urllib.request
 print(urllib.request.urlopen("http://127.0.0.1:8090/received", timeout=5).read().decode())
