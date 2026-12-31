@@ -9,9 +9,9 @@ Docker Engine 28 or newer.
 
 This creates `.env`, pulls the images of the latest release (`ghcr.io/mmhy2003/megooitadmin-backend` and
 `-frontend`, for amd64 and arm64) and starts Caddy, the frontend, the backend, the collector, the database and
-Valkey, the logs worker, the executor, the gateway, the agent worker and `guacd`, and returns once the app answers. It pulls only
-images that are missing. The app is then at `http://<this host>/`, and `curl http://localhost/api/health` gives
-`{"status":"ok"}`.
+Valkey, the logs worker, the executor, the gateway, the agent worker, Meilisearch, the indexer and `guacd`, and
+returns once the app answers. It pulls only images that are missing. The app is then at `http://<this host>/`, and
+`curl http://localhost/api/health` gives `{"status":"ok"}`.
 `make down` stops it and keeps the data; `make` lists every target.
 
 ### First start
@@ -24,20 +24,24 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
 - Every sign-in then asks for the password and a code. A session ends after 1 hour without use and 12 hours after
   sign-in (`SESSION_IDLE_MINUTES`, `SESSION_ABSOLUTE_MINUTES`).
 
-- **`.env`.** The first `make up` creates `.env` with seven random database passwords. `POSTGRES_PASSWORD` is the
+- **`.env`.** The first `make up` creates `.env` with eight random database passwords. `POSTGRES_PASSWORD` is the
   owner's, used only at start-up to migrate. `POSTGRES_API_PASSWORD` belongs to `megooitadmin_api`, the
   restricted role the backend serves as, `POSTGRES_COLLECTOR_PASSWORD` to `megooitadmin_collector`, the
   restricted role the collector writes samples as, `POSTGRES_LOGS_PASSWORD` to `megooitadmin_logs`, the logs
   worker's role, `POSTGRES_EXECUTOR_PASSWORD` to `megooitadmin_executor`, the role the executor opens secrets
-  as, `POSTGRES_GATEWAY_PASSWORD` to `megooitadmin_gateway`, the gateway's role, and `POSTGRES_AGENT_PASSWORD` to
-  `megooitadmin_agent`, the agent worker's role. Keep this file: the database keeps the owner's password it was
-  first started with, so a new one would lock the backend out. `make up` and `make upgrade` add the six role
-  passwords to an older `.env` when they are missing and change nothing else.
+  as, `POSTGRES_GATEWAY_PASSWORD` to `megooitadmin_gateway`, the gateway's role, `POSTGRES_AGENT_PASSWORD` to
+  `megooitadmin_agent`, the agent worker's role, and `POSTGRES_INDEXER_PASSWORD` to `megooitadmin_indexer`, the
+  indexer's role. Keep this file: the database keeps the owner's password it was first started with, so a new one
+  would lock the backend out. `make up` and `make upgrade` add the seven role passwords to an older `.env` when they
+  are missing and change nothing else.
   `.env.example` explains every variable.
-  `make up` also writes the five vault door tokens, `VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
-  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY` and `VAULT_TOKEN_AGENT`: the backend, the collector, the logs worker, the
-  gateway and the agent worker each ask the executor's vault door with their own one. `make up` and `make upgrade`
-  add a missing one to an older `.env`.
+  `make up` also writes the six vault door tokens, `VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`, `VAULT_TOKEN_LOGS`,
+  `VAULT_TOKEN_GATEWAY`, `VAULT_TOKEN_AGENT` and `VAULT_TOKEN_INDEXER`: the backend, the collector, the logs worker,
+  the gateway, the agent worker and the indexer each ask the executor's vault door with their own one. `make up` and
+  `make upgrade` add a missing one to an older `.env`.
+  `make up` also writes `MEILI_MASTER_KEY`, Meilisearch's master key. The backend and the indexer each work their own
+  key out of it at their start, then drop it. After you change it, `meilisearch`, `backend` and `indexer` must all
+  restart: `make up` does that. `make up` and `make upgrade` add it to an older `.env` when it is missing.
   `make up` also writes `GATEWAY_SESSION_KEY`, which only the gateway and the agent worker hold: the worker signs
   agent sessions' tokens with it and the gateway checks them. A new key ends every agent session's token when they
   restart. `make upgrade` adds it when missing.
@@ -82,6 +86,19 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   (turns it runs at once, 8), `AGENT_MODEL_TIMEOUT_SECONDS` (one model call, 120), `AGENT_SESSION_IDLE_HOURS` (a
   session with no new row ends, 24) and `AGENT_HEARTBEAT_FILE` (its healthcheck's file). The backend gives the
   worker's role its password from `DATABASE_AGENT_URL` at start-up, then unsets it.
+- **The search index.** Search gets its own copy of the servers and their groups, the knowledge base, the sessions,
+  the approvals, the secrets' names, the people and the last 90 days of the audit log. No page searches it yet: the
+  search box comes later.
+  - The `meilisearch` service holds the copy in the `meili_data` volume. It sits on the internal `core` network only
+    and publishes no port. The backend's key may only search.
+  - The `indexer` service (`python -m app.indexer.start`, the backend's image, role `megooitadmin_indexer`) copies
+    each change from PostgreSQL within seconds. Every text goes through the vault door first, which replaces known
+    secrets, and secret-like text is masked. It publishes no port and mounts no volume. Run one `indexer` service.
+  - The app works while either of them is down. The changes wait in the database and are indexed afterwards. While
+    the executor is down, new and changed texts wait too.
+  - The indexer fills an empty index at its start, and checks the counts every night at 03:00 UTC. `make reindex`
+    rebuilds every index by hand: it builds new ones beside the live ones and swaps them in, so search keeps working.
+    It shows its progress, exits with an error when the rebuild fails, and takes `STACK=` for the copies.
 - **The vault's master key.** The executor makes the vault's master key at its first start and keeps it in the
   `vault_key` Docker volume, which only the executor mounts. Every credential the platform keeps is sealed to it:
   the stored secrets, the platform's SSH key, the desktop passwords, the notification secrets, the recordings' keys
@@ -123,6 +140,11 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
   `agent` service, so nobody has to act. Without them Compose starts nothing.
 - It also adds `POSTGRES_RELAY_PASSWORD`, `VAULT_TOKEN_RELAY`, `RELAY_SESSION_KEY` and `LAUNCHER_TOKEN` to `.env`
   when they are missing. Only the sandboxes use them, and they stay off until `.env` has `SANDBOXES=on`.
+- It also adds `POSTGRES_INDEXER_PASSWORD`, `VAULT_TOKEN_INDEXER` and `MEILI_MASTER_KEY` to `.env` when they are
+  missing and starts the `meilisearch` and `indexer` services. Without them Compose starts nothing. The indexer fills
+  the search index by itself, so nobody has to act.
+- A release with a newer Meilisearch starts it in a new, empty folder of `meili_data`, named after the version, and
+  the indexer fills it by itself. The old version's folder stays in the volume, and nothing removes it.
 - It also adds the three older `VAULT_TOKEN_*` lines to `.env` when they are missing. At the first start after the
   upgrade the executor takes over the platform's SSH key: it seals the key file in the `ssh_key` volume to the
   vault, opens the sealed copy again to prove it, then deletes the file. The backend then re-seals, once, every
@@ -143,6 +165,8 @@ images that are missing. The app is then at `http://<this host>/`, and `curl htt
 - Back up the database and the `vault_key` Docker volume, together. The database holds every credential, sealed;
   the volume holds the master key that opens them. One without the other opens nothing, and a database restored
   from before the takeover holds no SSH key, so the executor makes a new one that every server then needs.
+- The `meili_data` volume needs no backup. Meilisearch holds only a copy of what the database holds, and the indexer
+  fills an empty one by itself. After you restore a database, run `make reindex`.
 - The `ssh_key` volume is empty after the takeover. It needs no backup any more.
 - After the upgrade, destroy the older backups of the `ssh_key` volume, which hold the platform's private key in
   clear, and of the database from before the upgrade, whose values the old `AUTH_SECRET_KEY` opens.
