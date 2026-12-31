@@ -19,8 +19,8 @@ def _settings(**tokens: str | None) -> Settings:
     return Settings(database_url=URL, **values)
 
 
-def test_five_good_tokens_pass():
-    assert CALLERS == ("backend", "collector", "logs", "gateway", "agent")
+def test_six_good_tokens_pass():
+    assert CALLERS == ("backend", "collector", "logs", "gateway", "agent", "indexer")
     check_vault_tokens(_settings())
 
 
@@ -32,7 +32,7 @@ def test_a_missing_token_stops_the_start(caller, token):
         check_vault_tokens(_settings(**{caller: token}))
 
 
-@pytest.mark.parametrize("caller", ["collector", "gateway", "agent"])
+@pytest.mark.parametrize("caller", ["collector", "gateway", "agent", "indexer"])
 def test_a_short_token_stops_the_start(caller):
     short = "s" * 31
     name = f"VAULT_TOKEN_{caller.upper()}"
@@ -42,7 +42,8 @@ def test_a_short_token_stops_the_start(caller):
 
 
 @pytest.mark.parametrize(
-    ("first", "second"), [("backend", "logs"), ("backend", "gateway"), ("logs", "gateway"), ("gateway", "agent")]
+    ("first", "second"),
+    [("backend", "logs"), ("backend", "gateway"), ("logs", "gateway"), ("gateway", "agent"), ("agent", "indexer")],
 )
 def test_two_equal_tokens_stop_the_start(first, second):
     same = "same-" + "x" * 32

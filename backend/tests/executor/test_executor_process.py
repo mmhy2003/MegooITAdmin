@@ -70,6 +70,7 @@ def test_health_needs_both_doors(monkeypatch: pytest.MonkeyPatch, down):
             {"vault_token_agent": "backend-" + "t" * 32},
             "VAULT_TOKEN_BACKEND and VAULT_TOKEN_AGENT must be different",
         ),
+        ({"vault_token_indexer": None}, "VAULT_TOKEN_INDEXER must be set, at least 32 characters"),
     ],
     ids=[
         "short-logs",
@@ -79,6 +80,7 @@ def test_health_needs_both_doors(monkeypatch: pytest.MonkeyPatch, down):
         "no-agent",
         "short-agent",
         "agent-equal-to-backend",
+        "no-indexer",
     ],
 )
 def test_main_exits_1_on_a_bad_vault_token(

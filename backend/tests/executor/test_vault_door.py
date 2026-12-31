@@ -31,6 +31,7 @@ from vault_door_helpers import (
     BACKEND_TOKEN,
     COLLECTOR_TOKEN,
     GATEWAY_TOKEN,
+    INDEXER_TOKEN,
     LOGS_TOKEN,
     RELAY_TOKEN,
     vault_app,
@@ -300,6 +301,7 @@ def test_the_allow_list():
         "gateway": {"model-key", "embedding-key", "group-redaction"},
         "agent": {"agent-key"},
         "relay": {"agent-key"},
+        "indexer": {"vault-redaction"},
     }
 
 
@@ -818,9 +820,9 @@ async def test_the_backend_redacts_each_form_of_the_servers_secrets(door, redact
         assert_no_form(value, logged, "a value is in a log record")
 
 
-@pytest.mark.parametrize("caller", ["collector", "logs", "gateway", "agent"])
+@pytest.mark.parametrize("caller", ["collector", "logs", "gateway", "agent", "indexer"])
 async def test_only_the_backend_may_ask_a_redaction(door, redaction_server, caller):
-    token = {**TOKENS, "gateway": GATEWAY_TOKEN, "agent": AGENT_TOKEN}[caller]
+    token = {**TOKENS, "gateway": GATEWAY_TOKEN, "agent": AGENT_TOKEN, "indexer": INDEXER_TOKEN}[caller]
 
     response = await door.post(REDACTIONS, json=_redaction(redaction_server, [DB_PASS.decode()]), headers=bearer(token))
 
@@ -944,6 +946,20 @@ async def test_a_vault_redaction_uses_every_secret(door, redaction_group, caplog
     assert "vault door: backend vault-redaction redacted" in caplog.text
 
 
+async def test_the_indexer_redacts_with_every_secret_of_the_vault(door, redaction_group):
+    response = await door.post(
+        REDACTIONS, json={"vault": True, "texts": SCOPE_TEXTS}, headers=bearer(INDEXER_TOKEN)
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "texts": ["g=[REDACTED:GROUP_KEY]", "p=[REDACTED:PLATFORM_KEY]", "e=[REDACTED:ELSEWHERE_KEY]"],
+        "markers": [1, 1, 1],
+    }
+    assert [tuple(row) for row in await opening_rows()] == [("vault-redaction", None, "indexer")]
+
+
 async def test_a_group_redaction_for_an_unknown_group_gives_404(door, redaction_group):
     body = {"server_group_id": str(uuid.uuid4()), "texts": ["text"]}
 
@@ -972,12 +988,13 @@ async def test_a_group_or_vault_redaction_without_secrets_records_nothing(door, 
 @pytest.mark.parametrize(
     ("caller", "kind"),
     [
-        *((caller, "group-redaction") for caller in ("collector", "logs", "agent", "relay")),
+        *((caller, "group-redaction") for caller in ("collector", "logs", "agent", "relay", "indexer")),
         *((caller, "vault-redaction") for caller in ("collector", "logs", "gateway", "agent", "relay")),
     ],
 )
 async def test_every_other_caller_is_refused_a_group_or_vault_redaction(door, redaction_group, caller, kind):
-    token = {**TOKENS, "gateway": GATEWAY_TOKEN, "agent": AGENT_TOKEN, "relay": RELAY_TOKEN}[caller]
+    others = {"gateway": GATEWAY_TOKEN, "agent": AGENT_TOKEN, "relay": RELAY_TOKEN, "indexer": INDEXER_TOKEN}
+    token = {**TOKENS, **others}[caller]
     scope = {"server_group_id": str(redaction_group)} if kind == "group-redaction" else {"vault": True}
 
     response = await door.post(
@@ -1062,9 +1079,9 @@ async def test_the_backend_gets_a_manifest_signed_and_the_opening_recorded(door,
     assert [tuple(row) for row in await opening_rows()] == [("audit-export-signature", export_key_row.id, "backend")]
 
 
-@pytest.mark.parametrize("caller", ["collector", "logs", "gateway", "agent"])
+@pytest.mark.parametrize("caller", ["collector", "logs", "gateway", "agent", "indexer"])
 async def test_every_other_caller_is_refused_a_signature(door, export_key_row, caller):
-    token = {**TOKENS, "gateway": GATEWAY_TOKEN, "agent": AGENT_TOKEN}[caller]
+    token = {**TOKENS, "gateway": GATEWAY_TOKEN, "agent": AGENT_TOKEN, "indexer": INDEXER_TOKEN}[caller]
 
     response = await door.post(SIGNATURE, json=_asked(_manifest(export_key_row.id)), headers=bearer(token))
 

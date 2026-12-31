@@ -102,6 +102,7 @@ from vault_door_helpers import (
     BACKEND_TOKEN,
     COLLECTOR_TOKEN,
     GATEWAY_TOKEN,
+    INDEXER_TOKEN,
     LOGS_TOKEN,
     caller_door,
     open_column,
@@ -627,7 +628,8 @@ async def test_no_canary_leaks_through_any_feature(
     assert output == "[REDACTED:CANARY_SECRET]\n"
     assert any(table == "executions" for table, _ in await PLACE["tables"](seen))
 
-    # 10. Every opening the collector, the logs worker, the gateway and the agent worker may not ask, each refused.
+    # 10. Every opening the collector, the logs worker, the gateway, the agent worker and the indexer may
+    # not ask, each refused.
     asks = {
         "ssh-key": None,
         "desktop-password": {"account_id": str(account_id)},
@@ -644,6 +646,7 @@ async def test_no_canary_leaks_through_any_feature(
         ("logs", LOGS_TOKEN, {"ssh-key"}),
         ("gateway", GATEWAY_TOKEN, {"model-key", "embedding-key"}),
         ("agent", AGENT_TOKEN, {"agent-key"}),
+        ("indexer", INDEXER_TOKEN, set()),
     )
     for caller, token, allowed in callers_allowed:
         async with vault_client(app, token) as client:

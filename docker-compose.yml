@@ -169,6 +169,7 @@ services:
       VAULT_TOKEN_LOGS: ${VAULT_TOKEN_LOGS:?VAULT_TOKEN_LOGS is not set. Run make up or see .env.example}
       VAULT_TOKEN_GATEWAY: ${VAULT_TOKEN_GATEWAY:?VAULT_TOKEN_GATEWAY is not set. Run make up or see .env.example}
       VAULT_TOKEN_AGENT: ${VAULT_TOKEN_AGENT:?VAULT_TOKEN_AGENT is not set. Run make up or see .env.example}
+      VAULT_TOKEN_INDEXER: ${VAULT_TOKEN_INDEXER:?VAULT_TOKEN_INDEXER is not set. Run make up or see .env.example}
     volumes:
       # The vault's master key, made at the first start. Back it up: a lost key loses every stored secret.
       - vault_key:/var/lib/megooitadmin/vault

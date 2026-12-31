@@ -567,19 +567,23 @@ VAULT_TOKENS = {
     "logs": "VAULT_TOKEN_LOGS",
     "gateway": "VAULT_TOKEN_GATEWAY",
     "agent": "VAULT_TOKEN_AGENT",
+    "indexer": "VAULT_TOKEN_INDEXER",
 }
 
 
 def test_each_caller_holds_only_its_own_vault_token():
     # Names and booleans only, so a failure never prints a token.
+    services = _model()["services"]
     for service, name in VAULT_TOKENS.items():
+        if service == "indexer" and service not in services:
+            continue  # The executor knows its token before the stack runs the service.
         variables = _environ_of(service)
         assert (variables.get("VAULT_TOKEN") == _env(name)) is True, service
         assert variables.get("VAULT_DOOR_URL") == "http://vault-door:8101", service
         assert not {variable for variable in variables if variable.startswith("VAULT_TOKEN_")}, service
 
 
-def test_only_the_executor_holds_the_five_vault_tokens():
+def test_only_the_executor_holds_the_six_vault_tokens():
     variables = _environ_of("executor")
     for name in VAULT_TOKENS.values():
         assert (variables.get(name) == _env(name)) is True, name

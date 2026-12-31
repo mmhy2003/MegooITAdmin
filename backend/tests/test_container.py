@@ -169,6 +169,7 @@ VAULT_TOKENS = {
     "VAULT_TOKEN_LOGS": "image-vault-logs-token-not-a-secret-0001",
     "VAULT_TOKEN_GATEWAY": "image-vault-gateway-token-not-a-secret",
     "VAULT_TOKEN_AGENT": "image-vault-agent-token-not-a-secret-0001",
+    "VAULT_TOKEN_INDEXER": "image-vault-indexer-token-not-a-secret",
 }
 
 

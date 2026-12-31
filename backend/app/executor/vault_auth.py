@@ -1,5 +1,5 @@
 """The vault door's tokens: each caller sends `Authorization: Bearer <its own token>`, and the token tells the executor
-which caller asks. The executor refuses to start unless the five required ones are set, the relay's is unset or long
+which caller asks. The executor refuses to start unless the six required ones are set, the relay's is unset or long
 enough, and all are different. Its messages name a variable, never a value."""
 
 import hmac
@@ -15,7 +15,7 @@ from app.executor.auth import MIN_TOKEN
 
 logger = logging.getLogger("app.executor.vault")
 
-CALLERS = ("backend", "collector", "logs", "gateway", "agent")
+CALLERS = ("backend", "collector", "logs", "gateway", "agent", "indexer")
 # Callers whose token may be unset: then the door knows no such caller.
 OPTIONAL_CALLERS = ("relay",)
 
@@ -25,7 +25,7 @@ def _variable(caller: str) -> str:
 
 
 def _tokens(settings: Settings) -> dict[str, str]:
-    """The tokens the door knows: the five required ones, and each optional one that is set and not empty."""
+    """The tokens the door knows: the six required ones, and each optional one that is set and not empty."""
     tokens = {caller: getattr(settings, f"vault_token_{caller}") for caller in CALLERS}
     for caller in OPTIONAL_CALLERS:
         if token := getattr(settings, f"vault_token_{caller}"):
