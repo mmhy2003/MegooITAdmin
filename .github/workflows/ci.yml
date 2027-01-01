@@ -24,9 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     # The desktop tests open real RDP and VNC desktops through guacd, several seconds each. Each pytest-xdist worker
     # starts its own test set (test-1 … test-7 in megoocolab.toml); on this 4-CPU runner -n auto means 4 workers. The
-    # suite's 8,321 tests need about 32 minutes here, set-up included (22 to 25 before the search tests), and the limit
-    # leaves room for a slow runner. On the 32-CPU workstation, shared with other work, -n auto (8 workers) took 32 too.
-    timeout-minutes: 45
+    # job has taken 38 minutes here with 8,321 tests (22 to 25 before the search tests), and the limit leaves room for
+    # a slow runner. On the 32-CPU workstation, shared with other work, -n auto (8 workers) took 32 minutes.
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: backend
