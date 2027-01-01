@@ -198,7 +198,8 @@ Run these before any merge:
   entry. The text of an entry given to an agent is in no log, event or answer of the chat's API. The words of every
   entry's search vector are one of its places to look. It also asks every opening the collector, the logs worker, the
   gateway, the agent worker and the indexer may not ask. It then works the search outbox off as the indexer does, and
-  each of the seven search indexes must hold a document. It finds no form of any canary in any table, any document of
+  each of the seven search indexes must hold a document. An Owner then searches `/api/search`: a word beside an indexed
+  secret brings back its marker, never its value. It finds no form of any canary in any table, any document of
   any search index (one being built included), audit event, log record, API answer, vault door refusal, prompt sent to
   an agent's model, transcript row, session socket message, Valkey key or message, and no file in the old SSH key
   folder; the provider key reaches the model only in the Authorization header, and through the model relay it leaves the
