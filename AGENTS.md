@@ -298,6 +298,8 @@ indexer (`backend/app/indexer`) builds the document from the current rows.
   4. The migration: the triggers (`search_outbox_add`, see 0043) for every column a document shows, with `hide` on a
      change that takes rights away; `SELECT` for `megooitadmin_indexer` on the columns the builder reads, and no other;
      and `search_outbox_entity_check` with the new entity, which also joins `ENTITIES` in `app/search/models.py`.
+  5. The answer of `GET /api/search`: the entity in `SearchType` in `app/search/schemas.py`, and the fields a result
+     shows in `DETAILS` in `app/search/results.py`. No other field of the document leaves the backend.
 - **What fails when a part is missing** (`backend/tests/`):
   - The trigger: `test_every_table_the_indexer_reads_has_a_trigger` in `indexer/test_triggers.py`, unless
     `UNTRIGGERED` there says why the table needs none. A trigger without a case fails
@@ -307,6 +309,7 @@ indexer (`backend/app/indexer`) builds the document from the current rows.
   - The reader rule: `indexer/test_readers_match_pages.py` compares each index with what its page opens. An index
     without a page there, or an entity without a document in its world, fails too.
   - The entity's life: `indexer/test_outbox.py` wants each entity of `INDEX_OF` added, changed and deleted.
+  - The answer: `search/test_results.py` wants `SearchType`, `DETAILS` and `INDEX_OF` to name the same types.
   - A new index: `search/test_indexes.py` lists the seven names, and the canary suite wants a document in each.
   - No test notices a table that none of these parts names. Decide in the design whether search shows it.
 - **Raise an index's `version`** in `app/search/indexes.py` whenever its settings or its documents change, the reader

@@ -55,6 +55,8 @@ from app.remote.router import router as remote_router
 from app.remote.sessions import close_stale
 from app.remote.terminal import router as terminal_router
 from app.remote.watch import router as watch_router
+from app.search.router import close_search_client
+from app.search.router import router as search_router
 from app.users.router import router as users_router
 from app.vault import reseal
 from app.vault.router import router as secrets_router
@@ -117,6 +119,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     running.cancel()
                     with suppress(asyncio.CancelledError):
                         await running
+            await close_search_client(app)
 
     app = FastAPI(
         title="MegooITAdmin",
@@ -157,6 +160,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(alerts_router)
     api.include_router(secrets_router)
     api.include_router(kb_router)
+    api.include_router(search_router)
     api.include_router(server_alerts_router)
     api.include_router(notification_email_router)
     api.include_router(notification_channels_router)

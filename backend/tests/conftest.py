@@ -7,8 +7,9 @@ TEST_DATABASE_EXECUTOR_URL, the executor role's URL, TEST_DATABASE_GATEWAY_URL, 
 TEST_DATABASE_AGENT_URL, the agent worker's role's URL, TEST_DATABASE_RELAY_URL, the model relay's role's URL, and
 TEST_DATABASE_INDEXER_URL, the indexer's role's URL.
 The set also starts Valkey and sets TEST_VALKEY_URL, passed on as VALKEY_URL, and Meilisearch with TEST_MEILI_URL and
-TEST_MEILI_MASTER_KEY, which the meili_master fixture reads. Under -n, worker gwK first takes the variables of its own
-extra set test-K (see worker_sets.py), so it reads that set's TEST_* instead.
+TEST_MEILI_MASTER_KEY, which the meili_master fixture reads. The app gets MEILI_URL and, as MEILI_KEY, the search key
+worked out of that master key, as the entrypoint does. Under -n, worker gwK first takes the variables of its own extra
+set test-K (see worker_sets.py), so it reads that set's TEST_* instead.
 """
 
 import os
@@ -125,6 +126,11 @@ def pytest_configure(config: pytest.Config) -> None:
     os.environ["GUACD_PORT"] = _required("TEST_GUACD_PORT")
     # Each run keeps its desktops' drive folders in a fresh directory.
     os.environ["DESKTOP_DRIVE_DIR"] = tempfile.mkdtemp(prefix="megooitadmin-drive-")
+    # The app searches the test set's Meilisearch with the search key alone, as the image's entrypoint sets it up.
+    from app.search.keys import SEARCH, value
+
+    os.environ["MEILI_URL"] = os.environ["TEST_MEILI_URL"]
+    os.environ["MEILI_KEY"] = value(os.environ["TEST_MEILI_MASTER_KEY"], SEARCH)
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
@@ -705,7 +711,11 @@ async def api(clean_auth, clock, vault_door):
     from httpx import ASGITransport, AsyncClient
 
     from app.main import create_app
+    from app.search.router import close_search_client
 
-    transport = ASGITransport(app=create_app(), client=("127.0.0.1", 50000))
+    app = create_app()
+    transport = ASGITransport(app=app, client=("127.0.0.1", 50000))
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+    # The transport runs no lifespan, which closes the client otherwise.
+    await close_search_client(app)
