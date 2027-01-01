@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.indexer import documents
 from app.indexer.rebuild import Rebuilder
 from app.search.client import Meili
-from app.search.indexes import INDEXES
+from app.search.indexes import INDEX_OF, INDEXES
 from app.search.models import EXPANDING, SearchIndex, SearchOutbox
 from app.vault.models import Secret
 
@@ -89,7 +89,7 @@ class Nightly:
                 expected = await documents.count(db, name, now)
                 rows = select(SearchOutbox.entity).distinct().where(SearchOutbox.done_at.is_(None))
                 waiting = set(await db.scalars(rows))
-            own = {entity for entity, index in documents.INDEX_OF.items() if index == name}
+            own = {entity for entity, index in INDEX_OF.items() if index == name}
             if held != expected and not waiting & {*own, *EXPANDING}:
                 differing.append(name)
         return differing

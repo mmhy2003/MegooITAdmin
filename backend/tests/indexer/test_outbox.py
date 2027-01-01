@@ -17,7 +17,7 @@ from kb_helpers import draft, person_author, save_as
 from app.indexer import documents
 from app.indexer import outbox as outbox_module
 from app.kb import service
-from app.search.indexes import INDEXES, next_name
+from app.search.indexes import INDEX_OF, INDEXES, next_name
 
 VALUE = b"Tr0ub4dor-and-3-horses"
 
@@ -115,7 +115,7 @@ LIVES = [
 
 @pytest.mark.parametrize("life", LIVES, ids=lambda life: life.entity)
 async def test_an_item_added_changed_and_deleted(worker, life):
-    index = documents.INDEX_OF[life.entity]
+    index = INDEX_OF[life.entity]
 
     item = str(await life.add())
     await drained(worker)
@@ -141,7 +141,7 @@ async def test_an_audit_event_is_found_by_its_number(worker):
 
 
 def test_every_entity_has_a_life():
-    assert {life.entity for life in LIVES} | {"audit_event"} == set(documents.INDEX_OF)
+    assert {life.entity for life in LIVES} | {"audit_event"} == set(INDEX_OF)
 
 
 async def test_nothing_due_takes_no_row(worker):

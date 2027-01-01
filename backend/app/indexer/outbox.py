@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.indexer import documents
 from app.search.client import Meili, MeiliRefused, MeiliUnavailable, TaskFailed
-from app.search.indexes import next_name
+from app.search.indexes import INDEX_OF, next_name
 from app.search.models import EXPANDING
 from app.vault.crypto import VaultError
 
@@ -97,7 +97,7 @@ class Outbox:
         indexes: dict[str, list[Item]] = defaultdict(list)
         for item in rows:
             if item not in batch.closed or item in hidden:
-                indexes[documents.INDEX_OF[item[0]]].append(item)
+                indexes[INDEX_OF[item[0]]].append(item)
         for index, items in indexes.items():
             await self._work_off(batch, index, items)
         return len(due)

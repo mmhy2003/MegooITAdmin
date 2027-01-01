@@ -26,13 +26,13 @@ from app.audit.reading import scope
 from app.auth.models import User
 from app.core.db import SessionLocal
 from app.indexer import documents
-from app.indexer.documents import INDEX_OF, Draft
+from app.indexer.documents import Draft
 from app.inventory.models import ServerGroup
 from app.inventory.servers import list_servers
 from app.kb import service
 from app.kb.models import KbEntry
 from app.remote.models import RemoteSession
-from app.search.indexes import INDEXES
+from app.search.indexes import INDEX_OF, INDEXES
 from app.search.readers import tokens_of
 from app.vault.secrets import list_secrets
 

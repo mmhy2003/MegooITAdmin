@@ -290,9 +290,9 @@ indexer (`backend/app/indexer`) builds the document from the current rows.
 
 - **To index a new table**, change these together:
   1. The index: a new kind of item (an entity) joins an index of `INDEXES` in `app/search/indexes.py`, or gets a new
-     one there.
-  2. The builder: a function in `app/indexer/documents.py`, and the entity in `INDEX_OF`, `BUILDERS`, `_KEYS` and, when
-     not every row has a document, `_all`.
+     one there. `INDEX_OF` in the same file names the entity's index.
+  2. The builder: a function in `app/indexer/documents.py`, and the entity in `BUILDERS`, `_KEYS` and, when not every
+     row has a document, `_all`.
   3. The reader rule: a function in `app/search/readers.py` that names who may find the document. It follows the rule
      of the item's page. When a page's rule changes, change it here too.
   4. The migration: the triggers (`search_outbox_add`, see 0043) for every column a document shows, with `hide` on a

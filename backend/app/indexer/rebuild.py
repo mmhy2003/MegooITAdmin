@@ -19,7 +19,7 @@ from app.indexer import documents
 from app.indexer.outbox import VAULT_UNAVAILABLE
 from app.search.actions import reindexed
 from app.search.client import Meili, MeiliError, MeiliMissing, MeiliRefused, MeiliUnavailable, TaskFailed
-from app.search.indexes import INDEXES, Index, next_name
+from app.search.indexes import INDEX_OF, INDEXES, Index, next_name
 from app.search.models import SearchIndex, SearchOutbox, SearchRebuild
 from app.vault.crypto import VaultError
 
@@ -152,7 +152,7 @@ class Rebuilder:
             ).one_or_none()
         if row is None:
             return None
-        queue = [(entity, None) for entity, index in documents.INDEX_OF.items() if index in row.indexes]
+        queue = [(entity, None) for entity, index in INDEX_OF.items() if index in row.indexes]
         return Build(row.id, row.reason, row.asked_by, tuple(row.indexes), row.started_at, queue, monotonic())
 
     async def _prepare(self, build: Build) -> None:
@@ -178,7 +178,7 @@ class Rebuilder:
     async def _write_page(self, build: Build) -> None:
         """The next page of the first entity in the queue."""
         entity, after = build.queue[0]
-        index = documents.INDEX_OF[entity]
+        index = INDEX_OF[entity]
         async with self._sessions() as db:
             ids = await documents.page(db, entity, after, PAGE, build.began)
             drafts = await documents.build(db, entity, ids, build.began) if ids else {}
