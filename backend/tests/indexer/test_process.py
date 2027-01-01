@@ -21,6 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from vault_door_helpers import INDEXER_TOKEN, vault_app
 
+from app.audit import AuditChainBusy
 from app.core.config import get_settings
 from app.indexer import __main__ as process
 from app.indexer import health, start
@@ -257,6 +258,7 @@ async def test_the_indexer_does_not_run_without_its_own_key(heartbeat):
         VaultUnavailable("the vault door did not answer"),
         OperationalError("SELECT 1", {}, Exception("the server closed the connection")),
         ConnectionRefusedError(),
+        AuditChainBusy("the audit chain stayed locked for 5s"),
     ],
     ids=lambda error: type(error).__name__,
 )

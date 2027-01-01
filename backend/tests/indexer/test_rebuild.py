@@ -23,7 +23,7 @@ from indexer_helpers import (
 )
 from sqlalchemy import select, text
 
-from app.audit import ActorType, Result
+from app.audit import ActorType, AuditChainBusy, Result
 from app.indexer import rebuild
 from app.search.actions import SEARCH_REINDEXED
 from app.search.client import MeiliMissing, MeiliUnavailable
@@ -291,6 +291,54 @@ async def test_a_swap_whose_answer_is_lost_is_never_sent_again(rebuilder, swaps,
     [request] = await requests()
     assert (request.state, request.error) == (("done", None) if applied else ("failed", "swap_not_applied"))
     assert await found("servers", "") == ({group} if applied else set())
+
+
+async def test_a_busy_audit_chain_after_the_swap_leaves_the_build_to_the_next_step(
+    rebuilder, search, swaps, monkeypatch
+):
+    """The swap is live by then, but its transaction is undone: the same build ends later, without a second swap."""
+    group = str((await make_group("Web")).id)
+    real_record, tries = rebuild.record, []
+
+    async def busy_once(db, event):
+        tries.append(event.action)
+        if len(tries) == 1:
+            raise AuditChainBusy("the audit chain stayed locked for 5s")
+        return await real_record(db, event)
+
+    async def applied(pairs, real) -> int:
+        return await real(pairs)
+
+    calls = swaps(applied)
+    monkeypatch.setattr(rebuild, "SWAP_WITHIN", 60.0)  # this swap is a real one
+    monkeypatch.setattr(rebuild, "record", busy_once)
+    await rebuilder.ask("drift", ["servers", "kb"])
+    with pytest.raises(AuditChainBusy):
+        await ended(rebuilder)
+
+    [request] = await requests()
+    assert (request.state, request.finished_at) == ("running", None)
+    assert await kept() == {}
+    assert await events(SEARCH_REINDEXED) == []
+    assert await found("servers", "") == {group}
+    assert rebuilder.beside == {"servers", "kb"}  # the old indexes still get the changes
+
+    assert await rebuilder.step()
+
+    [again] = await requests()
+    assert (again.id, again.state, again.error) == (request.id, "done", None)
+    assert again.started_at == request.started_at
+    assert calls == [[("servers", "servers_next"), ("kb", "kb_next")]]
+    [event] = await events(SEARCH_REINDEXED)
+    assert event.result == Result.SUCCESS
+    live = await created_at(search)
+    assert {name: row.index_created_at for name, row in (await kept()).items()} == {
+        name: live[name] for name in ("servers", "kb")
+    }
+    assert await found("servers", "") == {group}
+    assert await leftovers(search) == []
+    assert rebuilder.beside == frozenset()
+    assert not await rebuilder.step()
 
 
 async def test_old_indexes_that_cannot_be_deleted_do_not_fail_a_rebuild_that_is_live(rebuilder, search, monkeypatch):

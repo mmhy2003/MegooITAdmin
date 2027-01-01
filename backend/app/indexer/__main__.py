@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
+from app.audit import AuditChainBusy
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.indexer.nightly import Nightly
@@ -65,7 +66,7 @@ async def work(
                 await nightly.step(datetime.now(UTC))
         except MeiliForbidden:
             raise
-        except (MeiliError, VaultError, SQLAlchemyError, OSError) as error:
+        except (MeiliError, VaultError, SQLAlchemyError, AuditChainBusy, OSError) as error:
             logger.warning("The indexer's turn failed (%s), trying again", type(error).__name__)
         pulse.turned = time.monotonic()
         if not busy:
