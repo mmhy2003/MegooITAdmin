@@ -19,6 +19,7 @@ from app.approvals.sweeper import ApprovalSweeper
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.checks.router import router as checks_router
+from app.core.access_log import hide_search_text_in_access_log
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.decision.router import router as decision_model_router
@@ -65,6 +66,8 @@ logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    # Uvicorn sets up its logging before it imports the app, so the filter is there before the first request.
+    hide_search_text_in_access_log()
     settings = settings or get_settings()
     # Caddy forwards /api/* unchanged, and nothing is served outside /api, the docs included. The docs are open to
     # anyone who reaches them, so they are served only on request (decision 20).
