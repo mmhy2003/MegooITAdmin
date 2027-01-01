@@ -126,6 +126,8 @@ returns once the app answers. It pulls only images that are missing. The app is 
 
 - Run `git pull` first, so the Compose file and the images belong to the same release.
 - `make upgrade` pulls every image of the stack, Caddy and the database included, and restarts what changed.
+  It always starts a new Caddy container last, so Caddy reads the `caddy/Caddyfile` of the release. Open pages lose
+  their connection for a moment.
   It also pulls the Valkey image and creates its `valkey_data` volume the first time, and starts the collector,
   so nobody has to act.
 - It also adds `POSTGRES_LOGS_PASSWORD` to `.env` when it is missing and starts the `logs` service, so nobody has

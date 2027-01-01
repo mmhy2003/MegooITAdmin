@@ -11,6 +11,7 @@ import pytest
 
 MAKEFILE = Path(__file__).resolve().parents[2] / "Makefile"
 UP = "up -d --wait --wait-timeout 300 --remove-orphans"
+NEW_CADDY = "up -d --wait --wait-timeout 300 --no-deps --force-recreate caddy"
 UP_BUILD = "up -d --build --wait --wait-timeout 300"
 TARGETS = ["up", "upgrade", "down", "logs", "migrate", "shell-backend", "migration", "test", "test-security", "release-check", "setup-code", "reset-mfa", "reset-password", "ssh-public-key", "ssh-commands-key", "reindex", "fake-server-swap"]
 STACK_FILES = (
@@ -75,6 +76,13 @@ def test_upgrade_completes_env_then_pulls_then_restarts_the_real_instance(workdi
     out = result.stdout
     assert out.index("/dev/urandom") < out.index("docker compose pull") < out.index(f"docker compose {UP}")
     assert not (workdir / ".env").exists()
+
+
+def test_upgrade_ends_with_a_new_caddy_container_that_reads_the_pulled_caddyfile(workdir):
+    # Compose sees no change when only the content of a mounted file is new, so Caddy would keep its old settings.
+    result = make(workdir, "-n", "upgrade")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-2:] == [f"docker compose {UP}", f"docker compose {NEW_CADDY}"]
 
 
 @pytest.mark.parametrize("stack", ["dev", "e2e"])
