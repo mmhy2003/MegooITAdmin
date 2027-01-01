@@ -12,7 +12,10 @@ from indexer_helpers import requests
 from app.search import cli
 from app.search.indexes import INDEXES
 
-PROGRESS = "UPDATE search_rebuilds SET state = :state, progress = CAST(:progress AS jsonb), error = :error"
+PROGRESS = (
+    "UPDATE search_rebuilds SET state = :state, progress = CAST(:progress AS jsonb), error = :error"
+    " WHERE reason = :reason"
+)
 
 
 class StandIn:
@@ -22,13 +25,17 @@ class StandIn:
         self.now = 1000.0
         self.slept: list[float] = []
         self.changes: list[tuple[str, dict, str | None]] = []
+        self.earlier: list[tuple[str, dict, str | None]] = []  # of an earlier rebuild, before those of the request
 
     async def sleep(self, seconds: float) -> None:
         self.slept.append(seconds)
         self.now += seconds
-        if self.changes:
-            state, progress, error = self.changes.pop(0)
-            await as_role(PROGRESS, {"state": state, "progress": json.dumps(progress), "error": error})
+        reason, changes = ("first_start", self.earlier) if self.earlier else ("command", self.changes)
+        if changes:
+            state, progress, error = changes.pop(0)
+            await as_role(
+                PROGRESS, {"state": state, "progress": json.dumps(progress), "error": error, "reason": reason}
+            )
 
 
 @pytest.fixture
@@ -99,6 +106,45 @@ async def test_a_long_rebuild_that_begins_again_has_another_60_seconds(indexer, 
     assert await cli.reindex() == 0
 
     assert capsys.readouterr().out.splitlines()[-1] == "Rebuilt 7 indexes."
+
+
+async def an_earlier_rebuild_runs() -> None:
+    await as_role(
+        "INSERT INTO search_rebuilds (asked_by, reason, indexes, state, progress)"
+        " VALUES ('indexer', 'first_start', ARRAY['servers'], 'running', '{\"servers\": [0, 90]}')"
+    )
+
+
+async def test_a_request_waits_for_an_earlier_rebuild_that_goes_on(indexer, capsys):
+    await an_earlier_rebuild_runs()
+    indexer.earlier = [("running", {"servers": [second // 30, 90]}, None) for second in range(150)]
+    indexer.earlier.append(("done", {"servers": [90, 90]}, None))
+    indexer.changes = [("waiting", {}, None)] * 30 + [("done", {"servers": [120, 120]}, None)]
+
+    assert await cli.reindex() == 0
+
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == [
+        "Waiting for the indexer...",
+        "An earlier rebuild is still going on. This one begins after it.",
+        "servers: 120 of 120",
+        "Rebuilt 7 indexes.",
+    ]
+    assert captured.err == ""
+
+
+async def test_an_earlier_rebuild_that_stands_still_for_60_seconds_ends_the_wait(indexer, capsys):
+    """An indexer that was stopped leaves its rebuild running, so the command must not wait for it without end."""
+    await an_earlier_rebuild_runs()
+    indexer.earlier = [("running", {"servers": [40, 90]}, None)]
+
+    assert await cli.reindex() == 1
+
+    assert sum(indexer.slept) == 61
+    assert capsys.readouterr().err.splitlines() == [
+        "An earlier rebuild has not moved on for 60 seconds. Is the indexer running? See make logs.",
+        "The request stays: the indexer rebuilds once it runs.",
+    ]
 
 
 async def test_each_line_is_shown_at_once(indexer, monkeypatch):

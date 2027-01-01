@@ -140,9 +140,12 @@ async def test_the_start_waits_for_meilisearch_and_keeps_the_heartbeat_fresh(mei
 
 
 @asynccontextmanager
-async def started(heartbeat: Path, module: str = "app.indexer.start", **variables: str | None):
-    """The process, and a function that returns what it printed so far. It gets the variables of its container, with
-    `variables` over them (None leaves one out), and none of the tests' own."""
+async def started(
+    heartbeat: Path, module: str = "app.indexer.start", *, code: str | None = None, **variables: str | None
+):
+    """The process, and a function that returns what it printed so far. It runs `module`, or `code` in its place. It
+    gets the variables of its container, with `variables` over them (None leaves one out), and none of the tests'
+    own."""
     env = {
         name: held
         for name, held in os.environ.items()
@@ -159,7 +162,8 @@ async def started(heartbeat: Path, module: str = "app.indexer.start", **variable
     printed = heartbeat.with_name("printed")
     with printed.open("wb") as output:
         child = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", module, cwd=BACKEND, env=env, stdout=output, stderr=output
+            sys.executable, *(("-m", module) if code is None else ("-c", code)),
+            cwd=BACKEND, env=env, stdout=output, stderr=output,
         )
     try:
         yield child, printed.read_text
@@ -240,6 +244,30 @@ async def test_a_start_that_waits_for_meilisearch_is_healthy_and_ends_on_sigterm
         child.send_signal(signal.SIGTERM)
         assert await asyncio.wait_for(child.wait(), 10) == 0
         assert "Traceback" not in printed()
+
+
+# The start, whose first attempt to connect gets SIGTERM in the middle and then never ends.
+STOPPED_WHILE_CONNECTING = """
+import asyncio, os, signal
+from app.indexer import start
+
+async def sock_connect(self, sock, address):
+    print("connecting", flush=True)
+    os.kill(os.getpid(), signal.SIGTERM)
+    await asyncio.sleep(3600)
+
+asyncio.SelectorEventLoop.sock_connect = sock_connect
+start.main()
+"""
+
+
+async def test_a_start_ends_on_sigterm_in_the_middle_of_a_connection_attempt(heartbeat):
+    # An exception raised there, as by sys.exit() in a signal handler, goes through the libraries' own error handling.
+    async with started(heartbeat, code=STOPPED_WHILE_CONNECTING, MEILI_URL="http://127.0.0.1:9") as (child, printed):
+        await until(is_healthy(heartbeat))
+        status = await asyncio.wait_for(child.wait(), 5)  # the attempt itself would time out after 10 seconds
+
+        assert (status, printed()) == (0, "connecting\n")
 
 
 async def test_the_indexer_does_not_run_without_its_own_key(heartbeat):

@@ -48,22 +48,35 @@ def main() -> None:
         if not os.environ.get(name):
             print(f"{name} is not set", file=sys.stderr)
             sys.exit(1)
-    # The container's first process ignores SIGTERM unless it says what to do.
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     url, master_key = os.environ["MEILI_URL"], os.environ["MEILI_MASTER_KEY"]
 
-    async def run() -> None:
+    async def run() -> bool:
+        """True once the keys exist, False when SIGTERM came first."""
+        # The container's first process ignores SIGTERM unless it says what to do. The loop only notes it, as an
+        # exception raised by a signal handler could come up inside a library, which may change or lose it.
+        stop = asyncio.Event()
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
         meili = Meili(url, master_key)
+        waiting = asyncio.create_task(wait_for_keys(meili, Path(get_settings().indexer_heartbeat_file)))
+        stopped = asyncio.create_task(stop.wait())
         try:
-            await wait_for_keys(meili, Path(get_settings().indexer_heartbeat_file))
+            await asyncio.wait([waiting, stopped], return_when=asyncio.FIRST_COMPLETED)
+            if waiting.done():
+                waiting.result()  # raises what ended it
         finally:
+            for task in (waiting, stopped):
+                task.cancel()
+            await asyncio.gather(waiting, stopped, return_exceptions=True)
             await meili.close()
+        return not stop.is_set()
 
     try:
-        asyncio.run(run())
+        ready = asyncio.run(run())
     except MeiliForbidden:
         print("Meilisearch refused MEILI_MASTER_KEY: restart meilisearch, backend and indexer", file=sys.stderr)
         sys.exit(1)
+    if not ready:
+        sys.exit(0)
 
     environment = {name: held for name, held in os.environ.items() if name != "MEILI_MASTER_KEY"}
     environment["MEILI_KEY"] = value(master_key, INDEXER)
