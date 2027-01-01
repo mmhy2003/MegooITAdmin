@@ -58,6 +58,12 @@ services:
       DATABASE_GATEWAY_URL: postgresql+asyncpg://megooitadmin_gateway:${POSTGRES_GATEWAY_PASSWORD:?POSTGRES_GATEWAY_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
       # The same for the agent worker's role.
       DATABASE_AGENT_URL: postgresql+asyncpg://megooitadmin_agent:${POSTGRES_AGENT_PASSWORD:?POSTGRES_AGENT_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
+      # The same for the indexer's role.
+      DATABASE_INDEXER_URL: postgresql+asyncpg://megooitadmin_indexer:${POSTGRES_INDEXER_PASSWORD:?POSTGRES_INDEXER_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
+      # The search index. The backend does not wait for it: the app works while search is down. The entrypoint works
+      # the search key out of the master key, then unsets the master key before the server starts.
+      MEILI_URL: http://meilisearch:7700
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:?MEILI_MASTER_KEY is not set. Run make up or see .env.example}
       # Optional: only the re-seal of the values encrypted before the vault reads it, once (app/vault/reseal.py).
       AUTH_SECRET_KEY: ${AUTH_SECRET_KEY:-}
       SESSION_IDLE_MINUTES: ${SESSION_IDLE_MINUTES:-60}
@@ -154,7 +160,8 @@ services:
     # servers, the backend and the workers could reach it too. Only the gateway calls it, with EXECUTOR_TOKEN, which
     # make up writes. Its second door, the vault door, listens only on its vault address (the alias
     # vault-door, port 8101): the backend, the collector, the logs worker, the gateway and the agent worker ask it to
-    # open their credentials, each with its own token, and it answers each only what that caller may have.
+    # open their credentials and the indexer to redact texts, each with its own token, and it answers each only what
+    # that caller may have.
     image: ghcr.io/mmhy2003/megooitadmin-backend:${MEGOOITADMIN_VERSION:-latest}
     restart: unless-stopped
     entrypoint: ["python", "-m", "app.executor"]
@@ -169,6 +176,7 @@ services:
       VAULT_TOKEN_LOGS: ${VAULT_TOKEN_LOGS:?VAULT_TOKEN_LOGS is not set. Run make up or see .env.example}
       VAULT_TOKEN_GATEWAY: ${VAULT_TOKEN_GATEWAY:?VAULT_TOKEN_GATEWAY is not set. Run make up or see .env.example}
       VAULT_TOKEN_AGENT: ${VAULT_TOKEN_AGENT:?VAULT_TOKEN_AGENT is not set. Run make up or see .env.example}
+      VAULT_TOKEN_INDEXER: ${VAULT_TOKEN_INDEXER:?VAULT_TOKEN_INDEXER is not set. Run make up or see .env.example}
     volumes:
       # The vault's master key, made at the first start. Back it up: a lost key loses every stored secret.
       - vault_key:/var/lib/megooitadmin/vault
@@ -260,6 +268,35 @@ services:
       test: ["CMD", "python", "-m", "app.agents.worker.health"]
       <<: *healthcheck-timing
 
+  indexer:
+    # The backend's image with another command: it reads the changes the database's triggers noted, redacts each text
+    # through the vault door and writes it to Meilisearch. It works its own key out of the master key at the start and
+    # drops the master key before it works. Run one indexer: a second one waits for the first.
+    image: ghcr.io/mmhy2003/megooitadmin-backend:${MEGOOITADMIN_VERSION:-latest}
+    restart: unless-stopped
+    entrypoint: ["python", "-m", "app.indexer.start"]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://megooitadmin_indexer:${POSTGRES_INDEXER_PASSWORD:?POSTGRES_INDEXER_PASSWORD is not set. Run make up or see .env.example}@db:5432/megooitadmin
+      MEILI_URL: http://meilisearch:7700
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:?MEILI_MASTER_KEY is not set. Run make up or see .env.example}
+      # The indexer's own token for the executor's vault door, which only redacts texts for it.
+      VAULT_TOKEN: ${VAULT_TOKEN_INDEXER:?VAULT_TOKEN_INDEXER is not set. Run make up or see .env.example}
+      VAULT_DOOR_URL: http://vault-door:8101
+    networks: [core, vault]
+    depends_on:
+      # A healthy backend has run the migrations and set this role's password.
+      backend:
+        condition: service_healthy
+      # The executor's vault door redacts each text.
+      executor:
+        condition: service_healthy
+      meilisearch:
+        condition: service_healthy
+    healthcheck:
+      # Passes while the indexer's loop beat within the last 30 seconds, also while Meilisearch is down.
+      test: ["CMD", "python", "-m", "app.indexer.health"]
+      <<: *healthcheck-timing
+
   guacd:
     # Only the daemon that opens RDP and VNC desktops for the backend, not the Guacamole web app. guacd takes
     # passwords and connection parameters without authentication, so it publishes no port and only the backend
@@ -311,6 +348,25 @@ services:
       test: ["CMD", "valkey-cli", "ping"]
       <<: *healthcheck-timing
 
+  meilisearch:
+    # The search index: a copy of what PostgreSQL holds, which the indexer writes and only the backend searches. It is
+    # on core only and publishes no port. Its data folder carries the version: a later version starts empty and the
+    # indexer fills it, instead of refusing an older folder. Change the version in both lines, here and in
+    # tools/test-services/docker-compose.meilisearch.yml.
+    image: getmeili/meilisearch:v1.60.2
+    restart: unless-stopped
+    environment:
+      MEILI_ENV: production
+      MEILI_NO_ANALYTICS: "true"
+      MEILI_DB_PATH: /meili_data/v1.60.2
+      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:?MEILI_MASTER_KEY is not set. Run make up or see .env.example}
+    volumes:
+      - meili_data:/meili_data
+    networks: [core]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:7700/health"]
+      <<: *healthcheck-timing
+
 networks:
   # edge, servers, desktop_egress and model_egress have a route out: caddy publishes a port, the backend reaches
   # managed servers, guacd reaches their desktops, and the gateway and the agent worker reach the models.
@@ -330,8 +386,8 @@ networks:
   desktop_egress: {}
   # The gateway and the agent worker only: their way to the decision model and the agents' models.
   model_egress: {}
-  # The vault door: only the backend, the collector, the logs worker, the gateway and the agent worker reach the
-  # executor here.
+  # The vault door: only the backend, the collector, the logs worker, the gateway, the agent worker and the indexer
+  # reach the executor here.
   vault:
     internal: true
 
@@ -340,4 +396,5 @@ volumes:
   ssh_key: {}
   vault_key: {}
   valkey_data: {}
+  meili_data: {}
   desktop_drive: {}

@@ -49,12 +49,14 @@ Run these before any merge:
 
 - **Backend** (`backend/`): `megoocolab-runner services run test -- uv run pytest -q -n auto`, then the container
   start-up tests: `megoocolab-runner services run image -- uv run pytest -m docker`. The `test` set starts
-  PostgreSQL with TimescaleDB and pgvector, Valkey, the fake server, the fake desktop and `guacd`, and sets
+  PostgreSQL with TimescaleDB and pgvector, Valkey, Meilisearch, the fake server, the fake desktop and
+  `guacd`, and sets `TEST_MEILI_URL` and `TEST_MEILI_MASTER_KEY` for Meilisearch (the `meili_master` fixture),
   `TEST_DATABASE_COLLECTOR_URL` for the collector's role, `TEST_DATABASE_LOGS_URL` for the logs worker's role,
   `TEST_DATABASE_EXECUTOR_URL` for the executor's role, `TEST_DATABASE_GATEWAY_URL` for the gateway's role,
-  `TEST_DATABASE_AGENT_URL` for the worker's role and `TEST_DATABASE_RELAY_URL` for the model relay's role. The
-  `image` set sets `IMAGE_EXECUTOR_DATABASE_URL`, `IMAGE_GATEWAY_DATABASE_URL`, `IMAGE_AGENT_DATABASE_URL` and
-  `IMAGE_RELAY_DATABASE_URL` too.
+  `TEST_DATABASE_AGENT_URL` for the worker's role, `TEST_DATABASE_RELAY_URL` for the model relay's role and
+  `TEST_DATABASE_INDEXER_URL` for the indexer's role. The `image` set sets `IMAGE_EXECUTOR_DATABASE_URL`,
+  `IMAGE_GATEWAY_DATABASE_URL`, `IMAGE_AGENT_DATABASE_URL`, `IMAGE_RELAY_DATABASE_URL` and
+  `IMAGE_INDEXER_DATABASE_URL` too.
   The tests set `RECORDING_SWEEPER=false`, so the hourly sweeper that deletes recordings past their group's retention
   does not start, and `APPROVAL_SWEEPER=false`, so the sweeper that marks undecided approvals past their time expired
   does not start either; the tests of each call `sweep()` themselves. They set `KB_SUMMARIES=false` and
@@ -69,14 +71,17 @@ Run these before any merge:
   check: `megoocolab-runner services run web -- npm run test:image`.
 - **Stack** (`backend/`): `megoocolab-runner services run stack -- uv run pytest -m stack`. It starts the whole
   Compose stack, built from this checkout through `docker-compose.build.yml`, and checks it through Caddy. `make test` runs the backend, frontend and stack checks in one go.
-  The `stack` set passes five throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
-  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY`, `VAULT_TOKEN_AGENT`, in `megoocolab.toml`): only the executor holds all
-  five, and each caller only its own as `VAULT_TOKEN`. The checks prove that the internal `vault` network holds exactly
-  the executor and its five callers (the backend, the collector, the logs worker, the gateway and the agent worker,
-  service `agent`), that `vault-door:8101` answers
+  The `stack` set passes six throwaway vault door tokens (`VAULT_TOKEN_BACKEND`, `VAULT_TOKEN_COLLECTOR`,
+  `VAULT_TOKEN_LOGS`, `VAULT_TOKEN_GATEWAY`, `VAULT_TOKEN_AGENT`, `VAULT_TOKEN_INDEXER`, in `megoocolab.toml`): only
+  the executor holds all six, and each caller only its own as `VAULT_TOKEN`. The checks prove that the internal `vault`
+  network holds exactly the executor and its six callers (the backend, the collector, the logs worker, the gateway, the
+  agent worker, service `agent`, and the indexer), that `vault-door:8101` answers
   there and not on the executor's `servers` or `exec` address, that the collector and the logs worker cannot reach
   `executor-door`, that no caller holds `AUTH_SECRET_KEY`, and that no
-  container's log holds a canary after a code sign-in and a terminal. The `model_egress` network, which has a route
+  container's log holds a canary after a code sign-in and a terminal. `meilisearch` is on `core` only, with its data in
+  `meili_data`, in a folder named after its version. The backend and the indexer get `MEILI_MASTER_KEY`, work their own
+  key out of it at their start and drop it: the checks prove that neither running process holds it, and that the
+  backend does not wait for `meilisearch`. The `model_egress` network, which has a route
   out, holds only the gateway and the agent worker: the stack set's `decision-stub` (`backend/tests/decision_stub.py`)
   stands in for the decision model there, and its `embedding-stub` (`backend/tests/embedding_stub.py`, port 8092, with
   `decision_stub.py` mounted beside it) for the embedding model: related words give near numbers. It is on `servers`
@@ -98,7 +103,7 @@ Run these before any merge:
   The stack set also adds `docker-compose.sandboxes.yml` (the launcher and the model relay) and
   `tools/sandbox/docker-compose.stack.yml` (the probe agent, and the model stub on `relay_egress`), and passes
   `LAUNCHER_TOKEN`, `RELAY_SESSION_KEY`, `VAULT_TOKEN_RELAY` and `POSTGRES_RELAY_PASSWORD`. With `VAULT_TOKEN_RELAY`
-  set the vault door knows six callers, the model relay the sixth. These checks need Docker Engine 28 or newer. They
+  set the vault door knows seven callers, the model relay the seventh. These checks need Docker Engine 28 or newer. They
   start a probe sandbox through the launcher (`python -m app.agents.sandbox_check` in the agent worker) and prove it
   reaches only `gateway-sandbox:8200` and `model-relay:8400`: no other container of the stack, no internet, not the
   model stub and not the Docker host.
@@ -143,11 +148,13 @@ Run these before any merge:
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
   socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass, server-paths,
-  staged-fault, audit-access, gateway and sandbox suites. The sandbox suite (`tests/security/test_sandbox.py`) checks
-  that a sandbox's shape holds no mount, device, capability, port or host namespace, that no message from the worker
-  changes more than the name, the labels and the relay token, and that the launcher imports nothing of the database
-  or the vault. The audit-access suite (`tests/security/test_audit_access.py`) calls
-  every `/api/audit` read route as each role and finds no event outside the reader's scope, and a hidden event
+  staged-fault, audit-access, gateway, search-keys and sandbox suites. The search-keys suite
+  (`tests/security/test_search_keys.py`) checks that the search key searches the live indexes and does nothing else,
+  and that the indexer's key manages no keys and touches no other index. The sandbox suite
+  (`tests/security/test_sandbox.py`) checks that a sandbox's shape holds no mount, device, capability, port or host
+  namespace, that no message from the worker changes more than the name, the labels and the relay token, and that the
+  launcher imports nothing of the database or the vault. The audit-access suite (`tests/security/test_audit_access.py`)
+  calls every `/api/audit` read route as each role and finds no event outside the reader's scope, and a hidden event
   answers as a missing one.
   The socket-coverage suite pins every WebSocket route, `WS /api/ws/agent-session` included. The approval-bypass
   suite (`tests/security/test_approval_bypass.py`) tries, as the executor's role and as the owner,
@@ -170,9 +177,10 @@ Run these before any merge:
   against the real fake server: a runaway process (`tools/fake-server/runaway-writer`) fills its disk, the
   in-process collector fires a disk alert, and an Operator sends it to the assistant. A policy model finds the file
   and the process from the tools' answers, and the group's Admin approves its three proposals: four approvals, four
-  executions and four sign-ins of `megoo-run`. The alert resolves, and an Auditor follows the chain from the alert to the last execution.
-  The canary suite (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of every vault-held kind (the platform's SSH
-  key, a desktop password, a webhook URL, a Telegram bot token, the email
+  executions and four sign-ins of `megoo-run`. The alert resolves, and an Auditor follows the chain from the alert to
+  the last execution.
+  The canary suite (`tests/security/canary.py`, `test_canary.py`) plants a fresh canary of every vault-held kind (the
+  platform's SSH key, a desktop password, a webhook URL, a Telegram bot token, the email
   password, a model key, the embedding model's key, an agent profile's provider key, a recording key,
   authenticator secrets) and an agent secret. It runs every feature that opens one once: a code sign-in and an
   enrolment, a desktop, a channel test and a delivery, a terminal and its replay, a connection test, a collector stream,
@@ -187,16 +195,16 @@ Run these before any merge:
   redacted. One in a command, or in a written file, behind a resolution is in no answer to a colleague who reads the
   entry. The text of an entry given to an agent is in no log, event or answer of the chat's API. The words of every
   entry's search vector are one of its places to look. It also asks every opening the collector, the logs worker, the
-  gateway and the agent worker may not ask. It then finds no form of
-  any canary in any table, audit event, log record, API answer, vault door refusal, prompt sent to an agent's model,
-  transcript row, session socket message, Valkey key or message, and no file in the old SSH key folder; the provider key
-  reaches the model only in the Authorization header, and through the model relay it leaves the relay only towards
-  the provider. Every credential column holds only
-  sealed blobs, only `app/vault/legacy.py` calls `auth_key()`, and only the re-seal imports it. Phase 6 adds the
-  search index to its places to look. The secret-API suite sends a canary value
-  through every secrets route and refusal and finds it in no answer, event, log or table; no response model has a
-  value field; and a secret created through the API is injected by the executor and its use shows in the usage log.
-  The secret-leak suite runs commands through the executor's door and checks that an injected value stays out of
+  gateway, the agent worker and the indexer may not ask. It then works the search outbox off as the indexer does, and
+  each of the seven search indexes must hold a document. It finds no form of any canary in any table, any document of
+  any search index (one being built included), audit event, log record, API answer, vault door refusal, prompt sent to
+  an agent's model, transcript row, session socket message, Valkey key or message, and no file in the old SSH key
+  folder; the provider key reaches the model only in the Authorization header, and through the model relay it leaves the
+  relay only towards the provider. Every credential column holds only sealed blobs, only `app/vault/legacy.py` calls
+  `auth_key()`, and only the re-seal imports it. The secret-API suite sends a canary value through every secrets route
+  and refusal and finds it in no answer, event, log or table; no response model has a value field; and a secret created
+  through the API is injected by the executor and its use shows in the usage log. The secret-leak suite runs commands
+  through the executor's door and checks that an injected value stays out of
   `ps`, `/proc/<pid>/cmdline`, the shell history and every file on the server, the returned output in any common
   form, every table, the executor's logs, and a value cut across the cap. The vault-storage suite covers
   the vault's tables: only `megooitadmin_executor` selects `secret_values.wrapped_key` and `ciphertext`, the API
@@ -230,7 +238,9 @@ Run these before any merge:
   reads three columns of `agent_messages` (`session_id`, `role`, `created_at`) and the profile's `max_commands`; the
   relay writes the usage count and reads the profile's `token_budget`. The suite checks what stays denied: approvals,
   `tool_calls.detail`, `agent_messages.content` and
-  the profile's other columns.
+  the profile's other columns. The indexer's role `megooitadmin_indexer` reads only the columns a search document
+  needs, never a secret's value, a password hash, an authenticator's secret, a provider key, a recording key or a
+  command's output, and writes only the search tables and audit events.
   The canary suite also runs an ACP turn: the provider key leaves the relay only towards the provider, and the
   agent session's token and its relay token are in no row, event or log.
 - **Release tools** (repository root): `uv run --project backend pytest tools/release`, then
@@ -269,7 +279,41 @@ that file. CI does not replace the checks above: run them before you push.
   `megooitadmin_relay` comes from migration 0036; the entrypoint gives it the password of `DATABASE_RELAY_URL`. A
   table it needs is declared in `RELAY_GRANTS` (column grants in `RELAY_COLUMN_GRANTS`). Migration 0037's
   `agent_session_usage` is declared in `RELAY_GRANTS` and `AGENT_GRANTS`. Migration 0038 renames
-  `agent_profiles.launch_command` to `agent` and rebuilds its check.
+  `agent_profiles.launch_command` to `agent` and rebuilds its check. The indexer's role `megooitadmin_indexer` comes
+  from migration 0042; the entrypoint gives it the password of `DATABASE_INDEXER_URL`. A table it needs is declared
+  in `INDEXER_GRANTS`, and a column a search document needs in `INDEXER_READS`.
+
+## The search index
+
+Meilisearch holds a copy of PostgreSQL, one document per item. Triggers note each change in `search_outbox`, and the
+indexer (`backend/app/indexer`) builds the document from the current rows.
+
+- **To index a new table**, change these together:
+  1. The index: a new kind of item (an entity) joins an index of `INDEXES` in `app/search/indexes.py`, or gets a new
+     one there.
+  2. The builder: a function in `app/indexer/documents.py`, and the entity in `INDEX_OF`, `BUILDERS`, `_KEYS` and, when
+     not every row has a document, `_all`.
+  3. The reader rule: a function in `app/search/readers.py` that names who may find the document. It follows the rule
+     of the item's page. When a page's rule changes, change it here too.
+  4. The migration: the triggers (`search_outbox_add`, see 0043) for every column a document shows, with `hide` on a
+     change that takes rights away; `SELECT` for `megooitadmin_indexer` on the columns the builder reads, and no other;
+     and `search_outbox_entity_check` with the new entity, which also joins `ENTITIES` in `app/search/models.py`.
+- **What fails when a part is missing** (`backend/tests/`):
+  - The trigger: `test_every_table_the_indexer_reads_has_a_trigger` in `indexer/test_triggers.py`, unless
+    `UNTRIGGERED` there says why the table needs none. A trigger without a case fails
+    `test_every_trigger_has_a_case`.
+  - The grant: `security/test_db_privileges.py` when `INDEXER_READS` and the migration differ. A builder that reads a
+    column without a grant fails in every test that builds the document as the indexer's role.
+  - The reader rule: `indexer/test_readers_match_pages.py` compares each index with what its page opens. An index
+    without a page there, or an entity without a document in its world, fails too.
+  - The entity's life: `indexer/test_outbox.py` wants each entity of `INDEX_OF` added, changed and deleted.
+  - A new index: `search/test_indexes.py` lists the seven names, and the canary suite wants a document in each.
+  - No test notices a table that none of these parts names. Decide in the design whether search shows it.
+- **Raise an index's `version`** in `app/search/indexes.py` whenever its settings or its documents change, the reader
+  rule included. The indexer then rebuilds it at its next start. Without that, old documents stay as they were.
+- **Meilisearch's version** is written in two Compose files, twice in each (`image` and `MEILI_DB_PATH`):
+  `docker-compose.yml` and `tools/test-services/docker-compose.meilisearch.yml`. Change all four together:
+  `test_meilisearchs_data_folder_carries_its_version` (the stack checks) compares them.
 
 ## Safety
 

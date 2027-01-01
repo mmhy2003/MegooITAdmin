@@ -19,7 +19,8 @@ A secret that a person typed into a message and a command stays in the chat and 
 interaction summary holds neither it nor a part of it. A secret in a container's name is in no server's facts, one in
 the evidence that a resolution worked is stored redacted, one in a command or a written file behind a resolution is in no
 answer to a colleague who reads the entry, and the text of an entry an agent was given is in the
-transcript's row alone, not in a log, an event or the chat's API."""
+transcript's row alone, not in a log, an event or the chat's API. A stored value in a server's role, a proposal's
+command, a session's first message and an audit reason is in no search index."""
 
 import ast
 import asyncio
@@ -40,7 +41,7 @@ import pytest
 from acp_helpers import acp_world, make_acp_profile
 from agents_helpers import ASK, ASKED, LIST_SERVERS, add_row, make_session, pending, profile_body, roles_of
 from alerts_helpers import make_alert, make_rule
-from approvals_helpers import as_role
+from approvals_helpers import as_role, make_approval, make_tool_call
 from auth_helpers import (
     PASSWORD,
     add_grant,
@@ -55,6 +56,7 @@ from auth_helpers import (
     signed_in,
 )
 from canary import (
+    PAGE,
     PLACES,
     Canary,
     Seen,
@@ -63,6 +65,7 @@ from canary import (
     audit_events,
     fresh,
     log_records,
+    search_indexes,
     search_vectors,
     ssh_canaries,
     tables,
@@ -86,6 +89,7 @@ from gateway_helpers import (
 )
 from gateway.test_resolution_worked import changed, writing_up
 from httpx import AsyncClient
+from indexer_helpers import drained, forget_outbox, live_indexes, outbox
 from kb.test_facts import runs
 from kb_helpers import agent_author, draft, link_commands, monitored, ran, save_as
 from kb_tools_helpers import KbWorld, kb_world  # noqa: F401  (kb_world is a fixture)
@@ -102,6 +106,7 @@ from vault_door_helpers import (
     BACKEND_TOKEN,
     COLLECTOR_TOKEN,
     GATEWAY_TOKEN,
+    INDEXER_TOKEN,
     LOGS_TOKEN,
     caller_door,
     open_column,
@@ -130,6 +135,7 @@ from app.gateway import tokens as gateway_tokens
 from app.gateway.classifier import classify
 from app.gateway.decision import DecisionModels, LiteLlmModel
 from app.gateway.passage_loop import PassageLoop
+from app.indexer.outbox import Outbox
 from app.kb import facts, summaries
 from app.kb import service as kb_service
 from app.kb.models import KbEntry
@@ -141,6 +147,8 @@ from app.notify import transports
 from app.notify.sender import Sender
 from app.relay import tokens as relay_tokens
 from app.relay.audit import ACCESS_DENIED as RELAY_ACCESS_DENIED
+from app.search.client import Meili
+from app.search.indexes import INDEXES, next_name
 from app.ssh import keys as ssh_keys
 from app.vault.crypto import is_sealed_blob
 from app.vault.door import use_door
@@ -166,8 +174,10 @@ class Stored:
 
 
 @pytest.fixture
-async def seen(api, caplog):
-    """What the features answered, logged and published from here on, at DEBUG."""
+async def seen(api, caplog, meili_master):
+    """What the features answered, logged and published from here on, at DEBUG. Meilisearch is empty, and so is the
+    outbox, which earlier tests filled."""
+    await forget_outbox()
     caplog.set_level(logging.DEBUG)
     found = Seen(caplog)
     found.watch(api)
@@ -299,12 +309,14 @@ async def test_every_kind_is_stored_as_a_sealed_blob(api, clock, seen, fake_serv
 
 @dataclass(frozen=True)
 class Bench:
-    """What a planted leak needs: the app's client, the clock, what was seen and the test's request for clean-ups."""
+    """What a planted leak needs: the app's client, the clock, what was seen, the test's request for clean-ups and
+    Meilisearch with the master key."""
 
     api: object
     clock: object
     seen: Seen
     request: pytest.FixtureRequest
+    master: Meili
 
 
 async def _in_a_log_record(canary: Canary, bench: Bench) -> None:
@@ -386,6 +398,13 @@ async def _in_a_search_vector(canary: Canary, bench: Bench) -> None:
         await session.commit()
 
 
+async def _in_a_search_index(canary: Canary, bench: Bench) -> None:
+    # The last document of an index being built, past the first page.
+    documents = [{"id": str(n), "title": "Disk full"} for n in range(PAGE)]
+    documents.append({"id": str(PAGE), "commands": ["uptime", canary.value.decode()]})
+    await bench.master.wait(await bench.master.write(next_name("approvals"), documents))
+
+
 async def _in_the_old_key_folder(canary: Canary, bench: Bench) -> None:
     leftover = Path(get_settings().ssh_key_file).parent / "id_ed25519.leftover"
     leftover.parent.mkdir(parents=True, exist_ok=True)
@@ -404,16 +423,17 @@ LEAKS = [
     (_in_a_transcript, "transcripts"),
     (_in_a_socket_message, "socket_messages"),
     (_in_a_search_vector, "search_vectors"),
+    (_in_a_search_index, "search_indexes"),
     (_in_the_old_key_folder, "old_key_folder"),
 ]
 
 
 @pytest.mark.parametrize(("leak", "place"), LEAKS, ids=[leak.__name__.removeprefix("_") for leak, _ in LEAKS])
-async def test_the_places_find_a_planted_leak(api, clock, seen, request, leak, place):
+async def test_the_places_find_a_planted_leak(api, clock, seen, request, meili_master, leak, place):
     canary = fresh("leak")
     await assert_nowhere([canary], seen)
 
-    await leak(canary, Bench(api, clock, seen, request))
+    await leak(canary, Bench(api, clock, seen, request, meili_master))
 
     with pytest.raises(AssertionError):
         await assert_nowhere([canary], seen, places=[PLACE[place]])
@@ -500,9 +520,19 @@ def asking_as(app, token: str):
         use_door(caller_door(app, BACKEND_TOKEN))
 
 
+async def index_all(app, master: Meili, indexer_sessions) -> None:
+    """Makes the live indexes and works the outbox off as the indexer does: with its database role, its key of
+    Meilisearch and its token at the vault door."""
+    async with live_indexes(master) as meili:
+        with asking_as(app, INDEXER_TOKEN):
+            await drained(Outbox(indexer_sessions, meili))
+    assert await outbox() == []
+
+
 async def test_no_canary_leaks_through_any_feature(
     api, clock, seen, vault_door, executor_door, executor_sessions, fake_server, fake_desktop, platform_ssh_key,
-    no_held_key, collector_sessions, logs_sessions, gateway_sessions, sinks, decision_stub, embedding_stub,
+    no_held_key, collector_sessions, logs_sessions, gateway_sessions, indexer_sessions, meili_master, sinks,
+    decision_stub, embedding_stub,
 ):
     http, smtp, settings = sinks
     seen.hear(embedding_stub)
@@ -627,7 +657,8 @@ async def test_no_canary_leaks_through_any_feature(
     assert output == "[REDACTED:CANARY_SECRET]\n"
     assert any(table == "executions" for table, _ in await PLACE["tables"](seen))
 
-    # 10. Every opening the collector, the logs worker, the gateway and the agent worker may not ask, each refused.
+    # 10. Every opening the collector, the logs worker, the gateway, the agent worker and the indexer may
+    # not ask, each refused.
     asks = {
         "ssh-key": None,
         "desktop-password": {"account_id": str(account_id)},
@@ -644,6 +675,7 @@ async def test_no_canary_leaks_through_any_feature(
         ("logs", LOGS_TOKEN, {"ssh-key"}),
         ("gateway", GATEWAY_TOKEN, {"model-key", "embedding-key"}),
         ("agent", AGENT_TOKEN, {"agent-key"}),
+        ("indexer", INDEXER_TOKEN, set()),
     )
     for caller, token, allowed in callers_allowed:
         async with vault_client(app, token) as client:
@@ -666,10 +698,15 @@ async def test_no_canary_leaks_through_any_feature(
     assert model_key_callers == {"backend", "gateway"}
     assert embedding_key_callers == {"backend", "gateway"}
 
-    # 11. No form of any canary anywhere it must not be.
+    # 11. Everything above in the search indexes, each of which holds a document.
+    await index_all(app, meili_master, indexer_sessions)
+    counts = {name: await meili_master.count(name) for name in INDEXES}
+    assert all(counts.values()), counts
+
+    # 12. No form of any canary anywhere it must not be.
     await assert_nowhere(canaries, seen)
 
-    # 12. The webhook got its URL: an allowed place, and proof that the delivery ran.
+    # 13. The webhook got its URL: an allowed place, and proof that the delivery ran.
     webhook = next(canary for canary in canaries if canary.kind == "webhook")
     assert any(webhook.value.decode() in post["path"] for post in http.received)
 
@@ -1026,6 +1063,35 @@ async def test_a_canary_in_a_given_entry_reaches_neither_the_log_nor_the_chats_a
     await assert_nowhere([word], seen, places)
     holding = {table for table, row in await tables(seen) if word.value.decode() in row}
     assert holding == {"agent_messages", "kb_versions", "kb_entries"}
+
+
+async def test_no_canary_leaks_through_the_index(
+    api, seen, vault_door, no_held_key, executor_sessions, indexer_sessions, meili_master
+):
+    canary = fresh("indexed")
+    value = canary.value.decode()
+    group = await make_group("indexed")
+    # A secret of another group than the server's: a document is redacted against the whole vault.
+    await stored_secret("INDEXED_CANARY", canary.value, group_id=(await make_group("elsewhere")).id)
+    server = await make_server(group.id, "web-1", role=f"database {value}")
+    person = await make_person("asker@example.com")
+    message = f"Log in with {value} please"
+    session_id = await make_session(person, None, ("user", {"text": message}), title=message)
+    proposal = await make_tool_call(person, session_id=session_id)
+    await make_approval(proposal, server.id, f"mysql -p'{value}'", server_name="web-1")
+    await record_alone(Event(action="server.created", actor=Actor.system("canary"), reason=f"Rotated {value}"))
+
+    await index_all(vault_app(executor_sessions), meili_master, indexer_sessions)
+
+    # Each text is in its index, with the secret's marker in place of its value.
+    marker = "[REDACTED:INDEXED_CANARY]"
+    indexed = {where.split()[0]: json.loads(found) for where, found in await search_indexes(seen) if marker in found}
+    assert indexed["servers"]["role"] == f"database {marker}"
+    assert indexed["approvals"]["commands"] == [f"mysql -p'{marker}'"]
+    assert indexed["sessions"]["first_message"] == f"Log in with {marker} please"
+    assert indexed["audit"]["reason"] == f"Rotated {marker}"
+    # The rows keep what was typed: what is checked is what the indexer made of them, and its log.
+    await assert_nowhere([canary], seen, [search_indexes, log_records])
 
 
 SEALED_COLUMNS = (

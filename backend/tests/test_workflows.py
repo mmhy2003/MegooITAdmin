@@ -25,8 +25,9 @@ JOBS = {
     "frontend-image": ("frontend", ["npm ci", "megoocolab-runner services run web -- npm run test:image"]),
     "stack": ("backend", ["megoocolab-runner services run stack -- uv run pytest -m stack"]),
 }
-# Minutes a job may take: 30, but the stack check builds and runs the four agent images too.
-LIMITS = {"stack": 60}
+# Minutes a job may take: 30, but the backend suite alone takes longer, and the stack check builds and runs the four
+# agent images too.
+LIMITS = {"backend": 50, "stack": 60}
 
 
 def workflow(name: str) -> dict:

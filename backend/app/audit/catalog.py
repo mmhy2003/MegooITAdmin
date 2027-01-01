@@ -62,10 +62,11 @@ CATEGORIES: tuple[Category, ...] = (
     Category("executions", "Executions", ("execution", "executor")),
     Category("knowledge", "Knowledge base", ("kb_entry",)),
     Category("secrets", "Secrets and vault", ("secret", "vault")),
+    Category("search", "Search", ("search",)),
 )
 OTHER = Category("other", "Other", ())
 # The names a system actor goes by, for the actor filter.
-SYSTEM_COMPONENTS = ("backend", "cli", "collector", "executor", "gateway", "approvals", "logs", "relay")
+SYSTEM_COMPONENTS = ("backend", "cli", "collector", "executor", "gateway", "approvals", "logs", "relay", "indexer")
 
 _BY_KEY = {category.key: category for category in CATEGORIES}
 _EXPLICIT = {action: category for category in CATEGORIES for action in category.actions}

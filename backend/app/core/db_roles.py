@@ -1,15 +1,17 @@
 """The API role megooitadmin_api, the collector role megooitadmin_collector, the logs role megooitadmin_logs, the
-executor role megooitadmin_executor, the gateway role megooitadmin_gateway, the agent worker's role megooitadmin_agent
-and the model relay's role megooitadmin_relay, and the entrypoint step that gives them their passwords.
+executor role megooitadmin_executor, the gateway role megooitadmin_gateway, the agent worker's role megooitadmin_agent,
+the model relay's role megooitadmin_relay and the indexer's role megooitadmin_indexer, and the entrypoint step that
+gives them their passwords.
 
-Migrations 0003, 0009, 0012, 0020, 0024 and 0036 create the roles without login.
+Migrations 0003, 0009, 0012, 0020, 0024, 0036 and 0042 create the roles without login.
 `python -m app.core.db_roles` runs after `alembic upgrade head`, as the owner. It gives the API role LOGIN and the
 password of DATABASE_URL, then the collector role LOGIN and the password of DATABASE_COLLECTOR_URL, then the logs role
 LOGIN and the password of DATABASE_LOGS_URL, then the executor role LOGIN and the password of DATABASE_EXECUTOR_URL,
 then the gateway role LOGIN and the password of DATABASE_GATEWAY_URL, then the worker's role LOGIN and the password of
-DATABASE_AGENT_URL, then the relay's role LOGIN and the password of DATABASE_RELAY_URL; without one of the last six
-variables its role is left as it is. Each password is sent as a SCRAM-SHA-256 verifier, as psql's \\password does, so
-the plain password never reaches the database or its log."""
+DATABASE_AGENT_URL, then the relay's role LOGIN and the password of DATABASE_RELAY_URL, then the indexer's role LOGIN
+and the password of DATABASE_INDEXER_URL; without one of the last seven variables its role is left as it is. Each
+password is sent as a SCRAM-SHA-256 verifier, as psql's \\password does, so the plain password never reaches the
+database or its log."""
 
 import asyncio
 import base64
@@ -34,6 +36,7 @@ EXECUTOR_ROLE = "megooitadmin_executor"
 AGENT_ROLE = "megooitadmin_agent"
 GATEWAY_ROLE = "megooitadmin_gateway"
 RELAY_ROLE = "megooitadmin_relay"
+INDEXER_ROLE = "megooitadmin_indexer"
 SCRAM_ITERATIONS = 4096
 UNDEFINED_OBJECT = "42704"
 # Only base64, digits, $ and :, so the verifier is safe between the quotes of ALTER ROLE.
@@ -171,6 +174,16 @@ def sync_relay_role_password(settings: Settings | None = None) -> bool:
     return True
 
 
+def sync_indexer_role_password(settings: Settings | None = None) -> bool:
+    """Gives the indexer's role LOGIN and the password of DATABASE_INDEXER_URL. False, and nothing changes, when the
+    variable is not set."""
+    settings = settings or _settings()
+    if not settings.database_indexer_url:
+        return False
+    _sync(settings, settings.database_indexer_url, INDEXER_ROLE, "DATABASE_INDEXER_URL")
+    return True
+
+
 def main() -> int:
     role = API_ROLE
     try:
@@ -188,6 +201,8 @@ def main() -> int:
         agent_set = sync_agent_role_password()
         role = RELAY_ROLE
         relay_set = sync_relay_role_password()
+        role = INDEXER_ROLE
+        indexer_set = sync_indexer_role_password()
     except ApiRoleError as exc:
         print(f"Could not set the password of {role}: {exc}", file=sys.stderr)
         return 1
@@ -217,6 +232,10 @@ def main() -> int:
         print(f"Set the password of {RELAY_ROLE}.")
     else:
         print(f"DATABASE_RELAY_URL is not set: {RELAY_ROLE} keeps no login, so the model relay cannot sign in.")
+    if indexer_set:
+        print(f"Set the password of {INDEXER_ROLE}.")
+    else:
+        print(f"DATABASE_INDEXER_URL is not set: {INDEXER_ROLE} keeps no login, so the indexer cannot sign in.")
     return 0
 
 

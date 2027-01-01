@@ -6,7 +6,7 @@
 # with the throwaway values of tools/stacks/<STACK>.env. Those never read .env.
 
 .DEFAULT_GOAL := help
-.PHONY: help .env up upgrade down logs migrate shell-backend migration test test-security release-check setup-code reset-mfa reset-password ssh-public-key ssh-commands-key fake-server-swap
+.PHONY: help .env up upgrade down logs migrate shell-backend migration test test-security release-check setup-code reset-mfa reset-password ssh-public-key ssh-commands-key reindex fake-server-swap
 
 RUNNER := megoocolab-runner
 VERSIONS := backend/migrations/versions
@@ -49,22 +49,23 @@ help:
 	@echo "  reset-password email=<email>  Set a new password for <email> and unlock the account"
 	@echo "  ssh-public-key         Print the platform's SSH public key, for the megoo account's authorized_keys"
 	@echo "  ssh-commands-key       Print the commands key, for a command account's authorized_keys"
+	@echo "  reindex                Rebuild the search index while search keeps working"
 	@echo "  fake-server-swap       Give the stack's fake server new host keys (needs STACK=dev or STACK=e2e)"
 	@echo "  migration name=<name>  Create the next numbered migration on the scratch database"
 	@echo "  test                   Run every backend, frontend and stack check"
 	@echo "  test-security          Run the security suites"
 	@echo "  release-check          Check the versions and the release plan"
 	@echo ""
-	@echo "Without STACK, up, upgrade, down, logs, migrate, shell-backend, setup-code, reset-mfa, reset-password, ssh-public-key and ssh-commands-key act on the real instance."
+	@echo "Without STACK, up, upgrade, down, logs, migrate, shell-backend, setup-code, reset-mfa, reset-password, ssh-public-key, ssh-commands-key and reindex act on the real instance."
 
-# Only the real instance reads .env. A missing file is created with the eight passwords, the six vault door tokens,
-# the gateway's session key, the executor's door token, the relay tokens' key and the launcher's door token. A file
-# without POSTGRES_API_PASSWORD, POSTGRES_COLLECTOR_PASSWORD, POSTGRES_LOGS_PASSWORD, POSTGRES_EXECUTOR_PASSWORD,
-# VAULT_TOKEN_BACKEND, VAULT_TOKEN_COLLECTOR, VAULT_TOKEN_LOGS, POSTGRES_GATEWAY_PASSWORD, GATEWAY_SESSION_KEY,
-# VAULT_TOKEN_GATEWAY, EXECUTOR_TOKEN, POSTGRES_AGENT_PASSWORD, VAULT_TOKEN_AGENT, POSTGRES_RELAY_PASSWORD,
-# VAULT_TOKEN_RELAY, RELAY_SESSION_KEY or LAUNCHER_TOKEN gets the missing line appended. No line is ever changed or
-# removed: an older file keeps its AUTH_SECRET_KEY, which the backend's re-seal reads once, but that key is never
-# written.
+# Only the real instance reads .env. A missing file is created with the nine passwords, the seven vault door tokens,
+# the gateway's session key, the executor's door token, the relay tokens' key, the launcher's door token and
+# Meilisearch's master key. A file without POSTGRES_API_PASSWORD, POSTGRES_COLLECTOR_PASSWORD, POSTGRES_LOGS_PASSWORD,
+# POSTGRES_EXECUTOR_PASSWORD, VAULT_TOKEN_BACKEND, VAULT_TOKEN_COLLECTOR, VAULT_TOKEN_LOGS, POSTGRES_GATEWAY_PASSWORD,
+# GATEWAY_SESSION_KEY, VAULT_TOKEN_GATEWAY, EXECUTOR_TOKEN, POSTGRES_AGENT_PASSWORD, VAULT_TOKEN_AGENT,
+# POSTGRES_RELAY_PASSWORD, VAULT_TOKEN_RELAY, RELAY_SESSION_KEY, LAUNCHER_TOKEN, POSTGRES_INDEXER_PASSWORD,
+# VAULT_TOKEN_INDEXER or MEILI_MASTER_KEY gets the missing line appended. No line is ever changed or removed: an older
+# file keeps its AUTH_SECRET_KEY, which the backend's re-seal reads once, but that key is never written.
 .env:
 	@if [ ! -e .env ]; then \
 		pw=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); api=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
@@ -77,11 +78,13 @@ help:
 		agent=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); vagent=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
 		relay=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); vrelay=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
 		relaykey=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); launch=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
-		if ! printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" "$$vgw" "$$exetok" "$$agent" "$$vagent" "$$relay" "$$vrelay" "$$relaykey" "$$launch" | grep -Eqx '[0-9a-f]{896}'; then \
+		idx=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); vidx=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+		meili=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+		if ! printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" "$$vgw" "$$exetok" "$$agent" "$$vagent" "$$relay" "$$vrelay" "$$relaykey" "$$launch" "$$idx" "$$vidx" "$$meili" | grep -Eqx '[0-9a-f]{1056}'; then \
 			echo "Could not read a random password from /dev/urandom: .env was not written." >&2; exit 1; \
 		fi; \
-		(umask 077; printf 'POSTGRES_PASSWORD=%s\nPOSTGRES_API_PASSWORD=%s\nPOSTGRES_COLLECTOR_PASSWORD=%s\nPOSTGRES_LOGS_PASSWORD=%s\nPOSTGRES_EXECUTOR_PASSWORD=%s\nVAULT_TOKEN_BACKEND=%s\nVAULT_TOKEN_COLLECTOR=%s\nVAULT_TOKEN_LOGS=%s\nPOSTGRES_GATEWAY_PASSWORD=%s\nGATEWAY_SESSION_KEY=%s\nVAULT_TOKEN_GATEWAY=%s\nEXECUTOR_TOKEN=%s\nPOSTGRES_AGENT_PASSWORD=%s\nVAULT_TOKEN_AGENT=%s\nPOSTGRES_RELAY_PASSWORD=%s\nVAULT_TOKEN_RELAY=%s\nRELAY_SESSION_KEY=%s\nLAUNCHER_TOKEN=%s\n' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" "$$vgw" "$$exetok" "$$agent" "$$vagent" "$$relay" "$$vrelay" "$$relaykey" "$$launch" > .env); \
-		echo "Created .env with new database passwords, the vault door's tokens, the gateway's session key, the executor's door token, the relay tokens' key and the launcher's door token. Keep this file: the database keeps the owner's password it was first started with."; \
+		(umask 077; printf 'POSTGRES_PASSWORD=%s\nPOSTGRES_API_PASSWORD=%s\nPOSTGRES_COLLECTOR_PASSWORD=%s\nPOSTGRES_LOGS_PASSWORD=%s\nPOSTGRES_EXECUTOR_PASSWORD=%s\nVAULT_TOKEN_BACKEND=%s\nVAULT_TOKEN_COLLECTOR=%s\nVAULT_TOKEN_LOGS=%s\nPOSTGRES_GATEWAY_PASSWORD=%s\nGATEWAY_SESSION_KEY=%s\nVAULT_TOKEN_GATEWAY=%s\nEXECUTOR_TOKEN=%s\nPOSTGRES_AGENT_PASSWORD=%s\nVAULT_TOKEN_AGENT=%s\nPOSTGRES_RELAY_PASSWORD=%s\nVAULT_TOKEN_RELAY=%s\nRELAY_SESSION_KEY=%s\nLAUNCHER_TOKEN=%s\nPOSTGRES_INDEXER_PASSWORD=%s\nVAULT_TOKEN_INDEXER=%s\nMEILI_MASTER_KEY=%s\n' "$$pw" "$$api" "$$col" "$$logs" "$$exe" "$$vback" "$$vcol" "$$vlogs" "$$gw" "$$gwkey" "$$vgw" "$$exetok" "$$agent" "$$vagent" "$$relay" "$$vrelay" "$$relaykey" "$$launch" "$$idx" "$$vidx" "$$meili" > .env); \
+		echo "Created .env with new database passwords, the vault door's tokens, the gateway's session key, the executor's door token, the relay tokens' key, the launcher's door token and Meilisearch's master key. Keep this file: the database keeps the owner's password it was first started with."; \
 	else \
 		if ! grep -q '^POSTGRES_API_PASSWORD=' .env; then \
 			api=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
@@ -236,6 +239,33 @@ help:
 			printf 'LAUNCHER_TOKEN=%s\n' "$$launch" >> .env; \
 			echo "Added LAUNCHER_TOKEN to .env: the agent worker opens sandboxes at the launcher's door with it."; \
 		fi; \
+		if ! grep -q '^POSTGRES_INDEXER_PASSWORD=' .env; then \
+			idx=$$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n'); \
+			if ! printf '%s' "$$idx" | grep -Eqx '[0-9a-f]{32}'; then \
+				echo "Could not read a random password from /dev/urandom: .env was not changed." >&2; exit 1; \
+			fi; \
+			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
+			printf 'POSTGRES_INDEXER_PASSWORD=%s\n' "$$idx" >> .env; \
+			echo "Added POSTGRES_INDEXER_PASSWORD to .env: the indexer reads what search shows as the restricted role megooitadmin_indexer."; \
+		fi; \
+		if ! grep -q '^VAULT_TOKEN_INDEXER=' .env; then \
+			vidx=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+			if ! printf '%s' "$$vidx" | grep -Eqx '[0-9a-f]{64}'; then \
+				echo "Could not read a random token from /dev/urandom: .env was not changed." >&2; exit 1; \
+			fi; \
+			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
+			printf 'VAULT_TOKEN_INDEXER=%s\n' "$$vidx" >> .env; \
+			echo "Added VAULT_TOKEN_INDEXER to .env: the indexer asks the executor's vault door with it."; \
+		fi; \
+		if ! grep -q '^MEILI_MASTER_KEY=' .env; then \
+			meili=$$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n'); \
+			if ! printf '%s' "$$meili" | grep -Eqx '[0-9a-f]{64}'; then \
+				echo "Could not read a random key from /dev/urandom: .env was not changed." >&2; exit 1; \
+			fi; \
+			if [ -s .env ] && [ -n "$$(tail -c 1 .env)" ]; then echo >> .env; fi; \
+			printf 'MEILI_MASTER_KEY=%s\n' "$$meili" >> .env; \
+			echo "Added MEILI_MASTER_KEY to .env: Meilisearch, the backend and the indexer work out the search keys with it."; \
+		fi; \
 	fi
 
 up: $(ENV_FILE)
@@ -286,6 +316,9 @@ ssh-public-key:
 
 ssh-commands-key:
 	$(COMPOSE) exec -T backend python -m app.ssh.cli public-key --commands
+
+reindex:
+	$(COMPOSE) exec -T backend python -m app.search.cli reindex
 
 # Only a dev or e2e stack has a fake server.
 fake-server-swap:

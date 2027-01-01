@@ -90,6 +90,16 @@ class Settings(BaseSettings):
     database_relay_url: str | None = None
     # The executor only. The vault door's token for the relay; optional, so a stack without sandboxes needs none.
     vault_token_relay: str | None = Field(default=None, repr=False)
+    # The indexer's role's URL, for the entrypoint's password step only (DATABASE_INDEXER_URL). The API never gets it.
+    database_indexer_url: str | None = Field(default=None, repr=False)
+    # The executor only. The vault door's token for the indexer.
+    vault_token_indexer: str | None = Field(default=None, repr=False)
+    # The backend and the indexer: where Meilisearch answers, and the service's own key, worked out of the master key
+    # at its start (app/search/keys.py). The backend's may only search.
+    meili_url: str | None = None
+    meili_key: str | None = Field(default=None, repr=False)
+    # Touched by the indexer while its loop turns; its healthcheck reads its age.
+    indexer_heartbeat_file: str = "/tmp/megooitadmin-indexer.heartbeat"
     # Touched by the collector after each read of servers; its healthcheck reads its age.
     collector_heartbeat_file: str = "/tmp/megooitadmin-collector.heartbeat"
     # Touched by the logs worker's hub every second; its healthcheck reads its age.

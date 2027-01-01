@@ -31,6 +31,7 @@ ACTION_MODULES = sorted(
         ("kb_entry.worked", "knowledge"),
         ("kb_entry.facts_changed", "knowledge"),
         ("audit.searched", "audit"),
+        ("search.reindexed", "search"),
         ("foo.bar", "other"),
     ],
 )
@@ -64,6 +65,10 @@ def test_the_relay_is_a_system_component():
     assert "relay" in SYSTEM_COMPONENTS
 
 
+def test_the_indexer_is_a_system_component():
+    assert "indexer" in SYSTEM_COMPONENTS
+
+
 def test_an_unknown_category_is_refused():
     with pytest.raises(ValueError):
         category_condition("nope")
@@ -83,6 +88,7 @@ ROWS = {
     "audit.searched": "audit",
     "server_group.created": "inventory",
     "vault.unsealed": "secrets",
+    "search.reindexed": "search",
     "foo.bar": "other",
 }
 

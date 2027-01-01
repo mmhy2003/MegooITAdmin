@@ -1,4 +1,4 @@
-"""Shared helpers of the vault door's tests: the six callers' tokens, the vault door app with them, a client of it
+"""Shared helpers of the vault door's tests: the seven callers' tokens, the vault door app with them, a client of it
 that calls from 127.0.0.1, a caller's VaultDoor pointed at it in-process, the tests' own opening of a blob, and a
 stand-in door that hands over the platform's SSH key."""
 
@@ -20,10 +20,11 @@ LOGS_TOKEN = "l" * 40
 GATEWAY_TOKEN = "g" * 40
 AGENT_TOKEN = "a" * 40
 RELAY_TOKEN = "r" * 40
+INDEXER_TOKEN = "i" * 40
 
 
 def vault_settings() -> Settings:
-    """The settings with the six callers' tokens."""
+    """The settings with the seven callers' tokens."""
     return get_settings().model_copy(
         update={
             "vault_token_backend": BACKEND_TOKEN,
@@ -32,6 +33,7 @@ def vault_settings() -> Settings:
             "vault_token_gateway": GATEWAY_TOKEN,
             "vault_token_agent": AGENT_TOKEN,
             "vault_token_relay": RELAY_TOKEN,
+            "vault_token_indexer": INDEXER_TOKEN,
         }
     )
 

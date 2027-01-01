@@ -59,6 +59,8 @@ ALLOWED: dict[str, frozenset[str]] = {
     "gateway": frozenset({"model-key", "embedding-key", GROUP_REDACTION}),
     "agent": frozenset({"agent-key"}),
     "relay": frozenset({"agent-key"}),
+    # The indexer opens no value: it only has the texts of search documents redacted.
+    "indexer": frozenset({VAULT_REDACTION}),
 }
 # Where each kind's blob is kept, besides the single rows of the SSH key, the email password and the keys of the
 # decision and embedding models. Each is read with select(Model.id, column) only: the executor's role has column grants.

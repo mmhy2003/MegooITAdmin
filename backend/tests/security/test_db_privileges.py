@@ -1,6 +1,7 @@
 """The API role megooitadmin_api, the collector role megooitadmin_collector, the logs role megooitadmin_logs, the
 executor role megooitadmin_executor, the agent worker's role megooitadmin_agent, the gateway's role
-megooitadmin_gateway and the model relay's role megooitadmin_relay have only the grants declared here.
+megooitadmin_gateway, the model relay's role megooitadmin_relay and the indexer's role megooitadmin_indexer have only
+the grants declared here.
 A migration that creates a table grants the API role what the table needs, and adds the table to API_GRANTS (an empty
 set keeps a table closed on purpose)."""
 
@@ -12,7 +13,7 @@ from sqlalchemy.exc import DBAPIError
 
 import app.models  # noqa: F401  (registers every table on Base.metadata)
 from app.core.db import Base
-from app.core.db_roles import AGENT_ROLE, API_ROLE, EXECUTOR_ROLE, GATEWAY_ROLE, LOGS_ROLE
+from app.core.db_roles import AGENT_ROLE, API_ROLE, EXECUTOR_ROLE, GATEWAY_ROLE, INDEXER_ROLE, LOGS_ROLE
 
 pytestmark = pytest.mark.usefixtures("database_at_head")
 
@@ -115,6 +116,11 @@ API_GRANTS: dict[str, frozenset[str]] = {
     "kb_worked": frozenset({"SELECT"}),
     # The backend's loop fills in and refreshes a server's facts, and removes those of a server that moved.
     "kb_facts": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
+    # Triggers note each change for the indexer, which alone reads the notes and keeps the state of its indexes.
+    "search_outbox": frozenset(),
+    "search_indexes": frozenset(),
+    # make reindex asks for a rebuild and shows how it goes; only the indexer changes one.
+    "search_rebuilds": frozenset({"SELECT", "INSERT"}),
 }
 # An approval's decision is set in place, never what it asks to run.
 DECISION_COLUMNS = (
@@ -364,6 +370,82 @@ RELAY_COLUMN_GRANTS = (
     | {("users", column, "SELECT") for column in ("id", "disabled_at")}
     | {("agent_write_ups", column, "SELECT") for column in ("session_id", "state")}
 )
+# The indexer works through the outbox, keeps the state of its indexes and rebuilds, and audits each rebuild.
+INDEXER_GRANTS: dict[str, frozenset[str]] = {
+    "search_outbox": frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"}),
+    "search_indexes": frozenset({"SELECT", "INSERT", "UPDATE"}),
+    "search_rebuilds": frozenset({"SELECT", "INSERT", "UPDATE"}),
+    "audit_log": frozenset({"INSERT"}),
+    "audit_chain_head": frozenset({"SELECT", "UPDATE"}),
+}
+# Of what it indexes it reads only the columns a document needs: never a secret's value, a password hash, an
+# authenticator's secret or the output of a command.
+INDEXER_READS: dict[str, tuple[str, ...]] = {
+    "server_groups": ("id", "name", "description", "created_at"),
+    "servers": ("id", "server_group_id", "name", "address", "os", "role", "updated_at"),
+    "server_tags": ("server_id", "tag"),
+    "kb_entries": (
+        "id",
+        "server_group_id",
+        "type",
+        "title",
+        "tags",
+        "current_version",
+        "reader_user_id",
+        "updated_at",
+    ),
+    "kb_versions": ("entry_id", "number", "body"),
+    "kb_entry_servers": ("entry_id", "server_id"),
+    "agent_sessions": ("id", "user_id", "title", "started_at", "ended_at"),
+    "agent_messages": ("session_id", "seq", "role", "content"),
+    "tool_calls": ("id", "session_id", "arguments", "state", "detail", "created_at"),
+    "approvals": (
+        "id",
+        "tool_call_id",
+        "step",
+        "server_id",
+        "server_name",
+        "command",
+        "secret_names",
+        "kind",
+        "state",
+        "reason",
+        "created_at",
+        "decided_at",
+    ),
+    "remote_sessions": (
+        "id",
+        "user_id",
+        "server_name",
+        "server_group_id",
+        "account",
+        "reason",
+        "started_at",
+        "ended_at",
+    ),
+    "secrets": ("id", "server_group_id", "name", "description", "type", "env_var", "value_set_at", "updated_at"),
+    "users": ("id", "name", "email", "platform_role", "disabled_at", "created_at"),
+    "role_grants": ("user_id", "role"),
+    "audit_log": (
+        "seq",
+        "time",
+        "actor_type",
+        "actor_id",
+        "actor_name",
+        "on_behalf_of_id",
+        "on_behalf_of_name",
+        "action",
+        "target_type",
+        "target_id",
+        "target_name",
+        "context",
+        "reason",
+        "change",
+        "result",
+        "result_detail",
+    ),
+}
+INDEXER_COLUMN_GRANTS = {(table, column, "SELECT") for table, columns in INDEXER_READS.items() for column in columns}
 ROLE_OID = "(SELECT oid FROM pg_roles WHERE rolname = :role)"
 TABLE_GRANTS_SQL = (
     "SELECT c.relname, a.privilege_type FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
@@ -462,6 +544,7 @@ async def test_the_column_grants_are_the_declared_ones():
     assert set(await _rows(COLUMN_GRANTS_SQL, AGENT_ROLE)) == AGENT_COLUMN_GRANTS
     assert set(await _rows(COLUMN_GRANTS_SQL, GATEWAY_ROLE)) == GATEWAY_COLUMN_GRANTS
     assert set(await _rows(COLUMN_GRANTS_SQL, RELAY_ROLE)) == RELAY_COLUMN_GRANTS
+    assert set(await _rows(COLUMN_GRANTS_SQL, INDEXER_ROLE)) == INDEXER_COLUMN_GRANTS
 
 
 async def test_the_logs_role_is_not_a_superuser_and_owns_nothing():
@@ -530,8 +613,10 @@ async def test_the_api_role_cannot_read_a_sealed_export_key():
     assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
 
 
-@pytest.mark.parametrize("role", [AGENT_ROLE, GATEWAY_ROLE, RELAY_ROLE], ids=["agent", "gateway", "relay"])
-async def test_the_agent_gateway_and_relay_roles_are_not_superusers_and_own_nothing(role: str):
+@pytest.mark.parametrize(
+    "role", [AGENT_ROLE, GATEWAY_ROLE, RELAY_ROLE, INDEXER_ROLE], ids=["agent", "gateway", "relay", "indexer"]
+)
+async def test_the_agent_gateway_relay_and_indexer_roles_are_not_superusers_and_own_nothing(role: str):
     rows = await _rows(
         "SELECT rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = :role",
         role,
@@ -542,10 +627,15 @@ async def test_the_agent_gateway_and_relay_roles_are_not_superusers_and_own_noth
 
 @pytest.mark.parametrize(
     ("role", "grants"),
-    [(AGENT_ROLE, AGENT_GRANTS), (GATEWAY_ROLE, GATEWAY_GRANTS), (RELAY_ROLE, RELAY_GRANTS)],
-    ids=["agent", "gateway", "relay"],
+    [
+        (AGENT_ROLE, AGENT_GRANTS),
+        (GATEWAY_ROLE, GATEWAY_GRANTS),
+        (RELAY_ROLE, RELAY_GRANTS),
+        (INDEXER_ROLE, INDEXER_GRANTS),
+    ],
+    ids=["agent", "gateway", "relay", "indexer"],
 )
-async def test_the_agent_gateway_and_relay_roles_table_grants_are_the_declared_ones(role: str, grants: dict):
+async def test_the_agent_gateway_relay_and_indexer_roles_table_grants_are_the_declared_ones(role: str, grants: dict):
     actual = _by_table(await _rows(TABLE_GRANTS_SQL, role))
     assert actual == {t: set(p) for t, p in grants.items()}, (
         f"{role}'s grants differ from its declared grants: grant only what its service needs"
@@ -822,6 +912,27 @@ async def test_the_gateway_role_reads_how_an_execution_ended():
         await session.rollback()
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT ciphertext FROM secret_values",
+        "SELECT password_hash FROM users",
+        "SELECT totp_secret FROM users",
+        "SELECT api_key FROM agent_profiles",
+        "SELECT recording_key FROM remote_sessions",
+        "SELECT output FROM executions",
+    ],
+    ids=["secret-value", "password-hash", "totp-secret", "provider-key", "recording-key", "command-output"],
+)
+async def test_the_indexer_role_cannot_read_a_value_a_password_hash_or_an_authenticator_secret(sql: str):
+    async with owner_session() as session:
+        await session.execute(text(f"SET LOCAL ROLE {INDEXER_ROLE}"))
+        with pytest.raises(DBAPIError) as exc:
+            await session.execute(text(sql))
+        await session.rollback()
+    assert exc.value.orig.sqlstate == INSUFFICIENT_PRIVILEGE
+
+
 # Each statement touches no row: only the privilege can refuse it.
 @pytest.mark.parametrize(
     ("role", "sql"),
@@ -894,11 +1005,13 @@ async def test_the_relay_role_adds_to_the_usage_count():
         await session.rollback()
 
 
-async def test_a_vault_opening_may_name_the_relay_and_no_unknown_caller():
+async def test_a_vault_opening_may_name_the_relay_and_the_indexer_and_no_unknown_caller():
     async with owner_session() as session:
-        await session.execute(
-            text("INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'agent-key', 'relay')")
-        )
+        for kind, caller in (("agent-key", "relay"), ("vault-redaction", "indexer")):
+            await session.execute(
+                text("INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), :kind, :caller)"),
+                {"kind": kind, "caller": caller},
+            )
         with pytest.raises(DBAPIError) as exc:
             await session.execute(
                 text("INSERT INTO vault_openings (id, kind, caller) VALUES (gen_random_uuid(), 'agent-key', 'nobody')")

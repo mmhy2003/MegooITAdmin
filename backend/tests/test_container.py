@@ -98,6 +98,12 @@ async def test_the_agent_role_logs_in_and_is_not_a_superuser():
     assert [tuple(row) for row in rows] == [("megooitadmin_agent", False)]
 
 
+async def test_the_indexer_role_logs_in_and_is_not_a_superuser():
+    sql = "SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user"
+    rows = await _fetch(sql, variable="IMAGE_INDEXER_DATABASE_URL")
+    assert [tuple(row) for row in rows] == [("megooitadmin_indexer", False)]
+
+
 def _url(credentials: str) -> str:
     return f"postgresql+asyncpg://{credentials}@db:5432/{_env('DB_NAME')}"
 
@@ -163,6 +169,7 @@ VAULT_TOKENS = {
     "VAULT_TOKEN_LOGS": "image-vault-logs-token-not-a-secret-0001",
     "VAULT_TOKEN_GATEWAY": "image-vault-gateway-token-not-a-secret",
     "VAULT_TOKEN_AGENT": "image-vault-agent-token-not-a-secret-0001",
+    "VAULT_TOKEN_INDEXER": "image-vault-indexer-token-not-a-secret",
 }
 
 
@@ -516,6 +523,7 @@ def test_the_server_holds_none_of_the_other_roles_urls():
         "DATABASE_EXECUTOR_URL",
         "DATABASE_GATEWAY_URL",
         "DATABASE_AGENT_URL",
+        "DATABASE_INDEXER_URL",
     }
 
 
@@ -524,6 +532,16 @@ async def test_it_serves_without_the_auth_secret_key():
     # every credential, and only the re-seal of an older install reads the key.
     names = {entry.split("=", 1)[0] for entry in _exec("cat", "/proc/1/environ").split("\0") if entry}
     assert "AUTH_SECRET_KEY" not in names
+    async with httpx.AsyncClient(base_url=_env("BACKEND_URL")) as client:
+        response = await client.get("/api/health")
+    assert response.status_code == 200
+
+
+async def test_it_serves_without_the_meilisearch_master_key():
+    # The image set's backend gets no MEILI_MASTER_KEY: without it the entrypoint makes no search key, and the server
+    # starts and answers.
+    names = {entry.split("=", 1)[0] for entry in _exec("cat", "/proc/1/environ").split("\0") if entry}
+    assert not names & {"MEILI_MASTER_KEY", "MEILI_KEY"}
     async with httpx.AsyncClient(base_url=_env("BACKEND_URL")) as client:
         response = await client.get("/api/health")
     assert response.status_code == 200
