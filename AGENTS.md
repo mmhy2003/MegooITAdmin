@@ -81,7 +81,9 @@ Run these before any merge:
   container's log holds a canary after a code sign-in and a terminal. `meilisearch` is on `core` only, with its data in
   `meili_data`, in a folder named after its version. The backend and the indexer get `MEILI_MASTER_KEY`, work their own
   key out of it at their start and drop it: the checks prove that neither running process holds it, and that the
-  backend does not wait for `meilisearch`. The `model_egress` network, which has a route
+  backend does not wait for `meilisearch`. Two more checks prove that `/api/search` finds a server created through
+  Caddy, and that no container's log holds a searched word, also while the backend is down and Caddy logs the request
+  itself. The `model_egress` network, which has a route
   out, holds only the gateway and the agent worker: the stack set's `decision-stub` (`backend/tests/decision_stub.py`)
   stands in for the decision model there, and its `embedding-stub` (`backend/tests/embedding_stub.py`, port 8092, with
   `decision_stub.py` mounted beside it) for the embedding model: related words give near numbers. It is on `servers`

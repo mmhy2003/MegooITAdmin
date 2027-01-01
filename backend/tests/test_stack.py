@@ -1443,6 +1443,17 @@ def test_make_reindex_succeeds(owner):
     assert _rebuilds_by_command() == [*before, "success"]
 
 
+def test_a_server_created_through_caddy_is_found_by_a_search(owner):
+    server_id = _indexed_server(owner, "search-route", "hawthorn")
+    response = owner.get("/api/search", params={"q": "hawthorn", "type": "server"})
+    assert response.status_code == 200, response.text
+    found = response.json()
+    first = found["items"][0]
+    assert (first["type"], first["id"]) == ("server", server_id)
+    assert any(piece["match"] for piece in first["title"])
+    assert found["counts"] == {"server": 1}
+
+
 def test_the_indexer_stays_healthy_while_meilisearch_is_down(owner):
     server_id = _indexed_server(owner, "search-down", "tamarind")
     try:
@@ -1464,6 +1475,32 @@ def test_the_indexer_stays_healthy_while_meilisearch_is_down(owner):
         lambda: _found("servers", "juniper") == [server_id] and _found("servers", "tamarind") == [],
         120, "the server under its new name only, once meilisearch is back",
     )
+
+
+def test_no_container_log_holds_a_searched_word(owner):
+    word = f"zebra{secrets.token_hex(8)}"
+    # The Audit page keeps its search text in its own address, which the browser then sends as the Referer.
+    referer = {"Referer": f"{_env('STACK_URL')}/audit?q={word}"}
+    for path in ("/api/search", "/api/audit/events", "/api/kb/entries"):
+        response = owner.get(path, params={"q": word}, headers=referer)
+        assert response.status_code == 200, response.text
+    try:
+        stopped = _compose("stop", "backend")
+        assert stopped.returncode == 0, stopped.stderr
+        # Caddy logs a request only when it cannot pass it on.
+        assert owner.get("/api/search", params={"q": word}, headers=referer).status_code == 502
+    finally:
+        # Running again even when a check failed, so the checks after this one find it.
+        started = _compose("start", "backend")
+    assert started.returncode == 0, started.stderr
+    _wait(lambda: _running("backend")["State"]["Health"]["Status"] == "healthy", 120, "the backend is healthy again")
+    logs = _container_logs()
+    # Each test outside the assert: pytest would print the logs.
+    leaked = word in logs
+    assert not leaked, "a searched word in the containers' logs"
+    by_backend, by_caddy = "q=[hidden]" in logs, "q=%5Bhidden%5D" in logs
+    assert by_backend, "no line of the backend with the search text hidden"
+    assert by_caddy, "no line of Caddy with the search text hidden"
 
 
 READ_DECISION_STUB = """

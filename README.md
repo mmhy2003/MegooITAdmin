@@ -87,8 +87,8 @@ returns once the app answers. It pulls only images that are missing. The app is 
   session with no new row ends, 24) and `AGENT_HEARTBEAT_FILE` (its healthcheck's file). The backend gives the
   worker's role its password from `DATABASE_AGENT_URL` at start-up, then unsets it.
 - **The search index.** Search gets its own copy of the servers and their groups, the knowledge base, the sessions,
-  the approvals, the secrets' names, the people and the last 90 days of the audit log. No page searches it yet: the
-  search box comes later.
+  the approvals, the secrets' names, the people and the last 90 days of the audit log. `GET /api/search` answers
+  each person with what they may open, and the search box comes later.
   - The `meilisearch` service holds the copy in the `meili_data` volume. It sits on the internal `core` network only
     and publishes no port. The backend's key may only search.
   - The `indexer` service (`python -m app.indexer.start`, the backend's image, role `megooitadmin_indexer`) copies
@@ -99,6 +99,8 @@ returns once the app answers. It pulls only images that are missing. The app is 
   - The indexer fills an empty index at its start, and checks the counts every night at 03:00 UTC. `make reindex`
     rebuilds every index by hand: it builds new ones beside the live ones and swaps them in, so search keeps working.
     It shows its progress, exits with an error when the rebuild fails, and takes `STACK=` for the copies.
+  - Searches are not stored, and the logs of the backend and Caddy show `[hidden]` in place of the search text. A
+    proxy in front of Caddy may log full addresses, the search text included, so turn that off there.
 - **The vault's master key.** The executor makes the vault's master key at its first start and keeps it in the
   `vault_key` Docker volume, which only the executor mounts. Every credential the platform keeps is sealed to it:
   the stored secrets, the platform's SSH key, the desktop passwords, the notification secrets, the recordings' keys
@@ -145,6 +147,8 @@ returns once the app answers. It pulls only images that are missing. The app is 
   the search index by itself, so nobody has to act.
 - A release with a newer Meilisearch starts it in a new, empty folder of `meili_data`, named after the version, and
   the indexer fills it by itself. The old version's folder stays in the volume, and nothing removes it.
+- After the upgrade that brings `GET /api/search`, the indexer rebuilds two indexes by itself, the servers and the
+  knowledge base. Until then only a search with a tag answers that search is unavailable.
 - It also adds the three older `VAULT_TOKEN_*` lines to `.env` when they are missing. At the first start after the
   upgrade the executor takes over the platform's SSH key: it seals the key file in the `ssh_key` volume to the
   vault, opens the sealed copy again to prove it, then deletes the file. The backend then re-seals, once, every
