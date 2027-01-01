@@ -114,6 +114,10 @@ class Meili:
     async def search(self, name: str, q: str, **options: Any) -> dict:
         return await self._ask("POST", f"/indexes/{name}/search", json={"q": q, **options})
 
+    async def multi_search(self, body: dict) -> dict:
+        """One search over several indexes. When one of its queries fails, all of it fails."""
+        return await self._ask("POST", "/multi-search", json=body)
+
     async def wait(self, task_uid: int, timeout: float = 60.0) -> dict:
         """The task once it has succeeded."""
         deadline = time.monotonic() + timeout

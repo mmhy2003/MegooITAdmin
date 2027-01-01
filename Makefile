@@ -279,12 +279,15 @@ endif
 
 # Pulls every image of the stack (MEGOOITADMIN_VERSION in .env, latest by default), the agent images only with
 # SANDBOXES=on, and restarts what changed. Run git pull first, so the Compose file belongs to the same release.
+# Caddy always gets a new container: Compose sees no change when git pull brought a new caddy/Caddyfile, and the old
+# container would keep its old settings.
 upgrade: $(ENV_FILE)
 ifneq ($(STACK),)
 	@echo "make upgrade acts on the real instance only: the dev and e2e stacks build from the checkout, use make up STACK=$(STACK)" >&2; exit 1
 endif
 	$(COMPOSE)$(if $(SANDBOX_FILES), --profile agents) pull
 	$(COMPOSE) $(UP)
+	$(COMPOSE) up -d --wait --wait-timeout 300 --no-deps --force-recreate caddy
 
 # Never with -v: the database volume holds the data.
 down:

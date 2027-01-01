@@ -13,11 +13,11 @@ from app.auth.sessions import COOKIE
 
 
 @asynccontextmanager
-async def serving(app):
+async def serving(app, *, log_level: str = "warning"):
     """Serves the app on 127.0.0.1 and a free port in this event loop, and yields '127.0.0.1:<port>'. The WebSocket
-    implementation is the one the image's `--ws auto` picks."""
+    implementation is the one the image's `--ws auto` picks. Uvicorn writes its access log from the level info."""
     server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=0, ws="websockets-sansio", lifespan="off", log_level="warning")
+        uvicorn.Config(app, host="127.0.0.1", port=0, ws="websockets-sansio", lifespan="off", log_level=log_level)
     )
     task = asyncio.create_task(server.serve())
     try:

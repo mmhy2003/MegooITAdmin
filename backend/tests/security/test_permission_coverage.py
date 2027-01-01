@@ -56,6 +56,7 @@ ANY_SIGNED_IN: dict[str, str] = {
     ),
     "POST /api/agent-sessions/{session_id}/stop": "the service lets only its own person, the Owner or an Auditor in",
     "POST /api/agent-sessions/{session_id}/end": "the service lets only its own person in",
+    "GET /api/search": "the grant filter leaves only what the person may open",
     "GET /api/audit/events": "the reading filters itself by the person's scope",
     "GET /api/audit/events/{seq}": "the reading filters itself by the person's scope",
     "GET /api/audit/events/{seq}/output": "the reading filters itself by the person's scope",

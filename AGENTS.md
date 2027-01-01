@@ -81,7 +81,9 @@ Run these before any merge:
   container's log holds a canary after a code sign-in and a terminal. `meilisearch` is on `core` only, with its data in
   `meili_data`, in a folder named after its version. The backend and the indexer get `MEILI_MASTER_KEY`, work their own
   key out of it at their start and drop it: the checks prove that neither running process holds it, and that the
-  backend does not wait for `meilisearch`. The `model_egress` network, which has a route
+  backend does not wait for `meilisearch`. Two more checks prove that `/api/search` finds a server created through
+  Caddy, and that no container's log holds a searched word, also while the backend is down and Caddy logs the request
+  itself. The `model_egress` network, which has a route
   out, holds only the gateway and the agent worker: the stack set's `decision-stub` (`backend/tests/decision_stub.py`)
   stands in for the decision model there, and its `embedding-stub` (`backend/tests/embedding_stub.py`, port 8092, with
   `decision_stub.py` mounted beside it) for the embedding model: related words give near numbers. It is on `servers`
@@ -148,7 +150,7 @@ Run these before any merge:
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
   socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass, server-paths,
-  staged-fault, audit-access, gateway, search-keys and sandbox suites. The search-keys suite
+  staged-fault, audit-access, gateway, search-keys, search-access and sandbox suites. The search-keys suite
   (`tests/security/test_search_keys.py`) checks that the search key searches the live indexes and does nothing else,
   and that the indexer's key manages no keys and touches no other index. The sandbox suite
   (`tests/security/test_sandbox.py`) checks that a sandbox's shape holds no mount, device, capability, port or host
@@ -156,6 +158,8 @@ Run these before any merge:
   launcher imports nothing of the database or the vault. The audit-access suite (`tests/security/test_audit_access.py`)
   calls every `/api/audit` read route as each role and finds no event outside the reader's scope, and a hidden event
   answers as a missing one.
+  The search-access suite (`tests/security/test_search_access.py`) searches as each role through `/api/search` and the
+  real Meilisearch, and finds exactly what the role's pages open, whatever the text and the filters say.
   The socket-coverage suite pins every WebSocket route, `WS /api/ws/agent-session` included. The approval-bypass
   suite (`tests/security/test_approval_bypass.py`) tries, as the executor's role and as the owner,
   every way the design names to insert an execution without an approved, unexpired approval for the same server,
@@ -196,7 +200,8 @@ Run these before any merge:
   entry. The text of an entry given to an agent is in no log, event or answer of the chat's API. The words of every
   entry's search vector are one of its places to look. It also asks every opening the collector, the logs worker, the
   gateway, the agent worker and the indexer may not ask. It then works the search outbox off as the indexer does, and
-  each of the seven search indexes must hold a document. It finds no form of any canary in any table, any document of
+  each of the seven search indexes must hold a document. An Owner then searches `/api/search`: a word beside an indexed
+  secret brings back its marker, never its value. It finds no form of any canary in any table, any document of
   any search index (one being built included), audit event, log record, API answer, vault door refusal, prompt sent to
   an agent's model, transcript row, session socket message, Valkey key or message, and no file in the old SSH key
   folder; the provider key reaches the model only in the Authorization header, and through the model relay it leaves the
@@ -290,14 +295,16 @@ indexer (`backend/app/indexer`) builds the document from the current rows.
 
 - **To index a new table**, change these together:
   1. The index: a new kind of item (an entity) joins an index of `INDEXES` in `app/search/indexes.py`, or gets a new
-     one there.
-  2. The builder: a function in `app/indexer/documents.py`, and the entity in `INDEX_OF`, `BUILDERS`, `_KEYS` and, when
-     not every row has a document, `_all`.
+     one there. `INDEX_OF` in the same file names the entity's index.
+  2. The builder: a function in `app/indexer/documents.py`, and the entity in `BUILDERS`, `_KEYS` and, when not every
+     row has a document, `_all`.
   3. The reader rule: a function in `app/search/readers.py` that names who may find the document. It follows the rule
      of the item's page. When a page's rule changes, change it here too.
   4. The migration: the triggers (`search_outbox_add`, see 0043) for every column a document shows, with `hide` on a
      change that takes rights away; `SELECT` for `megooitadmin_indexer` on the columns the builder reads, and no other;
      and `search_outbox_entity_check` with the new entity, which also joins `ENTITIES` in `app/search/models.py`.
+  5. The answer of `GET /api/search`: the entity in `SearchType` in `app/search/schemas.py`, and the fields a result
+     shows in `DETAILS` in `app/search/results.py`. No other field of the document leaves the backend.
 - **What fails when a part is missing** (`backend/tests/`):
   - The trigger: `test_every_table_the_indexer_reads_has_a_trigger` in `indexer/test_triggers.py`, unless
     `UNTRIGGERED` there says why the table needs none. A trigger without a case fails
@@ -307,6 +314,7 @@ indexer (`backend/app/indexer`) builds the document from the current rows.
   - The reader rule: `indexer/test_readers_match_pages.py` compares each index with what its page opens. An index
     without a page there, or an entity without a document in its world, fails too.
   - The entity's life: `indexer/test_outbox.py` wants each entity of `INDEX_OF` added, changed and deleted.
+  - The answer: `search/test_results.py` wants `SearchType`, `DETAILS` and `INDEX_OF` to name the same types.
   - A new index: `search/test_indexes.py` lists the seven names, and the canary suite wants a document in each.
   - No test notices a table that none of these parts names. Decide in the design whether search shows it.
 - **Raise an index's `version`** in `app/search/indexes.py` whenever its settings or its documents change, the reader

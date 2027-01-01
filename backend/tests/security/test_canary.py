@@ -20,7 +20,8 @@ interaction summary holds neither it nor a part of it. A secret in a container's
 the evidence that a resolution worked is stored redacted, one in a command or a written file behind a resolution is in no
 answer to a colleague who reads the entry, and the text of an entry an agent was given is in the
 transcript's row alone, not in a log, an event or the chat's API. A stored value in a server's role, a proposal's
-command, a session's first message and an audit reason is in no search index."""
+command, a session's first message and an audit reason is in no search index, and an Owner who searches for the words
+around it gets its marker. The Owner's searches after every feature ran bring back no canary either."""
 
 import ast
 import asyncio
@@ -529,6 +530,19 @@ async def index_all(app, master: Meili, indexer_sessions) -> None:
     assert await outbox() == []
 
 
+async def found_texts(browser, seen: Seen, word: str, **params) -> list[str]:
+    """The title and the excerpt of each result of a search, each in one piece. A match splits them in the answer, and
+    could split a canary too, so the whole texts are kept with the answers to look in."""
+    answer = await browser.get("/api/search", params={"q": word, **params})
+    assert answer.status_code == 200, answer.text
+    texts = []
+    for result in answer.json()["items"]:
+        for pieces in (result["title"], (result["excerpt"] or {"pieces": []})["pieces"]):
+            texts.append("".join(piece["text"] for piece in pieces))
+    seen.answers.append(("search", f"the texts found with {word}", "\n".join(texts)))
+    return texts
+
+
 async def test_no_canary_leaks_through_any_feature(
     api, clock, seen, vault_door, executor_door, executor_sessions, fake_server, fake_desktop, platform_ssh_key,
     no_held_key, collector_sessions, logs_sessions, gateway_sessions, indexer_sessions, meili_master, sinks,
@@ -698,10 +712,15 @@ async def test_no_canary_leaks_through_any_feature(
     assert model_key_callers == {"backend", "gateway"}
     assert embedding_key_callers == {"backend", "gateway"}
 
-    # 11. Everything above in the search indexes, each of which holds a document.
+    # 11. Everything above in the search indexes, each of which holds a document, and an Owner's searches. Never for a
+    # canary's value: the test's own client logs the address it asks.
     await index_all(app, meili_master, indexer_sessions)
     counts = {name: await meili_master.count(name) for name in INDEXES}
     assert all(counts.values()), counts
+    async with signed_in(api, clock, "searcher@example.com", "owner") as (_, browser):
+        seen.watch(browser)
+        found = [await found_texts(browser, seen, word, limit=50) for word in ("canary", "web", "disk", "server")]
+    assert any(found), "no search found anything"
 
     # 12. No form of any canary anywhere it must not be.
     await assert_nowhere(canaries, seen)
@@ -1066,7 +1085,7 @@ async def test_a_canary_in_a_given_entry_reaches_neither_the_log_nor_the_chats_a
 
 
 async def test_no_canary_leaks_through_the_index(
-    api, seen, vault_door, no_held_key, executor_sessions, indexer_sessions, meili_master
+    api, clock, seen, vault_door, no_held_key, executor_sessions, indexer_sessions, meili_master
 ):
     canary = fresh("indexed")
     value = canary.value.decode()
@@ -1090,8 +1109,15 @@ async def test_no_canary_leaks_through_the_index(
     assert indexed["approvals"]["commands"] == [f"mysql -p'{marker}'"]
     assert indexed["sessions"]["first_message"] == f"Log in with {marker} please"
     assert indexed["audit"]["reason"] == f"Rotated {marker}"
-    # The rows keep what was typed: what is checked is what the indexer made of them, and its log.
-    await assert_nowhere([canary], seen, [search_indexes, log_records])
+
+    # A search for a word beside the value brings back the marker. Never for the value itself: the test's own client
+    # logs the address it asks.
+    async with signed_in(api, clock, "searcher@example.com", "owner") as (_, browser):
+        seen.watch(browser)
+        found = [await found_texts(browser, seen, word) for word in ("database", "mysql", "please", "Rotated")]
+    assert any(marker in one for texts in found for one in texts), found
+    # The rows keep what was typed: what is checked is what the indexer made of them, its log and the answers.
+    await assert_nowhere([canary], seen, [search_indexes, log_records, api_answers])
 
 
 SEALED_COLUMNS = (

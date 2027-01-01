@@ -19,6 +19,7 @@ from app.approvals.sweeper import ApprovalSweeper
 from app.audit.router import router as audit_router
 from app.auth.router import router as auth_router
 from app.checks.router import router as checks_router
+from app.core.access_log import hide_search_text_in_access_log
 from app.core.config import Settings, get_settings
 from app.core.db import SessionLocal
 from app.decision.router import router as decision_model_router
@@ -55,6 +56,8 @@ from app.remote.router import router as remote_router
 from app.remote.sessions import close_stale
 from app.remote.terminal import router as terminal_router
 from app.remote.watch import router as watch_router
+from app.search.router import close_search_client
+from app.search.router import router as search_router
 from app.users.router import router as users_router
 from app.vault import reseal
 from app.vault.router import router as secrets_router
@@ -63,6 +66,8 @@ logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    # Uvicorn sets up its logging before it imports the app, so the filter is there before the first request.
+    hide_search_text_in_access_log()
     settings = settings or get_settings()
     # Caddy forwards /api/* unchanged, and nothing is served outside /api, the docs included. The docs are open to
     # anyone who reaches them, so they are served only on request (decision 20).
@@ -117,6 +122,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     running.cancel()
                     with suppress(asyncio.CancelledError):
                         await running
+            await close_search_client(app)
 
     app = FastAPI(
         title="MegooITAdmin",
@@ -157,6 +163,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(alerts_router)
     api.include_router(secrets_router)
     api.include_router(kb_router)
+    api.include_router(search_router)
     api.include_router(server_alerts_router)
     api.include_router(notification_email_router)
     api.include_router(notification_channels_router)

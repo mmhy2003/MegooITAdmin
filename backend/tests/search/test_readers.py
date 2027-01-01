@@ -8,6 +8,7 @@ import pytest
 
 from app.access.permissions import USUAL, Access, GroupGrant, GroupRole, Permission, PlatformRole
 from app.search import readers
+from app.search.indexes import INDEXES
 
 PERSON = UUID("00000000-0000-0000-0000-00000000000a")
 OTHER = UUID("00000000-0000-0000-0000-00000000000b")
@@ -19,10 +20,20 @@ ADMIN_WITHOUT_SECRETS = GroupGrant(GroupRole.ADMIN, USUAL[GroupRole.ADMIN] - {Pe
 OPERATOR = GroupGrant(GroupRole.OPERATOR, USUAL[GroupRole.OPERATOR])
 
 
+def access_of(platform_role: PlatformRole | None = None, groups: dict[UUID, GroupGrant] | None = None) -> Access:
+    return Access(user_id=PERSON, platform_role=platform_role, groups=MappingProxyType(groups or {}))
+
+
 def tokens(platform_role: PlatformRole | None = None, groups: dict[UUID, GroupGrant] | None = None) -> list[str]:
     """The tokens of PERSON with these roles, sorted: their order means nothing."""
-    access = Access(user_id=PERSON, platform_role=platform_role, groups=MappingProxyType(groups or {}))
-    return sorted(readers.tokens_of(access))
+    return sorted(readers.tokens_of(access_of(platform_role, groups)))
+
+
+def left_out(platform_role: PlatformRole | None = None, groups: dict[UUID, GroupGrant] | None = None) -> set[str]:
+    """The indexes PERSON does not use with these roles."""
+    used = readers.indexes_of(access_of(platform_role, groups))
+    assert len(used) == len(set(used)) and set(used) <= set(INDEXES)
+    return set(INDEXES) - set(used)
 
 
 def test_an_owner_counts_as_platform_and_owner():
@@ -74,6 +85,33 @@ def test_each_group_gives_the_tokens_of_its_own_role():
 
 def test_a_person_without_a_group_counts_as_everyone_and_themselves():
     assert tokens() == ["everyone", f"user:{PERSON}"]
+
+
+def test_an_owner_uses_every_index():
+    assert left_out(PlatformRole.OWNER) == set()
+
+
+@pytest.mark.parametrize("groups", [{}, {STAGING: ADMIN}], ids=["no group", "a group role"])
+def test_an_auditor_uses_neither_users_nor_secrets_whatever_a_group_role_says(groups):
+    assert left_out(PlatformRole.AUDITOR, groups) == {"users", "secrets"}
+
+
+def test_an_admin_uses_every_index_but_users():
+    assert left_out(groups={STAGING: ADMIN}) == {"users"}
+
+
+@pytest.mark.parametrize(
+    "groups",
+    [{STAGING: ADMIN_WITHOUT_SECRETS}, {STAGING: OPERATOR}, {}],
+    ids=["an admin without manage secrets", "an operator", "no group"],
+)
+def test_who_manages_no_secrets_uses_neither_users_nor_secrets(groups):
+    assert left_out(groups=groups) == {"users", "secrets"}
+
+
+@pytest.mark.parametrize("groups", [{STAGING: ADMIN, PRODUCTION: OPERATOR}, {PRODUCTION: OPERATOR, STAGING: ADMIN}])
+def test_managing_the_secrets_of_one_group_is_enough_to_use_secrets(groups):
+    assert left_out(groups=groups) == {"users"}
 
 
 def test_a_server_and_a_group_are_found_by_those_who_see_the_group():

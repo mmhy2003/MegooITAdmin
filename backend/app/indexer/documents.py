@@ -28,22 +28,12 @@ from app.kb.redaction import mask_texts
 from app.kb.schemas import MAX_BODY
 from app.remote.models import RemoteSession
 from app.search import readers
+from app.search.indexes import INDEX_OF
 from app.vault.models import Secret
 
 logger = logging.getLogger("app.indexer")
 TITLE = 200
 AUDIT_DAYS = 90
-INDEX_OF = {
-    "server": "servers",
-    "server_group": "servers",
-    "kb_entry": "kb",
-    "agent_session": "sessions",
-    "remote_session": "sessions",
-    "proposal": "approvals",
-    "secret": "secrets",
-    "user": "users",
-    "audit_event": "audit",
-}
 
 
 @dataclass(frozen=True)

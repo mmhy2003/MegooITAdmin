@@ -5,6 +5,7 @@ together (tests/indexer/test_readers_match_pages.py). Pure."""
 from uuid import UUID
 
 from app.access.permissions import Access, GroupRole, Permission, PlatformRole
+from app.search.indexes import INDEXES
 
 EVERYONE, PLATFORM, OWNER = "everyone", "platform", "owner"
 
@@ -38,6 +39,17 @@ def tokens_of(access: Access) -> list[str]:
         if Permission.MANAGE_SECRETS in grant.permissions:
             tokens.append(secret_manager(group_id))
     return tokens
+
+
+def indexes_of(access: Access) -> list[str]:
+    """The indexes that may hold something for the person: only Owners find people, and only those who manage secrets
+    find secrets. The reader lists still decide about each document."""
+    left_out = set()
+    if not access.is_owner:
+        left_out.add("users")
+        if not any(access.allows(Permission.MANAGE_SECRETS, group_id) for group_id in access.groups):
+            left_out.add("secrets")
+    return [name for name in INDEXES if name not in left_out]
 
 
 def of_group(group_id: UUID) -> list[str]:

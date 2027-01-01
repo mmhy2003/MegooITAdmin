@@ -1,5 +1,18 @@
 {
 	auto_https off
+	# Caddy logs a request it cannot pass on, with its full address. What a person searched for is never logged: q is
+	# hidden, and the Referer header, which holds the address of the page, is left out.
+	log {
+		format filter {
+			wrap json
+			fields {
+				request>uri query {
+					replace q [hidden]
+				}
+				request>headers>Referer delete
+			}
+		}
+	}
 	servers {
 		# Trust X-Forwarded-* headers from the upstream proxy
 		trusted_proxies static private_ranges

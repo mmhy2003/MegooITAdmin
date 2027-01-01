@@ -1,11 +1,14 @@
 """The indexes of Meilisearch and their settings, against the pinned image."""
 
+from dataclasses import replace
+
 import pytest
 
 from app.search.client import Meili
-from app.search.indexes import INDEXES, next_name
+from app.search.indexes import INDEX_OF, INDEXES, next_name
 
 NAMES = ["servers", "kb", "sessions", "approvals", "secrets", "users", "audit"]
+TAGGED = {"servers", "kb"}
 
 
 def test_there_are_exactly_seven_indexes():
@@ -16,6 +19,31 @@ def test_there_are_exactly_seven_indexes():
 def test_the_index_built_beside_a_live_one_has_its_own_name():
     assert next_name("servers") == "servers_next"
     assert not {next_name(name) for name in INDEXES} & set(INDEXES)
+
+
+def test_every_type_of_document_has_an_index_and_every_index_a_type():
+    assert set(INDEX_OF.values()) == set(INDEXES)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_tags_filter_only_the_indexes_whose_documents_have_them(name):
+    assert ("tags" in INDEXES[name].settings()["filterableAttributes"]) == (name in TAGGED)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_an_index_that_got_the_tag_filter_is_rebuilt_and_the_others_are_not(name):
+    assert INDEXES[name].version == (2 if name in TAGGED else 1)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_audit_events_weigh_half_of_everything_else(name):
+    assert INDEXES[name].weight == (0.5 if name == "audit" else 1)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_the_weight_is_no_setting_so_changing_it_needs_no_rebuild(name):
+    index = INDEXES[name]
+    assert replace(index, weight=index.weight / 4).settings() == index.settings()
 
 
 @pytest.mark.parametrize("name", NAMES)
