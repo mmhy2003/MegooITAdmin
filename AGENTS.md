@@ -148,7 +148,7 @@ Run these before any merge:
 - **Security suites**: `make test-security`. It runs the audit-coverage, audit-tamper, database-privilege,
   auth-coverage, auth-events, permission-coverage, access-events, host-key-pinning, server-setup, process-actions,
   socket-coverage, remote-access, vault-storage, secret-leak, secret-api, canary, approval-bypass, server-paths,
-  staged-fault, audit-access, gateway, search-keys and sandbox suites. The search-keys suite
+  staged-fault, audit-access, gateway, search-keys, search-access and sandbox suites. The search-keys suite
   (`tests/security/test_search_keys.py`) checks that the search key searches the live indexes and does nothing else,
   and that the indexer's key manages no keys and touches no other index. The sandbox suite
   (`tests/security/test_sandbox.py`) checks that a sandbox's shape holds no mount, device, capability, port or host
@@ -156,6 +156,8 @@ Run these before any merge:
   launcher imports nothing of the database or the vault. The audit-access suite (`tests/security/test_audit_access.py`)
   calls every `/api/audit` read route as each role and finds no event outside the reader's scope, and a hidden event
   answers as a missing one.
+  The search-access suite (`tests/security/test_search_access.py`) searches as each role through `/api/search` and the
+  real Meilisearch, and finds exactly what the role's pages open, whatever the text and the filters say.
   The socket-coverage suite pins every WebSocket route, `WS /api/ws/agent-session` included. The approval-bypass
   suite (`tests/security/test_approval_bypass.py`) tries, as the executor's role and as the owner,
   every way the design names to insert an execution without an approved, unexpired approval for the same server,
